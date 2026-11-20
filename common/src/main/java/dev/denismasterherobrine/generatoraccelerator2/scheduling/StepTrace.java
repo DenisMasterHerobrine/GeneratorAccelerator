@@ -19,6 +19,16 @@ public final class StepTrace {
     /** Per chunk (scrambled key): when its last step ended, and when its first step began. */
     private static final ConcurrentHashMap<Long, long[]> CHUNKS = new ConcurrentHashMap<>();
     private static final LongAdder LIFE = new LongAdder(), LIVES = new LongAdder();
+    /** Steps started and ended per status and per {@link #BIN_NS} since {@link #reset} (the timeline of a pass). */
+    private static final int BINS = 100;
+    private static final long BIN_NS = 200_000_000L;
+    private static final java.util.concurrent.atomic.AtomicIntegerArray STARTED = new java.util.concurrent.atomic.AtomicIntegerArray(N * BINS),
+        ENDED = new java.util.concurrent.atomic.AtomicIntegerArray(N * BINS);
+    private static volatile long origin = System.nanoTime();
+
+    private static void bin(java.util.concurrent.atomic.AtomicIntegerArray a, int status, long now) {
+        a.incrementAndGet(status * BINS + (int) Math.min(BINS - 1, Math.max(0, (now - origin) / BIN_NS)));
+    }
 
     private StepTrace() {}
 
@@ -40,6 +50,7 @@ public final class StepTrace {
         long[] c = CHUNKS.computeIfAbsent(key(pos), k -> new long[] { 0L, now });
         long last = c[0];
         int i = Math.min(status.getIndex(), N - 1);
+        bin(STARTED, i, now);
         if (last != 0L) {
             GAP[i].add(now - last);
             GAPPED[i].increment();
@@ -53,6 +64,7 @@ public final class StepTrace {
         int i = Math.min(status.getIndex(), N - 1);
         RUN[i].add(now - start);
         COUNT[i].increment();
+        bin(ENDED, i, now);
         long[] c = CHUNKS.get(key(pos));
         if (c != null) {
             c[0] = now;
@@ -73,6 +85,11 @@ public final class StepTrace {
         }
         LIFE.reset();
         LIVES.reset();
+        for (int i = 0; i < N * BINS; i++) {
+            STARTED.set(i, 0);
+            ENDED.set(i, 0);
+        }
+        origin = System.nanoTime();
     }
 
     /** One line per step: average wait before it and average time in it, in ms. */
@@ -88,6 +105,23 @@ public final class StepTrace {
         }
         long lives = LIVES.sum();
         b.append(String.format(Locale.ROOT, "; first step to full avg %.0f ms over %d chunks", lives == 0 ? 0.0 : LIFE.sum() / 1e6 / lives, lives));
+        int last = 0;
+        for (int k = 0; k < N * BINS; k++) {
+            if (ENDED.get(k) != 0 || STARTED.get(k) != 0) {
+                last = Math.max(last, k % BINS);
+            }
+        }
+        b.append(String.format(Locale.ROOT, "\nsteps started/ended per %d ms:", BIN_NS / 1_000_000));
+        for (ChunkStatus s : ChunkStatus.getStatusList()) {
+            int i = Math.min(s.getIndex(), N - 1);
+            if (COUNT[i].sum() == 0) {
+                continue;
+            }
+            b.append(String.format(Locale.ROOT, "\n  %s", s.getName()));
+            for (int k = 0; k <= last; k++) {
+                b.append(' ').append(STARTED.get(i * BINS + k)).append('/').append(ENDED.get(i * BINS + k));
+            }
+        }
         return b.toString();
     }
 }

@@ -52,7 +52,8 @@ public final class WorldgenBenchmark implements FabricGameTest {
     /** Ticks between rounds for the previous region's tickets to drop and its chunks to start unloading. */
     private static final int PAUSE_TICKS = 60;
 
-    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 20 * 60 * 40)
+    // the game test server ticks as fast as it can (about 0.1 ms idle), so a tick budget is no time limit
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 1_000_000_000)
     public void generateRegions(GameTestHelper helper) {
         int side = Integer.getInteger("ga2.gametest.side", 32), rounds = Integer.getInteger("ga2.gametest.rounds", 3);
         int warmup = Integer.getInteger("ga2.gametest.warmupSide", 16);
@@ -61,7 +62,12 @@ public final class WorldgenBenchmark implements FabricGameTest {
         for (int r = 0; r < rounds; r++) regions.add(new Region("round" + r, 4000 + r * SPACING, 4000, side));
         Run run = new Run(helper.getLevel(), regions);
         helper.succeedWhen(() -> {
-            run.tick();
+            try {
+                run.tick();
+            } catch (RuntimeException e) {
+                LOG.error("[WorldgenBench] failed", e);
+                throw e;
+            }
             if (!run.finished()) throw new GameTestAssertException("generating " + run.describe());
         });
     }
@@ -113,12 +119,35 @@ public final class WorldgenBenchmark implements FabricGameTest {
                 current = null; pause = PAUSE_TICKS;
             }
             if (pause-- > 0) return;
+            if (!settled()) return;
             if (next == regions.size()) {
                 Gpu.statusLines().forEach(line -> LOG.info("[WorldgenBench] {}", line));
                 finished = true;
                 return;
             }
             begin(regions.get(next++));
+        }
+
+        /** Loaded chunk count and when it last changed, while the previous region unloads. */
+        private int lastLoaded = -1;
+        private long loadedSince, settleStart;
+        /** {@code ga2.gametest.settleMs}: how long the loaded chunk count must stay put before the next round (default 0: do not wait; the count did not move in the measured runs). */
+        private static final long SETTLE_NS = Long.getLong("ga2.gametest.settleMs", 0L) * 1_000_000L;
+
+        /**
+         * Whether the previous region has unloaded: the loaded chunk count has not changed for {@link #SETTLE_NS}. Otherwise the server
+         * thread would still be saving the old chunks while the next round's chunks wait for it to promote them to FULL.
+         */
+        private boolean settled() {
+            if (SETTLE_NS <= 0) return true;
+            long now = System.nanoTime();
+            int loaded = level.getChunkSource().getLoadedChunksCount();
+            if (lastLoaded < 0) settleStart = now;
+            if (loaded != lastLoaded) { lastLoaded = loaded; loadedSince = now; }
+            if (now - loadedSince < SETTLE_NS && now - settleStart < 60_000_000_000L) return false;
+            LOG.info("[WorldgenBench] settled at {} loaded chunks after {} ms", loaded, (now - settleStart) / 1_000_000);
+            lastLoaded = -1;
+            return true;
         }
 
         private void begin(Region region) {
@@ -129,7 +158,52 @@ public final class WorldgenBenchmark implements FabricGameTest {
             threadCpu = threadCpu();
             start = System.nanoTime(); cpuStart = cpuNanos(); lastDone.set(start);
             issued = 0;
+            startSampler();
             topUp();
+        }
+
+        /** Pool samples of the round: every millisecond, the workers running and the steps queued ({@link #poolLoad}). */
+        private volatile Thread sampler;
+        private final StringBuilder timeline = new StringBuilder();
+        private long samples, activeSum, queuedSum, idleWhileQueued, queueEmpty;
+
+        private void startSampler() {
+            samples = activeSum = queuedSum = idleWhileQueued = queueEmpty = 0;
+            timeline.setLength(0);
+            java.util.concurrent.ExecutorService bg = net.minecraft.Util.backgroundExecutor();
+            if (!(bg instanceof java.util.concurrent.ForkJoinPool pool)) return;
+            Thread t = new Thread(() -> {
+                int parallelism = pool.getParallelism();
+                long sliceStart = System.nanoTime(), sliceSamples = 0, sliceActive = 0, sliceQueued = 0;
+                while (sampler == Thread.currentThread()) {
+                    int active = pool.getActiveThreadCount(), queued = dev.denismasterherobrine.generatoraccelerator2.scheduling.StepLane.queued();
+                    samples++; activeSum += active; queuedSum += queued;
+                    if (queued > 0 && active < parallelism) idleWhileQueued++;
+                    if (queued == 0) queueEmpty++;
+                    sliceSamples++; sliceActive += active; sliceQueued += queued;
+                    long now = System.nanoTime();
+                    if (now - sliceStart >= 200_000_000L) {
+                        timeline.append(String.format(Locale.ROOT, " %.1fs:%d/%d/%d", (now - start) / 1e9, sliceActive / sliceSamples, sliceQueued / sliceSamples, done.get()));
+                        sliceStart = now; sliceSamples = sliceActive = sliceQueued = 0;
+                    }
+                    java.util.concurrent.locks.LockSupport.parkNanos(1_000_000L);
+                }
+            }, "GA2 bench sampler");
+            t.setDaemon(true);
+            sampler = t;
+            t.start();
+        }
+
+        /** The pool's load over the round, and per 200 ms: active workers / queued steps / chunks done. */
+        private String poolLoad() {
+            Thread t = sampler;
+            sampler = null;
+            if (t == null) return "pool: not a ForkJoinPool";
+            try { t.join(100); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            if (samples == 0) return "pool: no samples";
+            return String.format(Locale.ROOT, "pool: %.1f workers active, %.0f steps queued on average; queue empty %.0f%% of the time, "
+                + "steps queued beside idle workers %.0f%%; timeline (active/queued/done):%s", activeSum / (double) samples, queuedSum / (double) samples,
+                100.0 * queueEmpty / samples, 100.0 * idleWhileQueued / samples, timeline);
         }
 
         /** Requests chunks in row order: all at once, or as a pregenerator does, at most {@link #IN_FLIGHT} not yet FULL (server thread). */
@@ -154,6 +228,7 @@ public final class WorldgenBenchmark implements FabricGameTest {
         }
 
         private void report() {
+            String pool = poolLoad();
             if (current.label().equals("warmup")) {
                 LOG.info("[WorldgenBench] warm-up: {} chunks in {} s", chunks.size(), String.format(Locale.ROOT, "%.2f", (lastDone.get() - start) / 1e9));
                 return;
@@ -166,6 +241,7 @@ public final class WorldgenBenchmark implements FabricGameTest {
             LOG.info("[WorldgenBench] {}", line);
             LOG.info("[WorldgenBench]   busy threads (cores): {}", threadLoad(seconds));
             LOG.info("[WorldgenBench]   {}", tickPacing());
+            LOG.info("[WorldgenBench]   {}", pool);
             if (StepTrace.ENABLED) {
                 for (String step : StepTrace.report().split("\n")) LOG.info("[WorldgenBench]   steps: {}", step);
             }
