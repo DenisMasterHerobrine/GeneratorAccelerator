@@ -46,7 +46,7 @@ public final class GpuSurfaceEmitter {
         call(mv, root, RULE); mv.visitInsn(IRETURN); emitter.end(mv);
         emitter.node.visitEnd();
         return new AsmJit.Unit(ClassSource.of(SurfaceBuildKernel.class.getClassLoader()), Map.of(OWNER, emitter.node), List.of(
-            AsmJit.Entry.of(BUILD, "build", "([B[D[I[D[I[B[C[I[C[I[II)V"),
+            AsmJit.Entry.of(BUILD, "build", "([B[D[I[D[I[B[C[C[I[C[I[II)V"),
             AsmJit.Entry.of(SECTION, "unpack", "([J[I[C[CII)V"),
             AsmJit.Entry.of(SECTION, "pack", "([C[C[I[B[J[I[JII)V"),
             AsmJit.Entry.of(SECTION, "heights", "([C[B[IIII)V")),

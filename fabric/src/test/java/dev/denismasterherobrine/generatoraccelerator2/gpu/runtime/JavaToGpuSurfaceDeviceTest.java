@@ -164,7 +164,7 @@ class JavaToGpuSurfaceDeviceTest {
                         cl.releaseEvent(cl.launch(q, kernels[3], chunks * 256L, 64));
                     } else {
                         cl.releaseEvent(java.unpack(q, chunks, inStore, inMeta, out[0], out[1]));
-                        cl.releaseEvent(java.build(q, chunks, out[0], inTops, inWin, inCpar, out[2]));
+                        cl.releaseEvent(java.build(q, chunks, out[0], out[1], inTops, inWin, inCpar, out[2]));
                         cl.releaseEvent(java.pack(q, chunks, out[1], out[0], inMeta, out[3], out[4], out[5]));
                         cl.releaseEvent(java.heights(q, chunks, out[0], out[6]));
                     }

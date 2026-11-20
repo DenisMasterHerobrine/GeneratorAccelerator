@@ -2,6 +2,7 @@ package dev.denismasterherobrine.generatoraccelerator2.gpu.codegen;
 
 import static org.junit.jupiter.api.Assertions.*;
 import com.sixik.gpu.frontend.asm.AsmJit;
+import dev.denismasterherobrine.generatoraccelerator2.gpu.kernel.SurfaceBuildKernel;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.surface.SurfaceSpec;
 import dev.denismasterherobrine.generatoraccelerator2.testutil.TerrainHarness;
 import java.util.List;
@@ -39,16 +40,16 @@ class SurfaceBuildKernelTest {
             char[] blocks = new char[256 * height + 3]; Arrays.fill(blocks, (char) 1);
             blocks[blocks.length - 1] = 65535;
             int fn = result.kernels().get(0).function(); if (pass == 1) fn = optimized.newIndexOf(fn);
-            var run = Interpreter.run(pass == 0 ? result.module() : optimized.module(), fn, NdRange.of1D(1), Interpreter.Options.DEFAULT,
+            var run = Interpreter.run(pass == 0 ? result.module() : optimized.module(), fn, NdRange.of1D(SurfaceBuildKernel.LANES, SurfaceBuildKernel.LANES), Interpreter.Options.DEFAULT,
                 new Object[]{plan.noises.permutations(), plan.noises.octaves(), plan.config, plan.factors, plan.table, plan.kinds,
-                    blocks, tops, window, new int[]{-1874999, 1874999, 64, 68, 61, 71, 0, 0}, new int[1], 1});
+                    blocks, blocks.clone(), tops, window, new int[]{-1874999, 1874999, 64, 68, 61, 71, 0, 0}, new int[1], 1});
             assertTrue(run.isOk(), run.diagnostics().toString());
             if (pass == 0) expected = blocks; else assertArrayEquals(expected, blocks);
             assertEquals(65535, blocks[blocks.length - 1]);
         }
         var compiled = JavaToGpuCompiler.compile(unit, JavaToGpuCompilerTest.TARGET);
         assertEquals(4, compiled.kernels().size());
-        assertEquals(0, compiled.kernel("build").localMemoryBytes());
+        assertTrue(compiled.kernel("build").localMemoryBytes() > 0);
         assertTrue(compiled.program().source().contains("atomic_cmpxchg"));
     }
 }

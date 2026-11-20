@@ -4,7 +4,9 @@ import com.sixik.gpu.api.Gpu;
 import com.sixik.gpu.api.annotations.DeviceFunction;
 import com.sixik.gpu.api.annotations.Extern;
 import com.sixik.gpu.api.annotations.Kernel;
+import com.sixik.gpu.api.annotations.Local;
 import com.sixik.gpu.api.annotations.Private;
+import com.sixik.gpu.api.annotations.WorkGroup;
 import com.sixik.gpu.api.types.GlobalIntPtr;
 import com.sixik.gpu.api.enums.InlinePolicy;
 
@@ -36,15 +38,25 @@ public final class SurfaceBuildKernel {
     public static int apply(byte[] perm, double[] oct, int[] cfg, double[] factors, int[] sp, byte[] kind, char[] blocks,
                             int[] tops, char[] win, @Private int[] ctx, @Private double[] noise) { return -1; }
 
+    /** Work-items per column. Each walks one slice of the column's y range. */
+    public static final int LANES = 64;
+
     /**
-     * Builds independent columns, retaining the original air/extension fallback flags.
+     * Builds independent columns, retaining the original air/extension fallback flags. One work-group of {@link #LANES} per column:
+     * a single work-item per column walked up to 384 blocks in a row, so a batch of a few chunks kept about one warp per compute
+     * unit busy and the kernel took most of the surface's device time. Each work-item now takes a slice of the column from the top
+     * down. The walk's state at a slice's top (stone above since the last air, the water's height) comes from the slices above it:
+     * each slice sums itself up, and a work-item folds the sums of the slices above its own. The walk and the rules read the
+     * snapshot taken before the surface, which is what the single walk read too: it read each block before writing it, and the
+     * blocks below it before writing them.
      * @param perm noise permutations
      * @param oct noise octave records
      * @param cfg layout and noise descriptors
      * @param factors noise and simplex factors
      * @param sp seed-dependent predicates, bands, permutations and seeds
      * @param kind per-state kind
-     * @param blocks live ids in chunk/X/Z/Y order
+     * @param blocks live ids in chunk/X/Z/Y order, written
+     * @param before the ids before the surface, same order, read
      * @param tops input first-available height per column
      * @param win quart biome windows
      * @param cpar eight ints per chunk: chunk X/Z and four preliminary heights
@@ -52,42 +64,67 @@ public final class SurfaceBuildKernel {
      * @param chunks active chunk count
      */
     @Kernel(compilationProperties = "exact=true;opt=2")
-    public static void build(byte[] perm, double[] oct, int[] cfg, double[] factors, int[] sp, byte[] kind, char[] blocks,
+    @WorkGroup(x = LANES)
+    public static void build(byte[] perm, double[] oct, int[] cfg, double[] factors, int[] sp, byte[] kind, char[] blocks, char[] before,
                              int[] tops, char[] win, int[] cpar, int[] flags, int chunks) {
-        int g = Gpu.getGlobalId(0);
-        if (g >= chunks * 256) return;
+        int g = Gpu.getGroupId(0), lane = Gpu.getLocalId(0);
+        @Local int[] column = new int[3];
+        @Local int[] resets = new int[LANES];
+        @Local int[] solids = new int[LANES];
+        @Local int[] waters = new int[LANES];
         int li = g >> 8, col = g & 255, lx = col >> 4, lz = col & 15, cp = li * 8;
         int x = cpar[cp] * 16 + lx, z = cpar[cp + 1] * 16 + lz, height = cfg[0], minY = cfg[1];
         int[] ctx = new int[14];
         ctx[0] = x; ctx[2] = z; ctx[3] = lx; ctx[4] = lz; ctx[5] = li;
         ctx[11] = g * height; ctx[12] = cpar[cp] * 4 - 1; ctx[13] = cpar[cp + 1] * 4 - 1;
         int top = tops[g];
-        int hb = zoom(sp, cfg, win, ctx, x, top, z);
-        if ((sp[cfg[7] + hb * 2] & 3) != 0) {
-            Gpu.atomicOr(GlobalIntPtr.of(flags, li), 1);
-            return;
-        }
-        double sn = sample(perm, oct, cfg, factors, cfg[13], x, 0.0, z);
-        long[] rng = new long[2];
-        RngKernel.at(rng, seed(sp, cfg[10] + 2), seed(sp, cfg[10] + 4), x, 0, z);
-        double ndv = (double) (RngKernel.next(rng) >>> 11) * (double) 1.110223E-16f;
-        int depth = (int) (sn * 2.75 + 3.0 + ndv * 0.25);
-        ctx[6] = depth;
-        double dx = (double) ((float) (x & 15) / 16.0f), dz = (double) ((float) (z & 15) / 16.0f);
-        double a = (double) cpar[cp + 2] + dx * ((double) cpar[cp + 3] - (double) cpar[cp + 2]);
-        double b = (double) cpar[cp + 4] + dx * ((double) cpar[cp + 5] - (double) cpar[cp + 4]);
-        ctx[7] = NoiseKernel.floor(a + dz * (b - a)) + depth - 8;
-        double[] noise = new double[SCRATCH_SIZE];
-        for (int i = 0; i < SLOTS + 2; i++) {
-            noise[SLOTS + 2 + i] = 0.0;
-            if (i < SLOTS && cfg[cfg[21] + i] == cfg[13]) {
-                noise[i] = sn;
-                noise[SLOTS + 2 + i] = 1.0;
+        if (lane == 0) {
+            // the column's own values, once: whether the CPU builds it, the surface depth and the preliminary surface
+            int hb = zoom(sp, cfg, win, ctx, x, top, z);
+            if ((sp[cfg[7] + hb * 2] & 3) != 0) {
+                column[0] = 1;
+                Gpu.atomicOr(GlobalIntPtr.of(flags, li), 1);
+            } else {
+                double sn = sample(perm, oct, cfg, factors, cfg[13], x, 0.0, z);
+                long[] rng = new long[2];
+                RngKernel.at(rng, seed(sp, cfg[10] + 2), seed(sp, cfg[10] + 4), x, 0, z);
+                double ndv = (double) (RngKernel.next(rng) >>> 11) * (double) 1.110223E-16f;
+                int depth = (int) (sn * 2.75 + 3.0 + ndv * 0.25);
+                double dx = (double) ((float) (x & 15) / 16.0f), dz = (double) ((float) (z & 15) / 16.0f);
+                double a = (double) cpar[cp + 2] + dx * ((double) cpar[cp + 3] - (double) cpar[cp + 2]);
+                double b = (double) cpar[cp + 4] + dx * ((double) cpar[cp + 5] - (double) cpar[cp + 4]);
+                column[0] = 0;
+                column[1] = depth;
+                column[2] = NoiseKernel.floor(a + dz * (b - a)) + depth - 8;
             }
         }
-        int above = 0, water = Integer.MIN_VALUE;
-        for (int y = top; y >= minY; y--) {
-            int id = y < minY + height ? blocks[g * height + y - minY] : 0;
+        // this work-item's slice [lo, hi] of [minY, top], from the top down
+        int span = Math.max(top - minY + 1, 0), step = (span + LANES - 1) / LANES;
+        int hi = top - lane * step, lo = Math.max(hi - step + 1, minY);
+        // the slice's sum: whether it holds air, the stone after its last air, the height of the first water after it
+        int reset = 0, count = 0, water = Integer.MIN_VALUE;
+        for (int y = hi; y >= lo; y--) {
+            int id = y < minY + height ? before[g * height + y - minY] : 0;
+            int k = kind[id];
+            if (k == 0) { reset = 1; count = 0; water = Integer.MIN_VALUE; }
+            else if (k == 1) { if (water == Integer.MIN_VALUE) water = y + 1; }
+            else count++;
+        }
+        resets[lane] = reset; solids[lane] = count; waters[lane] = water;
+        Gpu.barrier();
+        if (Gpu.assumeUniform(column[0]) != 0) return;
+        ctx[6] = column[1];
+        ctx[7] = column[2];
+        int above = 0;
+        water = Integer.MIN_VALUE;
+        for (int j = 0; j < lane; j++) {
+            if (resets[j] != 0) { above = solids[j]; water = waters[j]; }
+            else { above += solids[j]; if (water == Integer.MIN_VALUE) water = waters[j]; }
+        }
+        double[] noise = new double[SCRATCH_SIZE];
+        for (int i = 0; i < SLOTS + 2; i++) noise[SLOTS + 2 + i] = 0.0;
+        for (int y = hi; y >= lo; y--) {
+            int id = y < minY + height ? before[g * height + y - minY] : 0;
             int k = kind[id];
             if (k == 0) { above = 0; water = Integer.MIN_VALUE; }
             else if (k == 1) { if (water == Integer.MIN_VALUE) water = y + 1; }
@@ -96,7 +133,7 @@ public final class SurfaceBuildKernel {
                 if (id == cfg[4]) {
                     ctx[1] = y; ctx[8] = above; ctx[9] = water;
                     ctx[10] = -1;
-                    int state = apply(perm, oct, cfg, factors, sp, kind, blocks, tops, win, ctx, noise);
+                    int state = apply(perm, oct, cfg, factors, sp, kind, before, tops, win, ctx, noise);
                     if (state >= 0) {
                         blocks[g * height + y - minY] = (char) state;
                         if (kind[state] == 0) Gpu.atomicOr(GlobalIntPtr.of(flags, li), 2);

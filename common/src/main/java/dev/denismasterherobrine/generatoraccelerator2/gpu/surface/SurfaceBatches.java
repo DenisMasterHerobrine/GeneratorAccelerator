@@ -263,7 +263,7 @@ public final class SurfaceBatches {
         long[] kernels = deviceTimes ? new long[4] : null;
         if (javaProgram != null) {
             kernel(kernels, 0, javaProgram.unpack(queue, n, s.inStore, s.inMeta, s.blk, s.blk0));
-            kernel(kernels, 1, javaProgram.build(queue, n, s.blk, s.tops, s.win, s.cpar, s.flag));
+            kernel(kernels, 1, javaProgram.build(queue, n, s.blk, s.blk0, s.tops, s.win, s.cpar, s.flag));
             kernel(kernels, 2, javaProgram.pack(queue, n, s.blk0, s.blk, s.inMeta, s.sstore, s.smeta, s.smarks));
             kernel(kernels, 3, javaProgram.heights(queue, n, s.blk, s.stops));
         } else {
