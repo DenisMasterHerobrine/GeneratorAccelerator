@@ -88,27 +88,68 @@ public final class GpuSurfaceEmitter {
         arguments(mv); mv.visitMethodInsn(INVOKESTATIC, OWNER, name, desc, false);
     }
 
+    /**
+     * Rule and condition nodes one generated method holds at most. The whole tree used to be one method per node, each with eleven
+     * array arguments: a modded overworld (Terralith, BWG) made about 5,800 device functions, and the NVIDIA driver spent minutes
+     * on them before ptxas ran out of memory. Nodes are now branches inside a method, as in the hand-written OpenCL; a subtree goes
+     * to a method of its own only when the current one is full, which keeps each method well under the JVM's 64 KB of bytecode
+     * (a primitive condition is about 45 bytes).
+     */
+    private static final int METHOD_NODES = 700;
+    /** Subtree sizes in nodes, by identity (shared subtrees are counted once per object). */
+    private final Map<Object, Integer> sizes = new IdentityHashMap<>();
+    /** Methods already made for shared subtrees, by identity. */
+    private final Map<Object, String> split = new IdentityHashMap<>();
+    /** Nodes left in the method being written. */
+    private int budget;
+    /** Root of the method being written: written inline there, called everywhere else. */
+    private Object current;
+
     /** @param r rule subtree
-     * @return generated method name
+     * @return generated method name; the method returns the rule's state, or -1 when no rule applies
      */
     private String rule(Ir.Rule r) {
+        String done = split.get(r);
+        if (done != null) return done;
         String name = "r" + next++;
+        split.put(r, name);
+        int saved = budget; Object outer = current; budget = METHOD_NODES; current = r;
         MethodVisitor mv = method(name, RULE);
+        emit(mv, r);
+        if (!returns(r)) { mv.visitLdcInsn(-1); mv.visitInsn(IRETURN); }
+        end(mv); budget = saved; current = outer;
+        return name;
+    }
+
+    /**
+     * Writes a rule as branches: the code returns the state when the rule applies and falls through when it does not.
+     * @param mv method being written
+     * @param r rule subtree
+     */
+    private void emit(MethodVisitor mv, Ir.Rule r) {
+        if (separate(r)) {
+            budget--;
+            if (returns(r)) { call(mv, rule(r), RULE); mv.visitInsn(IRETURN); return; }
+            Label miss = new Label();
+            call(mv, rule(r), RULE); mv.visitVarInsn(ISTORE, 11);
+            mv.visitVarInsn(ILOAD, 11); mv.visitJumpInsn(IFLT, miss);
+            mv.visitVarInsn(ILOAD, 11); mv.visitInsn(IRETURN); mv.visitLabel(miss);
+            return;
+        }
+        budget--;
         switch (r) {
             case Ir.Seq s -> {
                 for (var child : s.rules()) {
-                    Label miss = new Label();
-                    call(mv, rule(child), RULE); mv.visitVarInsn(ISTORE, 11);
-                    mv.visitVarInsn(ILOAD, 11); mv.visitJumpInsn(IFLT, miss);
-                    mv.visitVarInsn(ILOAD, 11); mv.visitInsn(IRETURN); mv.visitLabel(miss);
+                    emit(mv, child);
+                    if (returns(child)) break; // the rules after it are never reached, and bytecode must not hold dead code
                 }
-                mv.visitLdcInsn(-1); mv.visitInsn(IRETURN);
             }
+            case Ir.Test t when fold(t.cond()) instanceof Ir.Const c -> { if (c.value()) emit(mv, t.then()); }
             case Ir.Test t -> {
                 Label miss = new Label();
-                call(mv, condition(t.cond()), COND); mv.visitJumpInsn(IFEQ, miss);
-                call(mv, rule(t.then()), RULE); mv.visitInsn(IRETURN);
-                mv.visitLabel(miss); mv.visitLdcInsn(-1); mv.visitInsn(IRETURN);
+                jump(mv, fold(t.cond()), false, miss);
+                emit(mv, t.then());
+                mv.visitLabel(miss);
             }
             case Ir.State s -> { mv.visitLdcInsn(plan.states.get(s.state())); mv.visitInsn(IRETURN); }
             case Ir.Bands b -> band(mv, 0, 0, 0, 0);
@@ -120,50 +161,188 @@ public final class GpuSurfaceEmitter {
             }
             default -> throw new IllegalArgumentException("Unsupported Java surface rule " + r);
         }
-        end(mv); return name;
     }
 
-    /** @param mv caller
+    /** @param mv caller; returns the band's state, or falls through when the band gives none
      * @param op band kind
      * @param slot table slot
      * @param scale noise multiplier
      * @param frequency float coordinate multiplier
      */
     private static void band(MethodVisitor mv, int op, int slot, int scale, float frequency) {
+        Label miss = new Label();
         arguments(mv); mv.visitLdcInsn(op); mv.visitLdcInsn(slot); mv.visitLdcInsn(scale); mv.visitLdcInsn(frequency);
-        mv.visitMethodInsn(INVOKESTATIC, BUILD, "band", "(" + ARGS + "IIIF)I", false); mv.visitInsn(IRETURN);
+        mv.visitMethodInsn(INVOKESTATIC, BUILD, "band", "(" + ARGS + "IIIF)I", false); mv.visitVarInsn(ISTORE, 11);
+        mv.visitVarInsn(ILOAD, 11); mv.visitJumpInsn(IFLT, miss);
+        mv.visitVarInsn(ILOAD, 11); mv.visitInsn(IRETURN); mv.visitLabel(miss);
     }
 
     /** @param cond condition subtree
      * @return generated short-circuit boolean method
      */
     private String condition(Ir.Cond cond) {
+        String done = split.get(cond);
+        if (done != null) return done;
         String name = "c" + next++;
+        split.put(cond, name);
+        int saved = budget; Object outer = current; budget = METHOD_NODES; current = cond;
         MethodVisitor mv = method(name, COND);
-        switch (cond) {
-            case Ir.Const c -> { mv.visitLdcInsn(c.value() ? 1 : 0); mv.visitInsn(IRETURN); }
-            case Ir.Not n -> { call(mv, condition(n.target()), COND); mv.visitInsn(ICONST_1); mv.visitInsn(IXOR); mv.visitInsn(IRETURN); }
-            case Ir.All all -> junction(mv, all.conds(), true);
-            case Ir.Any any -> junction(mv, any.conds(), false);
-            default -> primitive(mv, cond);
+        if (fold(cond) instanceof Ir.Const c) {
+            mv.visitInsn(c.value() ? ICONST_1 : ICONST_0); mv.visitInsn(IRETURN);
+        } else {
+            Label yes = new Label();
+            jump(mv, cond, true, yes);
+            mv.visitInsn(ICONST_0); mv.visitInsn(IRETURN);
+            mv.visitLabel(yes); mv.visitInsn(ICONST_1); mv.visitInsn(IRETURN);
         }
-        end(mv); return name;
+        end(mv); budget = saved; current = outer;
+        return name;
     }
 
-    /** @param mv target
-     * @param conds ordered children
-     * @param all true for conjunction
+    /**
+     * Writes a short-circuit test in vanilla's order of evaluation.
+     * @param mv method being written
+     * @param cond condition subtree
+     * @param when the condition value that jumps
+     * @param target where the code goes when the condition equals {@code when}; otherwise it falls through
      */
-    private void junction(MethodVisitor mv, List<Ir.Cond> conds, boolean all) {
-        for (var cond : conds) {
-            Label next = new Label();
-            call(mv, condition(cond), COND); mv.visitJumpInsn(all ? IFNE : IFEQ, next);
-            mv.visitLdcInsn(all ? 0 : 1); mv.visitInsn(IRETURN); mv.visitLabel(next);
+    private void jump(MethodVisitor mv, Ir.Cond cond, boolean when, Label target) {
+        if (separate(cond)) {
+            budget--;
+            call(mv, condition(cond), COND); mv.visitJumpInsn(when ? IFNE : IFEQ, target);
+            return;
         }
-        mv.visitLdcInsn(all ? 1 : 0); mv.visitInsn(IRETURN);
+        budget--;
+        switch (cond) {
+            case Ir.Const c -> { if (c.value() == when) mv.visitJumpInsn(GOTO, target); }
+            case Ir.Not n -> jump(mv, n.target(), !when, target);
+            case Ir.All all -> junction(mv, all.conds(), true, when, target);
+            case Ir.Any any -> junction(mv, any.conds(), false, when, target);
+            default -> { primitive(mv, cond); mv.visitJumpInsn(when ? IFNE : IFEQ, target); }
+        }
     }
 
-    /** @param mv target
+    /**
+     * @param mv method being written
+     * @param conds ordered children
+     * @param all true for conjunction (stops at the first false child), false for disjunction (stops at the first true one)
+     * @param when the junction value that jumps
+     * @param target jump target
+     */
+    private void junction(MethodVisitor mv, List<Ir.Cond> conds, boolean all, boolean when, Label target) {
+        // the child value that decides the junction: false for all-of, true for any-of
+        boolean decisive = !all;
+        if (when == decisive) {
+            for (var cond : conds) jump(mv, cond, decisive, target);
+        } else {
+            Label decided = new Label();
+            for (var cond : conds) jump(mv, cond, decisive, decided);
+            mv.visitJumpInsn(GOTO, target);
+            mv.visitLabel(decided);
+        }
+    }
+
+    /** @param node rule or condition about to be written
+     * @return whether it is called as a method of its own: one already made for it, or one it needs since the current is full
+     */
+    private boolean separate(Object node) {
+        return node != current && (split.containsKey(node) || size(node) > budget && size(node) > 1);
+    }
+
+    /** Folded conditions, by identity. */
+    private final Map<Ir.Cond, Ir.Cond> folded = new IdentityHashMap<>();
+
+    /**
+     * Folds constant children ({@link Ir.Const}, from biome folding) out of a condition, so that the branches written for it hold no
+     * unconditional jump followed by code that never runs.
+     * @param cond condition
+     * @return the same object when nothing folds, a constant, or a junction without constant children
+     */
+    private Ir.Cond fold(Ir.Cond cond) {
+        Ir.Cond known = folded.get(cond);
+        if (known != null) return known;
+        Ir.Cond result = switch (cond) {
+            case Ir.Not n -> {
+                Ir.Cond t = fold(n.target());
+                yield t instanceof Ir.Const c ? new Ir.Const(n.id(), !c.value()) : t == n.target() ? n : new Ir.Not(n.id(), t);
+            }
+            case Ir.All a -> junction(a.id(), a.conds(), true, a);
+            case Ir.Any a -> junction(a.id(), a.conds(), false, a);
+            default -> cond;
+        };
+        folded.put(cond, result);
+        return result;
+    }
+
+    /**
+     * @param id junction id
+     * @param conds children in order
+     * @param all all-of (true) or any-of (false)
+     * @param original the junction itself, returned when nothing folds
+     * @return the folded junction
+     */
+    private Ir.Cond junction(int id, List<Ir.Cond> conds, boolean all, Ir.Cond original) {
+        List<Ir.Cond> kept = new ArrayList<>();
+        boolean changed = false;
+        for (var c : conds) {
+            Ir.Cond f = fold(c);
+            changed |= f != c;
+            if (f instanceof Ir.Const k) {
+                changed = true;
+                if (k.value() != all) {
+                    // decides the junction; the children after it are never asked
+                    if (kept.isEmpty()) return new Ir.Const(id, !all);
+                    kept.add(f);
+                    break;
+                }
+                continue; // neutral: true in all-of, false in any-of
+            }
+            kept.add(f);
+        }
+        if (!changed) return original;
+        if (kept.isEmpty()) return new Ir.Const(id, all);
+        if (kept.get(kept.size() - 1) instanceof Ir.Const) {
+            // the junction ends decided: all-of [a, b, false] is false, any-of [a, b, true] is true, once a and b have been asked
+            // in order; they have no side effects, so the value is the constant
+            return new Ir.Const(id, !all);
+        }
+        if (kept.size() == 1) return kept.get(0);
+        return all ? new Ir.All(id, kept) : new Ir.Any(id, kept);
+    }
+
+    /** @param r rule
+     * @return whether it always gives a state, so no code after it runs
+     */
+    private boolean returns(Ir.Rule r) {
+        return switch (r) {
+            case Ir.State s -> true;
+            case Ir.ExternRule e -> plan.rules[e.index()].opcode() == 0;
+            case Ir.Seq s -> s.rules().stream().anyMatch(this::returns);
+            case Ir.Test t -> fold(t.cond()) instanceof Ir.Const c && c.value() && returns(t.then());
+            default -> false;
+        };
+    }
+
+    /** @param node rule or condition
+     * @return nodes in its subtree
+     */
+    private int size(Object node) {
+        Integer known = sizes.get(node);
+        if (known != null) return known;
+        int n = 1;
+        switch (node) {
+            case Ir.Seq s -> { for (var c : s.rules()) n += size(c); }
+            case Ir.Test t -> n += size(t.cond()) + size(t.then());
+            case Ir.Not c -> n += size(c.target());
+            case Ir.All c -> { for (var d : c.conds()) n += size(d); }
+            case Ir.Any c -> { for (var d : c.conds()) n += size(d); }
+            default -> { }
+        }
+        sizes.put(node, n);
+        return n;
+    }
+
+    /** @param mv target; leaves the predicate's boolean on the stack
      * @param cond primitive condition node
      */
     private void primitive(MethodVisitor mv, Ir.Cond cond) {
@@ -191,6 +370,5 @@ public final class GpuSurfaceEmitter {
         mv.visitLdcInsn(op); mv.visitLdcInsn(a); mv.visitLdcInsn(b); mv.visitLdcInsn(c); mv.visitLdcInsn(d);
         mv.visitLdcInsn(lo); mv.visitLdcInsn(hi);
         mv.visitMethodInsn(INVOKESTATIC, BUILD, "test", "(" + ARGS + "IIIIIDD)Z", false);
-        mv.visitInsn(IRETURN);
     }
 }
