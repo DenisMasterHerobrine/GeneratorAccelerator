@@ -84,11 +84,13 @@ public final class RegionReads {
         return dx + dz * size;
     }
 
-    private void resolve(int s, int cx, int cz) {
+    private byte resolve(int s, int cx, int cz) {
         ChunkAccess c = region.ga2$chunk(cx, cz);
         chunks[s] = c;
         sections[s] = c.getSections();
-        kinds[s] = (byte) (c.getClass() == ProtoChunk.class && c.getMinBuildHeight() == minY && c.getMaxBuildHeight() == maxY ? 1 : 2);
+        byte kind = (byte) (c.getClass() == ProtoChunk.class && c.getMinBuildHeight() == minY && c.getMaxBuildHeight() == maxY ? 1 : 2);
+        kinds[s] = kind;
+        return kind;
     }
 
     private static void verified(boolean same, BlockPos pos, String what) {
@@ -202,8 +204,7 @@ public final class RegionReads {
         }
         int kind = kinds[s];
         if (kind == 0) {
-            resolve(s, x >> 4, z >> 4);
-            kind = kinds[s];
+            kind = resolve(s, x >> 4, z >> 4);
         }
         ChunkAccess c = chunks[s];
         if (kind != 1) {
@@ -235,8 +236,7 @@ public final class RegionReads {
         }
         int kind = kinds[s];
         if (kind == 0) {
-            resolve(s, x >> 4, z >> 4);
-            kind = kinds[s];
+            kind = resolve(s, x >> 4, z >> 4);
         }
         ChunkAccess c = chunks[s];
         if (kind != 1) {
