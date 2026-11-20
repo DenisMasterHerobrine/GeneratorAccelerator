@@ -3,11 +3,15 @@ package dev.denismasterherobrine.generatoraccelerator2.storage;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.denismasterherobrine.generatoraccelerator2.mixin.storage.RegionFileAccessor;
 import dev.denismasterherobrine.generatoraccelerator2.testutil.TerrainHarness;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -25,7 +29,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * A region file opened for batched syncing ({@link RegionSync}) is forced once it went quiet or was written too long without a
- * pause (by a sync thread, not the writing one), not by its number of writes, is clean
+ * pause (by a sync thread, not the writing one, through a channel of its own), not by its number of writes, is clean
  * after vanilla's own flush and close, and holds the same bytes as a file synced on every write.
  */
 public class RegionSyncTest {
@@ -53,6 +57,7 @@ public class RegionSyncTest {
         List<CompoundTag> tags = FastRegionWriteTest.synthetic();
         long quiet = 10_000_000L;
         RegionSync.Batched b;
+        FileChannel own;
         try (RegionFile file = new RegionFile(info, batched.resolve("r.0.0.mca"), batched, RegionSync.openUnsynced(true, null));
              RegionFile reference = new RegionFile(info, synced.resolve("r.0.0.mca"), synced, true)) {
             b = (RegionSync.Batched) (Object) file;
@@ -74,6 +79,10 @@ public class RegionSyncTest {
             assertEquals(0, b.ga2$dirtyWrites(), "forced once the file went quiet");
             assertEquals(0L, b.ga2$dirtySince());
             assertEquals(quietForces + 1, RegionSync.FORCES_QUIET.sum());
+            own = b.ga2$syncChannel();
+            assertNotNull(own, "forced through a channel of its own");
+            assertNotSame(b.ga2$channel(), own, "not the channel the IO thread writes through");
+            assertTrue(own.isOpen());
 
             // a file written without a pause is not forced by its number of writes, only by its age
             long inline = RegionSync.FORCES_INLINE.sum();
@@ -113,6 +122,9 @@ public class RegionSyncTest {
         }
         assertTrue(b.ga2$closed());
         assertEquals(0, b.ga2$dirtyWrites(), "closing leaves the file clean");
+        assertNull(b.ga2$syncChannel(), "the force channel is let go with the file");
+        assertFalse(own.isOpen(), "the force channel is closed with the file");
+        assertNull(RegionSync.syncChannel(b), "a closed file is not opened again");
         byte[] x = Files.readAllBytes(batched.resolve("r.0.0.mca"));
         byte[] y = Files.readAllBytes(synced.resolve("r.0.0.mca"));
         // timestamps (second 4 KiB) are the wall clock of each write

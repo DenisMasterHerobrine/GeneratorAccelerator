@@ -24,6 +24,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class RegionFileSyncMixin implements RegionSync.Batched {
     @Shadow @Final private FileChannel file;
 
+    @Shadow
+    public abstract Path getPath();
+
+    @Unique
+    private FileChannel ga2$syncChannel;
     @Unique
     private boolean ga2$batched;
     @Unique
@@ -110,5 +115,20 @@ public abstract class RegionFileSyncMixin implements RegionSync.Batched {
     @Override
     public FileChannel ga2$channel() {
         return this.file;
+    }
+
+    @Override
+    public Path ga2$path() {
+        return this.getPath();
+    }
+
+    @Override
+    public FileChannel ga2$syncChannel() {
+        return this.ga2$syncChannel;
+    }
+
+    @Override
+    public void ga2$setSyncChannel(FileChannel channel) {
+        this.ga2$syncChannel = channel;
     }
 }

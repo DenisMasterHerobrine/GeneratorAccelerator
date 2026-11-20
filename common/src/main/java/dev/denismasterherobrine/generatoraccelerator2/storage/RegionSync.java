@@ -32,11 +32,10 @@ import javax.annotation.Nullable;
  *
  * <p>Here the files are opened without {@code DSYNC}. The IO thread writes the same bytes to the same places, and the file
  * is forced to the disk once it went quiet: {@link #delayMs} after its last write, or, for a file written without a pause,
- * {@link #MAX_AGE_FACTOR} times that after its first unforced write. On Windows a write to a file waits while that file is
- * being forced, 0.3 to 1.7 s on a disk busy with other writes (Voxy, the region files), and the IO thread also reads the chunks
- * worldgen waits for. Forcing every 64 writes kept the file being written under a force most of the time, and nearly all
- * the IO thread's slow writes waited for a force of the same file. A file Chunky has moved past is forced once, with no
- * writer waiting for it.
+ * {@link #MAX_AGE_FACTOR} times that after its first unforced write. The force goes through a second channel of the file
+ * ({@link #syncChannel}): on Windows a write through the channel being forced waits for the whole force, 0.3 to 4 s on a disk
+ * busy with other writes (Voxy, the region files), and the IO thread that waits also reads the chunks worldgen waits for, so
+ * all of worldgen stood still for those seconds. A write through another handle of the same file does not wait.
  *
  * <p>A few threads of their own ({@link #SYNC_THREADS}) force the files, each file on one of them, so one slow force does not
  * hold up the others. Only when a file is {@link #MAX_INLINE} writes behind does the IO thread force it itself. Vanilla's own
@@ -96,7 +95,16 @@ public final class RegionSync {
 
         boolean ga2$closed();
 
+        /** The channel vanilla reads and writes through. */
         FileChannel ga2$channel();
+
+        Path ga2$path();
+
+        /** The file's own channel for forces ({@link #syncChannel}), null until the first force and after the close. */
+        @Nullable
+        FileChannel ga2$syncChannel();
+
+        void ga2$setSyncChannel(@Nullable FileChannel channel);
     }
 
     /** Set between {@code RegionFileStorage}'s decision and the constructor it then runs on the same thread. */
@@ -105,6 +113,9 @@ public final class RegionSync {
     /** Files handed to the sync threads and not yet forced: one force at a time per file. */
     private static final Set<Batched> QUEUED = ConcurrentHashMap.newKeySet();
     private static final Object TIMER_LOCK = new Object();
+    /** Guards opening and closing the files' force channels against each other. */
+    private static final Object CHANNELS = new Object();
+    private static volatile boolean OWN_CHANNEL_FAILED;
     private static volatile Thread timer;
     private static final AtomicInteger SYNC_THREAD_IDS = new AtomicInteger();
     /** The sync threads. They end after 30 s without work. */
@@ -300,10 +311,53 @@ public final class RegionSync {
         }
     }
 
-    /** The file is being closed, which forces it. */
+    /** The file is being closed, which forces it; its own force channel is closed with it. */
     public static void closing(Batched file) {
-        if (file.ga2$batched()) {
-            clean(file);
+        if (!file.ga2$batched()) {
+            return;
+        }
+        clean(file);
+        FileChannel channel;
+        synchronized (CHANNELS) {
+            channel = file.ga2$syncChannel();
+            file.ga2$setSyncChannel(null);
+        }
+        if (channel != null && channel != file.ga2$channel()) {
+            try {
+                channel.close();
+            } catch (IOException e) {
+                LOGGER.debug("region file force channel close failed -> {}", e.toString());
+            }
+        }
+    }
+
+    /**
+     * The channel {@code file} is forced through: a second channel of the same file, opened at its first force, or null once
+     * the file is closed. On Windows the I/O of one handle runs one call at a time, so a write through vanilla's channel waited
+     * for the whole force of that channel (measured: 0.15 to 7.7 s); through another handle of the file it does not wait
+     * (measured: 1339 writes of 8 KB during a 7.9 s force, the slowest 0.3 ms), and the force still writes out the whole file,
+     * also what the other handle wrote. Where the file cannot be opened again, the force goes through vanilla's channel.
+     */
+    @Nullable
+    static FileChannel syncChannel(Batched file) {
+        synchronized (CHANNELS) {
+            if (file.ga2$closed()) {
+                return null;
+            }
+            FileChannel channel = file.ga2$syncChannel();
+            if (channel == null) {
+                try {
+                    channel = FileChannel.open(file.ga2$path(), StandardOpenOption.WRITE);
+                } catch (IOException | RuntimeException e) {
+                    if (!OWN_CHANNEL_FAILED) {
+                        OWN_CHANNEL_FAILED = true;
+                        LOGGER.info("region file opened a second time failed ({}) -> forced through the channel it is written through", e.toString());
+                    }
+                    channel = file.ga2$channel();
+                }
+                file.ga2$setSyncChannel(channel);
+            }
+            return channel;
         }
     }
 
@@ -315,15 +369,17 @@ public final class RegionSync {
 
     /**
      * Forces the file. It is marked clean first: a write that lands meanwhile marks it dirty again and is forced with the next
-     * batch, whether or not this force caught it. {@code FileChannel.force} may run while the IO thread writes to the channel.
+     * batch, whether or not this force caught it. The force goes through the file's own channel ({@link #syncChannel}), so the
+     * IO thread's writes meanwhile do not wait for it.
      */
     static void force(Batched file, LongAdder reason) {
         clean(file);
-        if (file.ga2$closed()) {
+        FileChannel channel = syncChannel(file);
+        if (channel == null) {
             return;
         }
         try {
-            file.ga2$channel().force(true);
+            channel.force(true);
             FORCES.increment();
             reason.increment();
         } catch (ClosedChannelException e) {
