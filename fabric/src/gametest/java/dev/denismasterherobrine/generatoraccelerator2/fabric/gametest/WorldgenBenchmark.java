@@ -263,7 +263,7 @@ public final class WorldgenBenchmark implements FabricGameTest {
         /** @return the GPU switches of this run, e.g. {@code gpu-javatogpu-fp64} or {@code cpu} */
         private static String mode() {
             if (!Boolean.parseBoolean(System.getProperty("generatoraccelerator2.gpu", "true"))) return "cpu";
-            return "gpu-" + System.getProperty("generatoraccelerator2.gpu.codegen", "manual") + "-"
+            return "gpu-" + (dev.denismasterherobrine.generatoraccelerator2.gpu.GpuConfig.javaToGpu() ? "javatogpu" : "manual") + "-"
                 + System.getProperty("generatoraccelerator2.gpu.precision", "auto");
         }
 

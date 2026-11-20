@@ -137,7 +137,7 @@ public class GpuRuntimeTest {
             GpuRuntime.prepare(wg, s.world.biomeSource);
             d.addPump(wg);
             GpuRuntime.ready(wg);
-            if ("javatogpu".equalsIgnoreCase(System.getProperty("generatoraccelerator2.gpu.codegen"))) {
+            if (dev.denismasterherobrine.generatoraccelerator2.gpu.GpuConfig.javaToGpu()) {
                 org.junit.jupiter.api.Assertions.assertEquals(0, wg.sourceChars, "Java backend must not generate a manual program");
                 org.junit.jupiter.api.Assertions.assertFalse(wg.hasManualResources(), "Java backend must not allocate manual programs or legacy tables");
             }

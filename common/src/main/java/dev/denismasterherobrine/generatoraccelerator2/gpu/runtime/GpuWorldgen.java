@@ -610,7 +610,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         }
         Node beard = new Node.Beardifier(DensityFunctions.BeardifierMarker.INSTANCE, 0.0, 0.0);
         Node cellRoot = new Node.Ap2(Node.Ap2Type.ADD, finalDensity, beard, finalDensity.min(), finalDensity.max());
-        boolean javaBackend = "javatogpu".equalsIgnoreCase(System.getProperty("generatoraccelerator2.gpu.codegen", "manual"));
+        boolean javaBackend = GpuConfig.javaToGpu();
         ClEmitter legacy = null;
         GpuGraphPlanner.Plan g;
         String src = "";
@@ -1016,7 +1016,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
     private ClEmitter emitter(ProgramSet set, Node cellRoot, boolean aquifers, boolean veins, int motion, int nonAir, int fluids) {
         List<NoiseSpec> specs = set.specs();
         var sf = surfaceSpec;
-        boolean javaBackend = "javatogpu".equalsIgnoreCase(System.getProperty("generatoraccelerator2.gpu.codegen", "manual"));
+        boolean javaBackend = GpuConfig.javaToGpu();
         if (sf != null && !javaBackend) {
             // the surface's noises after the router's, in the same tables
             specs = new ArrayList<>(specs);

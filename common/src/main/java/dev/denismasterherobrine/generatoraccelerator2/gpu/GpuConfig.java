@@ -17,6 +17,7 @@ public final class GpuConfig {
     public static final ConfigSpec.BooleanValue BIOMES;
     public static final ConfigSpec.BooleanValue SELF_TEST;
     public static final ConfigSpec.ConfigValue<String> PRECISION;
+    public static final ConfigSpec.ConfigValue<String> CODEGEN;
 
     static {
         ConfigSpec.Builder b = new ConfigSpec.Builder();
@@ -32,6 +33,8 @@ public final class GpuConfig {
         SELF_TEST = b.comment("Compare the GPU with the CPU path on a few chunks of every dimension before using it there.").define("selfTest", true);
         PRECISION = b.comment("auto: decide the terrain's cells in float, each value with a bound on its error, and recompute in double every cell where",
             "an error could change a block (same result, faster on consumer GPUs); fp64: everything in double.").define("precision", "auto");
+        CODEGEN = b.comment("How the GPU program is written: javatogpu compiles GA2's Java kernels with JavaToGpu; manual uses the hand-written",
+            "OpenCL generator. Both give the same chunks.").define("codegen", "javatogpu");
         b.pop();
         SPEC = b.build();
     }
@@ -73,6 +76,12 @@ public final class GpuConfig {
     public static boolean certified() {
         String p = System.getProperty("generatoraccelerator2.gpu.precision");
         return !"fp64".equalsIgnoreCase(p != null ? p : get(PRECISION, "auto"));
+    }
+
+    /** Whether the GPU program comes from JavaToGpu ({@code codegen = javatogpu}, the default) rather than the hand-written generator. */
+    public static boolean javaToGpu() {
+        String p = System.getProperty("generatoraccelerator2.gpu.codegen");
+        return !"manual".equalsIgnoreCase(p != null ? p : get(CODEGEN, "javatogpu"));
     }
 
     public static boolean selfTest() {
