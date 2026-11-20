@@ -19,8 +19,29 @@ public final class SurfaceBuildKernel {
     public static final int EXTRA_SLOTS = 3;
     /** A column sample {@link #noise} left to the build walk: no noise reaches it. */
     public static final double MISSING = Double.MAX_VALUE;
+    /**
+     * Work counters for the surface replay bench, supplied through Bindings.constant: 0 in the game, where every {@link #probe}
+     * folds away; 1 counts into {@link #PROBES} ints of {@code seen} past its marks.
+     */
+    public static int PROBE;
+    /** Counters past the marks: 0-13 predicate opcodes, then the ones named by the {@code PROBE_*} constants. */
+    public static final int PROBES = 24;
+    /** Probe counters: walk steps, rule applications, missing column samples the walk drew, bands, zooms asked by predicates. */
+    public static final int PROBE_STEP = 16, PROBE_APPLY = 17, PROBE_SAMPLE = 18, PROBE_BAND = 19, PROBE_COMPAT_BAND = 20,
+        PROBE_ZOOM = 21, PROBE_COLD_SIMPLEX = 22, PROBE_COLD_HIGH = 23;
     /** Prevents construction. */
     private SurfaceBuildKernel() {}
+
+    /**
+     * Counts one unit of work for the replay bench when {@link #PROBE} is on.
+     * @param cfg layout: the surface biome count sizes the marks
+     * @param seen marks, then the counters
+     * @param what counter index
+     */
+    @DeviceFunction
+    public static void probe(int[] cfg, int[] seen, int what) {
+        if (PROBE != 0) Gpu.atomicAdd(GlobalIntPtr.of(seen, Math.max(1, cfg[17]) * (SLOTS + EXTRA_SLOTS) + what), 1);
+    }
 
     /**
      * Entry linked to the dimension's generated Java bytecode rule tree.
@@ -145,6 +166,7 @@ public final class SurfaceBuildKernel {
         ctx[7] = NoiseKernel.floor(a + dz * (b - a)) + depth - 8;
         int above = 0, water = Integer.MIN_VALUE;
         for (int y = top; y >= minY; y--) {
+            probe(cfg, seen, PROBE_STEP);
             int id = y < minY + height ? blocks[g * height + y - minY] : 0;
             int k = kind[id];
             if (k == 0) { above = 0; water = Integer.MIN_VALUE; }
@@ -154,6 +176,7 @@ public final class SurfaceBuildKernel {
                 if (id == cfg[4]) {
                     ctx[1] = y; ctx[8] = above; ctx[9] = water;
                     ctx[10] = -1;
+                    probe(cfg, seen, PROBE_APPLY);
                     int state = apply(perm, oct, cfg, factors, sp, kind, blocks, tops, win, ctx, noise, seen);
                     if (state >= 0) {
                         blocks[g * height + y - minY] = (char) state;
@@ -265,11 +288,36 @@ public final class SurfaceBuildKernel {
         int at = slot * ctx[15] + ctx[14];
         double value = noise[at];
         if (value == MISSING) {
+            probe(cfg, seen, PROBE_SAMPLE);
             value = sample(perm, oct, cfg, factors, slotNoise(cfg, slot), ctx[0], 0.0, ctx[2]);
             noise[at] = value;
             seen[ctx[16] * (SLOTS + EXTRA_SLOTS) + slot] = 1;
         }
         return value;
+    }
+
+    /**
+     * A rule slot's column sample, for a generated run of range tests on one noise that reads it once.
+     * @param perm noise permutations
+     * @param oct octave records
+     * @param cfg layout
+     * @param factors noise factors
+     * @param sp surface table
+     * @param kind state kinds
+     * @param blocks column ids
+     * @param tops heightmap
+     * @param win biome windows
+     * @param ctx private block context
+     * @param noise the batch's column samples
+     * @param seen per surface biome and slot, whether a column of the biome read the slot
+     * @param slot rule slot
+     * @return {@code sample(noise, x, 0, z)}, as {@link #test} op 1 reads it
+     */
+    @DeviceFunction
+    public static double sampleSlot(byte[] perm, double[] oct, int[] cfg, double[] factors, int[] sp, byte[] kind, char[] blocks,
+                                    int[] tops, char[] win, @Private int[] ctx, double[] noise, int[] seen, int slot) {
+        probe(cfg, seen, 1);
+        return columnNoise(perm, oct, cfg, factors, ctx, noise, seen, slot);
     }
 
     /** @param sp surface data
@@ -416,6 +464,12 @@ public final class SurfaceBuildKernel {
                                int[] tops, char[] win, @Private int[] ctx, double[] noise, int[] seen,
                                int op, int a, int b, int c, int d, double lo, double hi) {
         int y = ctx[1], depth = ctx[6];
+        if (PROBE != 0) {
+            probe(cfg, seen, Math.min(op, 13));
+            if ((op == 0 || op == 10) && ctx[10] < 0) probe(cfg, seen, PROBE_ZOOM);
+            if (op == 10 && (sp[cfg[7] + biome(sp, cfg, win, ctx) * 2] & 4) != 0) probe(cfg, seen, PROBE_COLD_SIMPLEX);
+            if (op == 10 && ctx[1] - sp[cfg[11]] > 80) probe(cfg, seen, PROBE_COLD_HIGH);
+        }
         if (op == 0) {
             return ((sp[cfg[5] + biome(sp, cfg, win, ctx) * cfg[6] + (a >> 5)] >>> (a & 31)) & 1) != 0;
         } else if (op == 1) {
@@ -497,6 +551,7 @@ public final class SurfaceBuildKernel {
     public static int band(byte[] perm, double[] oct, int[] cfg, double[] factors, int[] sp, byte[] kind, char[] blocks,
                            int[] tops, char[] win, @Private int[] ctx, double[] noise, int[] seen,
                            int op, int slot, int scale, float frequency) {
+        probe(cfg, seen, op == 0 ? PROBE_BAND : PROBE_COMPAT_BAND);
         if (op == 0) {
             int shift = (int) round(columnNoise(perm, oct, cfg, factors, ctx, noise, seen, SLOTS + 1) * 4.0);
             return sp[cfg[8] + (ctx[1] + shift + cfg[9]) % cfg[9]];

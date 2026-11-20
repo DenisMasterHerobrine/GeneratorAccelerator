@@ -70,7 +70,25 @@ public final class JavaToGpuSurfaceProgram implements AutoCloseable {
      * @throws RuntimeException for invalid layout or compiler/driver failure
      */
     public JavaToGpuSurfaceProgram(GpuDevice device, ClassNode rules, Tables t) {
+        this(device, rules, t, false);
+    }
+
+    /** Marks in {@link #seen}; with probes on, {@link SurfaceBuildKernel#PROBES} counters follow them. */
+    private final int marks;
+    /** Whether the build walk counts its work. */
+    private final boolean probe;
+
+    /**
+     * Compiles a generated rules class over the tables, optionally with the build walk's work counters (replay bench).
+     * @param device existing GA2 OpenCL device
+     * @param rules generated class ({@link GpuSurfaceEmitter#rules})
+     * @param t tables
+     * @param probe whether {@code build} counts its work, read back by {@link #probes}
+     * @throws RuntimeException for invalid layout or compiler/driver failure
+     */
+    public JavaToGpuSurfaceProgram(GpuDevice device, ClassNode rules, Tables t, boolean probe) {
         this.cl = device.cl;
+        this.probe = probe;
         this.data = t;
         this.height = t.config[0]; this.minY = t.config[1]; this.window = t.config[3]; this.sections = height / 16;
         this.columnSlots = t.config[16] + SurfaceBuildKernel.EXTRA_SLOTS;
@@ -83,14 +101,15 @@ public final class JavaToGpuSurfaceProgram implements AutoCloseable {
             rulesClass = null;
         }
         var limits = cl.limits(device.info.device());
-        var artifact = JavaToGpuCompiler.compileForDevice(GpuSurfaceEmitter.unit(rules, t.config[16]), device.info, limits);
+        var artifact = JavaToGpuCompiler.compileForDevice(GpuSurfaceEmitter.unit(rules, t.config[16], probe), device.info, limits);
+        this.marks = Math.multiplyExact(Math.max(1, t.config[17]), columnSlots);
         program = new JavaToGpuProgram(device, artifact, "", limits);
         try {
             unpack = program.kernel("unpack"); build = program.kernel("build"); pack = program.kernel("pack"); heights = program.kernel("heights");
             noise = program.kernel("noise");
-            int marks = Math.multiplyExact(Math.max(1, t.config[17]), columnSlots);
-            seen = cl.createBuffer(device.context, ClApi.MEM_READ_WRITE, GpuWorldgen.ints(new int[marks]));
-            noise.buffer(8, seen, marks); build.buffer(12, seen, marks);
+            int words = marks + (probe ? SurfaceBuildKernel.PROBES : 0);
+            seen = cl.createBuffer(device.context, ClApi.MEM_READ_WRITE, GpuWorldgen.ints(new int[words]));
+            noise.buffer(8, seen, words); build.buffer(12, seen, words);
             upload(device.context, 0, GpuWorldgen.bytes(t.perm), t.perm.length);
             upload(device.context, 1, GpuWorldgen.doubles(t.oct), t.oct.length);
             upload(device.context, 2, GpuWorldgen.ints(t.config), t.config.length);
@@ -128,6 +147,22 @@ public final class JavaToGpuSurfaceProgram implements AutoCloseable {
 
     /** @return the uploaded tables */
     public Tables data() { return data; }
+
+    /**
+     * Reads the build walk's work counters and zeroes them (a program compiled with probes only).
+     * @param queue the batch queue, drained by this call
+     * @return {@link SurfaceBuildKernel#PROBES} counts since the last read
+     */
+    public int[] probes(long queue) {
+        if (!probe) throw new IllegalStateException("surface program compiled without probes");
+        ByteBuffer out = ByteBuffer.allocateDirect(SurfaceBuildKernel.PROBES * 4).order(java.nio.ByteOrder.nativeOrder());
+        cl.releaseEvent(cl.read(queue, seen, true, (long) marks * 4, out));
+        int[] counts = new int[SurfaceBuildKernel.PROBES];
+        out.asIntBuffer().get(counts);
+        ByteBuffer zeros = ByteBuffer.allocateDirect(SurfaceBuildKernel.PROBES * 4).order(java.nio.ByteOrder.nativeOrder());
+        cl.releaseEvent(cl.write(queue, seen, true, (long) marks * 4, zeros));
+        return counts;
+    }
 
     /**
      * Samples every column noise of the batch; launch before {@link #build} on the same in-order queue.

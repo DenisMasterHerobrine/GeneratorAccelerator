@@ -3,6 +3,7 @@ package dev.denismasterherobrine.generatoraccelerator2.gpu;
 import static org.junit.jupiter.api.Assertions.*;
 
 import dev.denismasterherobrine.generatoraccelerator2.gpu.cl.ClApi;
+import dev.denismasterherobrine.generatoraccelerator2.gpu.kernel.SurfaceBuildKernel;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.runtime.GpuDevice;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.runtime.JavaToGpuSurfaceProgram;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.surface.SurfaceCapture;
@@ -59,9 +60,23 @@ class SurfaceReplayBench {
         ClassNode rules = new ClassNode();
         new ClassReader(capture.rulesClass()).accept(rules, 0);
         GpuDevice device = GpuComparisonSupport.device();
-        try (var program = new JavaToGpuSurfaceProgram(device, rules, capture.tables())) {
-            log("device %s", device.describe());
-            run(device, program, capture, passes, top);
+        try {
+            List<Timed> last;
+            try (var program = new JavaToGpuSurfaceProgram(device, rules, capture.tables())) {
+                log("device %s", device.describe());
+                last = run(device, program, capture, passes, null);
+            }
+            report(last, top);
+            if (Boolean.getBoolean("ga2.bench.probe")) {
+                // a second compile with the walk's counters: atomics slow it, so its times are not reported
+                ClassNode again = new ClassNode();
+                new ClassReader(capture.rulesClass()).accept(again, 0);
+                try (var probed = new JavaToGpuSurfaceProgram(device, again, capture.tables(), true)) {
+                    List<int[]> counts = new ArrayList<>();
+                    run(device, probed, capture, 1, counts);
+                    probes(last, counts, top);
+                }
+            }
         } finally {
             GpuComparisonSupport.closeDevice(device);
         }
@@ -70,7 +85,13 @@ class SurfaceReplayBench {
     /** One batch's timing: index in the capture, chunk count, device ns of unpack, noise and build, and its first chunk. */
     private record Timed(int index, int chunks, long unpack, long noise, long build, int x, int z) {}
 
-    private static void run(GpuDevice device, JavaToGpuSurfaceProgram program, SurfaceCapture.Capture capture, int passes, int top) {
+    /**
+     * Runs the capture's batches {@code passes} times.
+     * @param counts when not null, receives each batch's work counters (a program with probes)
+     * @return the last pass's timings
+     */
+    private static List<Timed> run(GpuDevice device, JavaToGpuSurfaceProgram program, SurfaceCapture.Capture capture, int passes,
+                                   List<int[]> counts) {
         ClApi cl = device.cl;
         long q = device.queue;
         int height = capture.tables().config()[0];
@@ -109,6 +130,7 @@ class SurfaceReplayBench {
                     long en = program.noise(q, n, in[2], in[3], in[4], samples);
                     long eb = program.build(q, n, blk, in[2], in[3], in[4], flag, samples);
                     cl.finish(q);
+                    if (counts != null) counts.add(program.probes(q));
                     ByteBuffer cpar = ByteBuffer.wrap(batch.buffers()[4]).order(ByteOrder.nativeOrder());
                     timed.add(new Timed(b, n, cl.eventNanos(eu), cl.eventNanos(en), cl.eventNanos(eb), cpar.getInt(0), cpar.getInt(4)));
                     cl.releaseEvent(eu);
@@ -121,12 +143,43 @@ class SurfaceReplayBench {
                     timed.stream().mapToLong(Timed::unpack).sum() / 1e3 / chunks, (System.nanoTime() - start) / 1e6);
                 last = timed;
             }
-            report(last, top);
+            return last;
         } finally {
             cl.finish(q);
             for (long m : in) cl.releaseMem(m);
             for (long m : new long[] { blk, blk0, flag, samples }) cl.releaseMem(m);
         }
+    }
+
+    /** Counter names by index ({@code SurfaceBuildKernel.PROBE_*}; 0-13 predicate opcodes). */
+    private static final String[] PROBE_NAMES = { "biome", "noise2d", "vgradient", "yabove", "water", "stonedepth", "steep",
+        "spread", "hole", "abovePrelim", "cold", "extern", "noise3d", "op?", "-", "-", "steps", "applies", "walkSamples", "bands",
+        "compatBands", "zooms", "coldSimplex", "coldHigh" };
+
+    /** Work per chunk over the whole capture and in its costliest batches, from a probed pass. */
+    private static void probes(List<Timed> timed, List<int[]> counts, int top) {
+        long[] all = new long[SurfaceBuildKernel.PROBES];
+        long chunks = 0;
+        for (int b = 0; b < counts.size(); b++) {
+            for (int i = 0; i < all.length; i++) all[i] += counts.get(b)[i] & 0xffffffffL;
+            chunks += timed.get(b).chunks();
+        }
+        log("work per chunk, whole capture: %s", perChunk(all, chunks));
+        var costly = timed.stream().sorted(Comparator.comparingLong(Timed::build).reversed()).limit(top).toList();
+        for (Timed t : costly) {
+            long[] c = new long[all.length];
+            for (int i = 0; i < c.length; i++) c[i] = counts.get(t.index())[i] & 0xffffffffL;
+            log("  batch %d (%.0f us/chunk): %s", t.index(), t.build() / 1e3 / t.chunks(), perChunk(c, t.chunks()));
+        }
+    }
+
+    private static String perChunk(long[] c, long chunks) {
+        StringBuilder s = new StringBuilder();
+        for (int i = 0; i < c.length; i++) {
+            if (c[i] == 0) continue;
+            s.append(PROBE_NAMES[i]).append(' ').append(String.format(Locale.ROOT, "%.0f", (double) c[i] / chunks)).append(", ");
+        }
+        return s.length() == 0 ? "none" : s.substring(0, s.length() - 2);
     }
 
     /** The last pass's spread of build time per chunk over batches, and its costliest batches. */

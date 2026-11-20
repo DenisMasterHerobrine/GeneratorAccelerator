@@ -63,13 +63,23 @@ public final class GpuSurfaceEmitter {
      * @return compilable unit
      */
     public static AsmJit.Unit unit(ClassNode rules, int slots) {
+        return unit(rules, slots, false);
+    }
+
+    /**
+     * @param rules generated class from {@link #rules}
+     * @param slots the dimension's condition-noise slots ({@code config[16]})
+     * @param probe whether the build walk counts its work ({@code SurfaceBuildKernel.PROBE}, replay bench only)
+     * @return compilable unit
+     */
+    public static AsmJit.Unit unit(ClassNode rules, int slots, boolean probe) {
         return new AsmJit.Unit(ClassSource.of(SurfaceBuildKernel.class.getClassLoader()), Map.of(OWNER, rules), List.of(
             AsmJit.Entry.of(BUILD, "build", "([B[D[I[D[I[B[C[I[C[I[I[D[II)V"),
             AsmJit.Entry.of(SECTION, "unpack", "([J[I[C[CII)V"),
             AsmJit.Entry.of(SECTION, "pack", "([C[C[I[B[J[I[JII)V"),
             AsmJit.Entry.of(SECTION, "heights", "([C[B[IIII)V"),
             AsmJit.Entry.of(BUILD, "noise", "([B[D[I[D[I[I[C[I[I[DI)V")),
-            Bindings.none().constant(BUILD, "SLOTS", slots),
+            Bindings.none().constant(BUILD, "SLOTS", slots).constant(BUILD, "PROBE", probe ? 1 : 0),
             Links.none().redirect(BUILD, "apply", RULE, OWNER, "apply", RULE));
     }
 
@@ -92,7 +102,22 @@ public final class GpuSurfaceEmitter {
         String[] types = {"[B", "[D", "[I", "[D", "[I", "[B", "[C", "[I", "[C", "[I", "[D", "[I"};
         for (int i = 0; i < types.length; i++) mv.visitLocalVariable("arg" + i, types[i], null, start, end, i);
         mv.visitLocalVariable("result", "I", null, start, end, 12);
-        mv.visitMaxs(40, 13); mv.visitEnd();
+        int samples = doubles.getOrDefault(mv, 0);
+        doubles.remove(mv);
+        for (int k = 0; k < samples; k++) mv.visitLocalVariable("sample" + k, "D", null, start, end, 13 + 2 * k);
+        mv.visitMaxs(40, 13 + 2 * samples); mv.visitEnd();
+    }
+
+    /** Double locals each method being written holds for {@link #chain}, past the arguments and the result. */
+    private final Map<MethodVisitor, Integer> doubles = new IdentityHashMap<>();
+
+    /** @param mv method being written
+     * @return a fresh double local of it
+     */
+    private int newDouble(MethodVisitor mv) {
+        int k = doubles.getOrDefault(mv, 0);
+        doubles.put(mv, k + 1);
+        return 13 + 2 * k;
     }
 
     /** @param mv target method */
@@ -157,10 +182,12 @@ public final class GpuSurfaceEmitter {
         budget--;
         switch (r) {
             case Ir.Seq s -> {
+                List<Object> items = new ArrayList<>(s.rules().size());
                 for (var child : s.rules()) {
-                    emit(mv, child);
+                    items.add(flat(child));
                     if (returns(child)) break; // the rules after it are never reached, and bytecode must not hold dead code
                 }
+                items(mv, items);
             }
             case Ir.Test t when fold(t.cond()) instanceof Ir.Const c -> { if (c.value()) emit(mv, t.then()); }
             case Ir.Test t -> {
@@ -191,6 +218,156 @@ public final class GpuSurfaceEmitter {
             }
             default -> throw new IllegalArgumentException("Unsupported Java surface rule " + r);
         }
+    }
+
+    /**
+     * A test written as one conjunction: its nested tests' conditions, folded and flattened, and the rule they guard.
+     * @param conds conjuncts, in the order met
+     * @param then guarded rule
+     */
+    private record Flat(List<Ir.Cond> conds, Ir.Rule then) {}
+
+    /**
+     * A sequence child as {@link #items} writes it: a {@link Flat} for a test written inline, the rule itself otherwise.
+     * @param r child rule
+     * @return flat test or the rule
+     */
+    private Object flat(Ir.Rule r) {
+        if (!(r instanceof Ir.Test t) || separate(r) || fold(t.cond()) instanceof Ir.Const) return r;
+        budget--;
+        List<Ir.Cond> conds = new ArrayList<>();
+        conjuncts(fold(t.cond()), conds);
+        Ir.Rule then = t.then();
+        while (then instanceof Ir.Test u && !separate(u) && !(fold(u.cond()) instanceof Ir.Const)) {
+            budget--;
+            conjuncts(fold(u.cond()), conds);
+            then = u.then();
+        }
+        return new Flat(conds, then);
+    }
+
+    /**
+     * Writes a sequence's children in order; the first that applies returns. Two shapes of modded rule sets are written tighter
+     * than child by child, which asked every stone block the same conditions over and over:
+     * <ul>
+     *   <li>a run of tests that share a primitive condition asks it once for the run ({@code if (c) { the run without c }});</li>
+     *   <li>a run of tests that each ask one column noise for a range (BWG and Terralith band biomes in steps of 0.02) reads
+     *       the noise once and compares it to each range ({@link #chain}).</li>
+     * </ul>
+     * Conditions are pure, so asking a shared one once, before the others, gives the same answer.
+     * @param mv method being written
+     * @param items children: {@link Flat} tests or rules
+     */
+    private void items(MethodVisitor mv, List<Object> items) {
+        for (int i = 0; i < items.size(); ) {
+            if (!(items.get(i) instanceof Flat f)) {
+                Ir.Rule r = (Ir.Rule) items.get(i);
+                emit(mv, r);
+                if (returns(r)) return;
+                i++;
+                continue;
+            }
+            int end = i;
+            int slot = -1;
+            while (end < items.size() && items.get(end) instanceof Flat g && g.conds().size() == 1 && g.conds().get(0) instanceof Ir.Noise n
+                && (slot < 0 || n.slot() == slot)) {
+                slot = n.slot();
+                end++;
+            }
+            if (end - i >= 3) {
+                chain(mv, items.subList(i, end), slot);
+                i = end;
+                continue;
+            }
+            Ir.Cond shared = null;
+            int run = i + 1;
+            for (var c : f.conds()) {
+                Key key = key(c);
+                if (key == null) continue;
+                int k = i + 1;
+                while (k < items.size() && items.get(k) instanceof Flat g && g.conds().stream().anyMatch(d -> key.equals(key(d)))) k++;
+                if (k > run || k == run && shared != null && cost(c) < cost(shared)) { shared = c; run = k; }
+            }
+            if (shared == null || run - i < 2) {
+                flatTest(mv, f);
+                i++;
+                continue;
+            }
+            Key key = key(shared);
+            List<Object> inner = new ArrayList<>(run - i);
+            for (int k = i; k < run; k++) {
+                Flat g = (Flat) items.get(k);
+                List<Ir.Cond> rest = new ArrayList<>(g.conds().size());
+                for (var c : g.conds()) if (!key.equals(key(c))) rest.add(c);
+                inner.add(rest.isEmpty() ? g.then() : new Flat(rest, g.then()));
+            }
+            Label miss = new Label();
+            jump(mv, shared, false, miss);
+            items(mv, inner);
+            mv.visitLabel(miss);
+            i = run;
+        }
+    }
+
+    /** @param mv method being written; returns the guarded rule's state when all conditions hold, else falls through
+     * @param f flat test
+     */
+    private void flatTest(MethodVisitor mv, Flat f) {
+        List<Ir.Cond> conds = new ArrayList<>(f.conds());
+        conds.sort(Comparator.comparingInt(this::cost));
+        Label miss = new Label();
+        for (var c : conds) jump(mv, c, false, miss);
+        emit(mv, f.then());
+        mv.visitLabel(miss);
+    }
+
+    /**
+     * Tests that each ask the same column noise for a range: reads the sample once into a double local, then compares it to each
+     * range in order, as {@code test} op 1 does ({@code value >= min && value <= max}, false for NaN).
+     * @param mv method being written
+     * @param run flat tests of one {@link Ir.Noise} condition each
+     * @param slot their column-noise slot
+     */
+    private void chain(MethodVisitor mv, List<Object> run, int slot) {
+        int local = newDouble(mv);
+        arguments(mv); mv.visitLdcInsn(slot);
+        mv.visitMethodInsn(INVOKESTATIC, BUILD, "sampleSlot", "(" + ARGS + "I)D", false);
+        mv.visitVarInsn(DSTORE, local);
+        for (var item : run) {
+            Flat g = (Flat) item;
+            Ir.Noise n = (Ir.Noise) g.conds().get(0);
+            budget--;
+            Label miss = new Label();
+            mv.visitVarInsn(DLOAD, local); mv.visitLdcInsn((double) n.min()); mv.visitInsn(DCMPL); mv.visitJumpInsn(IFLT, miss);
+            mv.visitVarInsn(DLOAD, local); mv.visitLdcInsn((double) n.max()); mv.visitInsn(DCMPG); mv.visitJumpInsn(IFGT, miss);
+            emit(mv, g.then());
+            mv.visitLabel(miss);
+        }
+    }
+
+    /**
+     * What a primitive condition asks, as {@link #primitive} passes it to {@code test}: equal keys are the same question.
+     * @param op predicate opcode
+     * @param a first operand
+     * @param b second operand
+     * @param c third operand
+     * @param d fourth operand
+     * @param lo interval minimum
+     * @param hi interval maximum
+     */
+    private record Key(int op, int a, int b, int c, int d, double lo, double hi) {}
+
+    /** @param cond condition
+     * @return its key, or null for a junction, negation or constant
+     */
+    private Key key(Ir.Cond cond) {
+        return switch (cond) {
+            case Ir.Const c -> null;
+            case Ir.Not c -> null;
+            case Ir.All c -> null;
+            case Ir.Any c -> null;
+            default -> separate(cond) ? null : args(cond);
+        };
     }
 
     /** @param mv caller; returns the band's state, or falls through when the band gives none
@@ -422,6 +599,17 @@ public final class GpuSurfaceEmitter {
      * @param cond primitive condition node
      */
     private void primitive(MethodVisitor mv, Ir.Cond cond) {
+        Key k = args(cond);
+        arguments(mv);
+        mv.visitLdcInsn(k.op()); mv.visitLdcInsn(k.a()); mv.visitLdcInsn(k.b()); mv.visitLdcInsn(k.c()); mv.visitLdcInsn(k.d());
+        mv.visitLdcInsn(k.lo()); mv.visitLdcInsn(k.hi());
+        mv.visitMethodInsn(INVOKESTATIC, BUILD, "test", "(" + ARGS + "IIIIIDD)Z", false);
+    }
+
+    /** @param cond primitive condition node
+     * @return its {@code test} opcode and operands
+     */
+    private Key args(Ir.Cond cond) {
         int op, a = 0, b = 0, c = 0, d = 0; double lo = 0, hi = 0;
         switch (cond) {
             case Ir.Biome v -> { op = 0; a = v.slot(); }
@@ -442,9 +630,6 @@ public final class GpuSurfaceEmitter {
             }
             default -> throw new IllegalArgumentException("Unsupported Java surface predicate " + cond);
         }
-        arguments(mv);
-        mv.visitLdcInsn(op); mv.visitLdcInsn(a); mv.visitLdcInsn(b); mv.visitLdcInsn(c); mv.visitLdcInsn(d);
-        mv.visitLdcInsn(lo); mv.visitLdcInsn(hi);
-        mv.visitMethodInsn(INVOKESTATIC, BUILD, "test", "(" + ARGS + "IIIIIDD)Z", false);
+        return new Key(op, a, b, c, d, lo, hi);
     }
 }
