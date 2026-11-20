@@ -374,10 +374,10 @@ class JavaToGpuSurfaceDeviceTest {
             int[] cp = {at[0], at[1], noise.preliminarySurfaceLevel(bx, bz), noise.preliminarySurfaceLevel(bx + 16, bz),
                 noise.preliminarySurfaceLevel(bx, bz + 16), noise.preliminarySurfaceLevel(bx + 16, bz + 16), 0, 0};
             var program = new JavaToGpuSurfaceProgram(device, spec.javaPlan());
-            var batches = new SurfaceBatches(device.cl, device.context, device.surfaceQueue, device.hostQueue, program, spec, height, () -> {});
+            var batches = new SurfaceBatches(device.cl, device.context, device.queue, device.hostQueue, program, spec, height, () -> {});
             try {
                 var future = batches.submit(chunk.getPos(), words, meta, tops, win, cp);
-                batches.pump(System.nanoTime()); device.cl.finish(device.surfaceQueue); batches.pump(System.nanoTime());
+                batches.pump(System.nanoTime()); device.cl.finish(device.queue); batches.pump(System.nanoTime());
                 var result = future.get(30, java.util.concurrent.TimeUnit.SECONDS);
                 if (result.cpu()) continue;
                 built++;
@@ -398,7 +398,7 @@ class JavaToGpuSurfaceDeviceTest {
                     assertEquals(expected.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z) + 1, result.heights()[(x * 16 + z) * 2]);
                     assertEquals(expected.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, x, z) + 1, result.heights()[(x * 16 + z) * 2 + 1]);
                 }
-            } finally { device.cl.finish(device.surfaceQueue); batches.close(); }
+            } finally { device.cl.finish(device.queue); batches.close(); }
         }
         assertTrue(built > 0, "all test sites used CPU fallback");
         // the main queue records device times by default: the minute's batches have their queue wait and kernel time
