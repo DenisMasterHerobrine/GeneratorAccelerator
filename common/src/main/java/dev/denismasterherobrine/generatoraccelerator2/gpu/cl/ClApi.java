@@ -17,6 +17,13 @@ public interface ClApi {
     /** Every GPU device of every platform, in platform then device order (also CPU and accelerator devices when {@code all}). */
     List<ClDeviceInfo> devices(boolean all);
 
+    /**
+     * Reads limits needed to validate a generated program before clBuildProgram.
+     * @param device OpenCL device handle
+     * @return device memory, work-group and floating-point limits
+     */
+    ClDeviceLimits limits(long device);
+
     long createContext(long platform, long device);
 
     /** Creates an in-order queue. */
@@ -61,6 +68,22 @@ public interface ClApi {
     void argInt(long kernel, int index, int value);
 
     void argLong(long kernel, int index, long value);
+
+    /**
+     * Sets one 32-bit floating-point scalar argument.
+     * @param kernel OpenCL kernel handle
+     * @param index zero-based OpenCL argument index
+     * @param value binary32 value
+     */
+    void argFloat(long kernel, int index, float value);
+
+    /**
+     * Sets one 64-bit floating-point scalar argument.
+     * @param kernel OpenCL kernel handle
+     * @param index zero-based OpenCL argument index
+     * @param value binary64 value
+     */
+    void argDouble(long kernel, int index, double value);
 
     /**
      * Enqueues a 1D launch. With {@code local} &lt;= 0, the driver picks the local size. The global size is rounded up to the

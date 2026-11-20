@@ -61,7 +61,26 @@ public final class SurfaceExtern {
          */
         @Nullable
         String gpu(GpuSetup setup);
+
+        /**
+         * Supplies primitive operands for JavaToGpu without parsing OpenCL expressions.
+         * @param setup dimension state/noise/table registry
+         * @return supported operation, or null when only the legacy backend is supported
+         */
+        default JavaForm javaGpu(GpuSetup setup) { return null; }
     }
+
+    /**
+     * Primitive surface extern: 0 constant state, 1 scaled secondary bands,
+     * 2 column draw comparison, 3 three-dimensional noise interval.
+     * @param opcode operation in [0,3]
+     * @param operand state id, table slot or noise index
+     * @param argument draw index or band noise scale
+     * @param frequency float coordinate multiplier for bands
+     * @param min inclusive noise minimum
+     * @param max inclusive noise maximum
+     */
+    public record JavaForm(int opcode, int operand, int argument, float frequency, double min, double max) {}
 
     /** What {@link Gpu#gpu} may use. */
     public interface GpuSetup {
@@ -79,6 +98,13 @@ public final class SurfaceExtern {
 
         /** OpenCL for {@code noise.getValue(x, y, z)}, the coordinates OpenCL double expressions. */
         String noise(NormalNoise noise, String x, String y, String z);
+
+        /** @param noise dimension-owned noise
+         * @return dimension-local descriptor index for JavaToGpu
+         */
+        default int noiseIndex(NormalNoise noise) {
+            throw new UnsupportedOperationException("JavaToGpu surface setup required");
+        }
     }
 
     /** What a lowering may use. */

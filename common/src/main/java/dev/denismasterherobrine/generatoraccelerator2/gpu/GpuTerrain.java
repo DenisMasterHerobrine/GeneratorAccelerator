@@ -1,5 +1,6 @@
 package dev.denismasterherobrine.generatoraccelerator2.gpu;
 
+import dev.denismasterherobrine.generatoraccelerator2.gpu.codegen.GpuGraphPlan;
 import dev.denismasterherobrine.generatoraccelerator2.aquifer.LiquidRegions;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
 import dev.denismasterherobrine.generatoraccelerator2.compat.MixinTargets;
@@ -56,7 +57,7 @@ public final class GpuTerrain {
         final DensityFunction levels;
         /**
          * Whether the level function holds cache_2d markers. A NoiseChunk's cache_2d keeps the value of the last column it was asked at.
-         * So through a walk (one column, top down), each marker holds its value at the walk's first height ({@code ClEmitter.C2d#WALK}).
+         * So through a walk (one column, top down), each marker holds its value at the walk's first height ({@code GpuGraphPlan.Cache2d#WALK}).
          * A walk beyond the chunk reproduces this with markers of its own ({@link #walkLevels}).
          */
         final boolean walk;

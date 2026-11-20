@@ -39,6 +39,9 @@ dependencies {
 
     common(project(path: ':common', configuration: 'namedElements')) { transitive = false }
     shadowBundle project(path: ':common', configuration: 'transformProductionNeoForge')
+    implementation project(path: ':common', configuration: 'gpuCompiler')
+    shadowBundle project(path: ':common', configuration: 'gpuCompiler')
+    minecraftClientRuntimeLibraries project(path: ':common', configuration: 'gpuCompiler')
 }
 
 processResources {

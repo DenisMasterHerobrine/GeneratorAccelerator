@@ -75,7 +75,10 @@ subprojects {
         // MixinSquared (cancels other performance mods' mixins on the code GA2 takes over)
         maven {
             url = 'https://jitpack.io'
-            content { includeGroup 'com.github.bawnorton.mixinsquared' }
+            content {
+                includeGroup 'com.github.bawnorton.mixinsquared'
+                includeGroup 'com.github.Team-Argentum.JavaToGpu'
+            }
         }
     }
 

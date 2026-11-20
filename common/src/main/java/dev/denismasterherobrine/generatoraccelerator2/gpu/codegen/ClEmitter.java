@@ -7,23 +7,21 @@ import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.INode;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.Node;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.NoiseSpec;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.ExternSamplers;
+import dev.denismasterherobrine.generatoraccelerator2.gpu.codegen.GpuGraphPlan.Cache2d;
 import dev.denismasterherobrine.generatoraccelerator2.platform.Names;
 import java.io.ByteArrayOutputStream;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.function.Function;
 
 /**
@@ -145,7 +143,7 @@ public final class ClEmitter {
      * ({@code IS_WATER}, {@code IS_LAVA}).
      */
     public boolean fluidLava;
-    /** The interpolated roots read the beardifier (Terralith), so each chunk gets its own corners. Set by {@link #source()}. */
+    /** The interpolated roots read the beardifier (Terralith), so each chunk gets its own corners. Set by {@link #plan()}. */
     public boolean perChunkCorners;
     /** Some flat cache reads y. Each chunk then also walks the surface levels of its own quart columns ({@code k_surface_in}). */
     public boolean surfacePerChunk;
@@ -168,6 +166,8 @@ public final class ClEmitter {
     final List<NoiseSpec> specs;
     final List<BlendedSpec> blendedSpecs;
     public final List<Node> roots = new ArrayList<>();
+    /** Original marker identities passed to the backend-independent graph planner. */
+    private final List<Node.Marker> rootMarkers;
     final Map<Node.Marker, Integer> lerpIndex = new IdentityHashMap<>();
     final Node cellRoot;
     final Map<String, Node> router;
@@ -178,7 +178,6 @@ public final class ClEmitter {
     public final List<Node> blockHoisted = new ArrayList<>();
     final Map<Node, Integer> blockHoistIndex = new IdentityHashMap<>();
     private final CoordDeps deps = new CoordDeps(true);
-    private final Map<Node, Boolean> expensive = new IdentityHashMap<>();
 
     public final int cellWidth;
     public final int cellHeight;
@@ -191,8 +190,6 @@ public final class ClEmitter {
     /** The APOINT roots, in this order: their functions are {@code ap_<name>}. */
     public static final String[] APOINT_ROOTS = { "initial_density_without_jaggedness", "erosion", "depth", "fluid_level_floodedness", "fluid_level_spread",
         "lava", "temperature", "vegetation", "continents", "ridges" };
-    /** The APOINT roots that only the biomes read. The aquifer also reads erosion and depth. */
-    private static final Set<String> CLIMATE_ONLY = Set.of("temperature", "vegetation", "continents", "ridges");
 
     /** Every spline the roots evaluate, children before their parents. Each spline's depth is kept too (1: constant values only). */
     private final List<Node.SplineMulti> splines = new ArrayList<>();
@@ -215,6 +212,8 @@ public final class ClEmitter {
     private final ByteArrayOutputStream perm = new ByteArrayOutputStream();
     private final Map<int[], Integer> permOffset = new IdentityHashMap<>();
     private String source;
+    /** Shared immutable analysis, created before emitting any source. */
+    private GpuGraphPlanner.Plan graphPlan;
 
     public ClEmitter(Prec prec, boolean hoist, List<NoiseSpec> specs, List<BlendedSpec> blendedSpecs, List<Node.Marker> rootMarkers, Node cellRoot,
                      Map<String, Node> router, int cellWidth, int cellHeight, int minY, int height, int seaLevel) {
@@ -222,6 +221,7 @@ public final class ClEmitter {
         this.hoist = hoist;
         this.specs = specs;
         this.blendedSpecs = blendedSpecs;
+        this.rootMarkers = List.copyOf(rootMarkers);
         for (int i = 0; i < rootMarkers.size(); i++) {
             roots.add(rootMarkers.get(i).child());
             lerpIndex.put(rootMarkers.get(i), i);
@@ -268,49 +268,39 @@ public final class ClEmitter {
         return n;
     }
 
+    /** @return independent immutable preparation options, before or after graph planning */
+    public GpuGraphPlanner.Options planningOptions() {
+        return new GpuGraphPlanner.Options(hoist, biomes, perChunkCorners, surfacePerChunk, aquifers, veins, fluidLava,
+            liquidRegions, biomeRegions, biomeTargets, biomeHand, pickerIntervals, canonicalIds);
+    }
+
+    /**
+     * Applies the shared producer plan without emitting OpenCL; configure mutable switches before calling this method.
+     * @return cached backend-independent graph plan
+     * @throws Unsupported for an invalid graph or producer layout
+     */
+    public GpuGraphPlanner.Plan plan() {
+        if (graphPlan != null) return graphPlan;
+        try {
+            graphPlan = GpuGraphPlanner.analyze(rootMarkers, cellRoot, router, cellWidth, cellHeight, minY, height, seaLevel, planningOptions());
+        } catch (IllegalArgumentException failure) { throw new Unsupported(failure.getMessage()); }
+        flats.addAll(graphPlan.region.flats()); hoisted.addAll(graphPlan.region.hoisted()); blockHoisted.addAll(graphPlan.region.blockHoisted());
+        for (int i = 0; i < flats.size(); i++) flatIndex.put(flats.get(i), i);
+        for (int i = 0; i < hoisted.size(); i++) hoistIndex.put(hoisted.get(i), i);
+        for (int i = 0; i < blockHoisted.size(); i++) blockHoistIndex.put(blockHoisted.get(i), i);
+        perChunkCorners = graphPlan.perChunkCorners; surfacePerChunk = graphPlan.surfacePerChunk; c2dKind = graphPlan.cache2d;
+        c2dFields = graphPlan.cacheFields; c2dPaths = graphPlan.cachePaths;
+        return graphPlan;
+    }
+
     /** Builds the whole program; throws {@link Unsupported} naming the first node the GPU path does not cover. */
     public String source() {
         if (source != null) {
             return source;
         }
-        classifyCache2d();
-        List<Node> blockRoots = List.of(cellRoot, routerRoot("barrier"));
-        List<Node> veinRoots = List.of(routerRoot("vein_toggle"), routerRoot("vein_ridged"), routerRoot("vein_gap"));
-        List<Node> apointRoots = new ArrayList<>();
-        List<String> apointNames = new ArrayList<>();
-        for (String name : APOINT_ROOTS) {
-            if (biomes || !CLIMATE_ONLY.contains(name)) {
-                apointRoots.add(routerRoot(name));
-                apointNames.add(name);
-            }
-        }
-        // every flat cache any context reads (a flat cache inside another is read transparently by the flat fill)
-        Map<Node, Boolean> seen = new IdentityHashMap<>();
-        for (List<Node> group : List.of(roots, blockRoots, veinRoots, apointRoots)) {
-            for (Node r : group) {
-                collectFlats(r, seen);
-            }
-        }
-        // the shared surface level walk evaluates flat caches' children at the column itself, as outside any chunk. When a child reads
-        // y, each chunk walks its own quart columns again. Inside the chunk's range, a flat cache gives the flat value at y = 0.
-        for (Node.Marker m : flats) {
-            surfacePerChunk |= !deps.of(m.child()).isXzOrConst();
-        }
-        Map<Node, Boolean> seenB = new IdentityHashMap<>();
-        for (Node r : roots) {
-            perChunkCorners |= readsBeardifier(r, seenB);
-        }
-        if (hoist) {
-            Map<Node, Boolean> seenH = new IdentityHashMap<>();
-            for (Node r : roots) {
-                collectHoisted(r, seenH);
-            }
-        }
-        if (hoist) {
-            // the per-block tree's x/z-only parts that sample something, once per block column (GA2's column values)
-            Map<Node, Boolean> seenX = new IdentityHashMap<>();
-            collectBlockHoisted(cellRoot, seenX);
-        }
+        var graph = plan();
+        List<Node> blockRoots = graph.blockRoots, veinRoots = graph.veinRoots, apointRoots = graph.pointRoots;
+        List<String> apointNames = graph.pointNames;
 
         StringBuilder rootFns = new StringBuilder();
         StringBuilder rootProtos = new StringBuilder();
@@ -387,7 +377,7 @@ public final class ClEmitter {
         if (certify) {
             src.append("  float fv[NF]; float fe[NF]; uchar fk[NF]; float ce[NCV]; int unc; __global const float* cr32; __global const float* cre32;\n");
         }
-        if (c2dKind == C2d.FLOODED) {
+        if (c2dKind == Cache2d.FLOODED) {
             // whether floodedness reached the cache_2d whose child reads y, and the child's value there (k_status)
             src.append("  int c2h; R c2v;\n");
         }
@@ -466,109 +456,6 @@ public final class ClEmitter {
     }
 
     // ---- analysis ------------------------------------------------------------------------------------------------
-
-    private void collectFlats(Node n, Map<Node, Boolean> seen) {
-        if (seen.put(n, Boolean.TRUE) != null) {
-            return;
-        }
-        if (n instanceof Node.Marker m && m.type() == Node.MarkerType.FLAT_CACHE) {
-            collectFlats(m.child(), seen);
-            if (!flatIndex.containsKey(m)) {
-                flatIndex.put(m, flats.size());
-                flats.add(m);
-            }
-            return;
-        }
-        for (Node c : RefCount.children(n)) {
-            collectFlats(c, seen);
-        }
-    }
-
-    /** Whether the corner fill of {@code n} evaluates a beardifier (below flat caches it would be another context). */
-    private boolean readsBeardifier(Node n, Map<Node, Boolean> seen) {
-        if (seen.put(n, Boolean.TRUE) != null) {
-            return false;
-        }
-        if (n instanceof Node.Beardifier) {
-            return true;
-        }
-        boolean any = false;
-        for (Node c : evalChildren(Mode.CORNER, n)) {
-            any |= readsBeardifier(c, seen);
-        }
-        return any;
-    }
-
-    /** Maximal x/z-only parts of the block tree that sample something (reads of interpolators and flat caches stop the walk). */
-    private void collectBlockHoisted(Node n, Map<Node, Boolean> seen) {
-        if (seen.put(n, Boolean.TRUE) != null || n instanceof Node.Const) {
-            return;
-        }
-        if (n instanceof Node.Marker m && (m.type() == Node.MarkerType.FLAT_CACHE || m.type() == Node.MarkerType.INTERPOLATED)) {
-            return;
-        }
-        if (deps.of(n) == CoordDeps.Dep.XZ && isExpensive(n)) {
-            if (!blockHoistIndex.containsKey(n)) {
-                blockHoistIndex.put(n, blockHoisted.size());
-                blockHoisted.add(n);
-            }
-            return;
-        }
-        for (Node c : RefCount.children(n)) {
-            collectBlockHoisted(c, seen);
-        }
-    }
-
-    private void collectHoisted(Node n, Map<Node, Boolean> seen) {
-        if (seen.put(n, Boolean.TRUE) != null) {
-            return;
-        }
-        if (n instanceof Node.Const) {
-            return;
-        }
-        if (n instanceof Node.Marker m && m.type() == Node.MarkerType.FLAT_CACHE) {
-            return; // a read
-        }
-        if (deps.of(n) == CoordDeps.Dep.XZ && isExpensive(n)) {
-            if (!hoistIndex.containsKey(n)) {
-                hoistIndex.put(n, hoisted.size());
-                hoisted.add(n);
-            }
-            return;
-        }
-        for (Node c : RefCount.children(n)) {
-            collectHoisted(c, seen);
-        }
-    }
-
-    private boolean isExpensive(Node n) {
-        Boolean b = expensive.get(n);
-        if (b != null) {
-            return b;
-        }
-        boolean r = switch (n) {
-            case Node.Noise x -> true;
-            case Node.ShiftedNoise x -> true;
-            case Node.ShiftA x -> true;
-            case Node.ShiftB x -> true;
-            case Node.Shift x -> true;
-            case Node.Weird x -> true;
-            case Node.Spline x -> true;
-            case Node.Blended x -> true;
-            case Node.NoiseAt x -> true;
-            case Node.EndIslands x -> true;
-            case Node.Marker m when m.type() == Node.MarkerType.FLAT_CACHE -> false;
-            default -> {
-                boolean any = false;
-                for (Node c : RefCount.children(n)) {
-                    any |= isExpensive(c);
-                }
-                yield any;
-            }
-        };
-        expensive.put(n, r);
-        return r;
-    }
 
     /** The children a function of {@code mode} evaluates itself (reads of flat caches, hoisted values and corners stop the walk). */
     private List<Node> evalChildren(Mode mode, Node n) {
@@ -703,7 +590,7 @@ public final class ClEmitter {
         // aquifer cells of every chunk of the region
         k.append("__kernel void k_status(").append(COMMON_ARGS)
             .append(", __global const int* surf, __global const int* surfIn, int sqx0, int sqz0, int nsz, __global int* cells, int cx0, int cz0, int hchunks, int nchunks, ulong aqLo, ulong aqHi")
-            .append(c2dKind == C2d.FLOODED ? ", __global int* c2" : "").append(") {\n");
+            .append(c2dKind == Cache2d.FLOODED ? ", __global int* c2" : "").append(") {\n");
         k.append("  int g = get_global_id(0); if (g >= nchunks * ").append(cellsPerChunk).append(") return;\n").append(ctxInit()).append(COMMON_INIT);
         k.append("  int b = g / ").append(cellsPerChunk).append("; int ci = g % ").append(cellsPerChunk).append(";\n");
         k.append("  int bcx = cx0 + b / hchunks; int bcz = cz0 + b % hchunks;\n");
@@ -712,12 +599,12 @@ public final class ClEmitter {
         k.append("  int gx = bcx - 1 + ii; int gy = ").append(minGridY).append(" + jj; int gz = bcz - 1 + kk;\n");
         k.append("  Xo r = xo_at(aqLo, aqHi, gx, gy, gz);\n");
         k.append("  int lx = gx * 16 + xo_nextInt(&r, 10); int ly = gy * 12 + xo_nextInt(&r, 9); int lz = gz * 16 + xo_nextInt(&r, 10);\n");
-        if (c2dKind == C2d.FLOODED) {
+        if (c2dKind == Cache2d.FLOODED) {
             k.append("  c->c2h = 0;\n");
         }
         k.append("  FS s = compute_fluid(c, lx, ly, lz, surf, surfIn, b, sqx0, sqz0, nsz);\n");
         k.append("  cells[g * 5] = lx; cells[g * 5 + 1] = ly; cells[g * 5 + 2] = lz; cells[g * 5 + 3] = s.level; cells[g * 5 + 4] = s.type;\n");
-        if (c2dKind == C2d.FLOODED) {
+        if (c2dKind == Cache2d.FLOODED) {
             // the cache_2d that floodedness reads answers with the value of the first call at its column since the last call elsewhere.
             // Whatever order vanilla asks this chunk's cells in, a cell reads its own value when the grid's cells at its column give the
             // same value (bit for bit). Only cells of the same grid column can share that column. Otherwise the chunk goes to the CPU.
@@ -731,7 +618,7 @@ public final class ClEmitter {
             k.append("      if (c->c2h && as_long((double) c->c2v) != v0) conflict = 1;\n    }\n  }\n  c2[g] = conflict;\n");
         }
         k.append("}\n");
-        if (c2dKind == C2d.FLOODED) {
+        if (c2dKind == Cache2d.FLOODED) {
             // per chunk: whether any of its cells' columns disagree (read back with the region)
             k.append("__kernel void k_c2flags(__global const int* c2, __global int* flags, int nchunks) {\n");
             k.append("  int g = get_global_id(0); if (g >= nchunks) return;\n  int f = 0;\n");
@@ -876,12 +763,7 @@ public final class ClEmitter {
 
     /** Per climate parameter (temperature, vegetation, continents, erosion, depth, ridges), whether it is a function of x and z only. */
     public boolean[] climateColumns() {
-        String[] climate = { "temperature", "vegetation", "continents", "erosion", "depth", "ridges" };
-        boolean[] xz = new boolean[climate.length];
-        for (int i = 0; i < climate.length; i++) {
-            xz[i] = pointDeps.of(routerRoot(climate[i])).isXzOrConst();
-        }
-        return xz;
+        return plan().climateColumns();
     }
 
     private void batchKernels(StringBuilder k, int cw, int per, int pc, int nh, int nb, int h) {
@@ -1421,7 +1303,7 @@ public final class ClEmitter {
         }
 
         /**
-         * A cache_2d whose child reads y and that only the preliminary surface walk evaluates ({@link C2d#WALK}). Vanilla's wrapper
+         * A cache_2d whose child reads y and that only the preliminary surface walk evaluates ({@link Cache2d#WALK}). Vanilla's wrapper
          * keeps the value of the first call at the walk's column. Every call of a walk is at the walk's column, and each walk has a
          * column of its own. So the slot is kept across the walk's steps. Equal markers share the wrapper in a NoiseChunk, so they
          * share the slot too.
@@ -1578,11 +1460,11 @@ public final class ClEmitter {
                         return ev(m.child(), sb);
                     }
                     // the chunk's wrapper answers with the value of the last (x, z) asked. Vanilla's call order decides that value, unless
-                    // only the walk or only the aquifer's floodedness calls the wrapper (classifyCache2d).
-                    if (mode == Mode.APOINT && c2dKind == C2d.WALK) {
+                    // only the walk or only the aquifer's floodedness calls the wrapper (the shared graph plan classifies it).
+                    if (mode == Mode.APOINT && c2dKind == Cache2d.WALK) {
                         return tmp(sb, walkMemo(m));
                     }
-                    if (mode == Mode.APOINT && c2dKind == C2d.FLOODED) {
+                    if (mode == Mode.APOINT && c2dKind == Cache2d.FLOODED) {
                         String v = ev(m.child(), sb);
                         sb.append("  c->c2h = 1; c->c2v = ").append(v).append(";\n");
                         return v;
@@ -2497,112 +2379,13 @@ public final class ClEmitter {
         }
     }
 
-    /**
-     * How the dimension's cache_2d markers whose child reads y are evaluated. A NoiseChunk's wrapper returns the value computed at the
-     * last (x, z) it was asked for, whatever the y. Which y that was depends on the order of the calls, so the value is exact only where
-     * that order is known.
-     *
-     * <p>{@code WALK}: only {@code initial_density_without_jaggedness} reaches the markers. A NoiseChunk evaluates that field only in
-     * its preliminary surface walks (one per column, top down). The first value at the column holds for the whole walk.
-     *
-     * <p>{@code FLOODED}: only {@code fluid_level_floodedness} reaches a marker. The aquifer evaluates that field once per cell, at the
-     * cell's centre. Every call returns its own value when the cells of the chunk's grid at the same column agree. k_status checks
-     * this. A chunk where they disagree goes to the CPU.
-     *
-     * <p>Null: no field reaches them, or other fields do (the dimension stays on the CPU).
-     */
-    public enum C2d { WALK, FLOODED }
-
-    public C2d c2dKind;
-
-    /**
-     * Router fields that a NoiseChunk only evaluates at points inside its flat-cache range (the fill's corners and blocks). Their flat
-     * caches answer from the array the cache filled at y = 0 when the NoiseChunk was made. So a cache_2d below such a flat cache is
-     * only called by that fill, once per column, and the flat fill reproduces it. The aquifer's fields, the surface walk and the
-     * climate are also asked elsewhere.
-     */
-    private static final Set<String> INSIDE_ONLY = Set.of("final_density", "vein_toggle", "vein_ridged", "vein_gap", "barrier");
-
-    /**
-     * Whether every flat cache in a router field holds a function of x and z alone. Inside its range, a NoiseChunk's flat cache
-     * answers from its fill at y = 0. When this holds, the flat cache gives the field's value at the point wherever it is asked.
-     */
-    public boolean flatCachesXz(String field) {
-        Node root = router.get(field);
-        if (root == null) {
-            return true;
-        }
-        Set<Node> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-        ArrayDeque<Node> stack = new ArrayDeque<>();
-        stack.push(root);
-        seen.add(root);
-        while (!stack.isEmpty()) {
-            Node n = stack.pop();
-            if (n instanceof Node.Marker m && m.type() == Node.MarkerType.FLAT_CACHE && !pointDeps.of(m.child()).isXzOrConst()) {
-                return false;
-            }
-            for (Node c : RefCount.children(n)) {
-                if (seen.add(c)) {
-                    stack.push(c);
-                }
-            }
-        }
-        return true;
-    }
-
-    /** Sets {@link #c2dKind} from which router fields reach a cache_2d whose child reads y. */
-    private void classifyCache2d() {
-        Set<String> fields = new TreeSet<>();
-        Set<Object> markers = new HashSet<>();
-        StringBuilder paths = new StringBuilder();
-        for (Map.Entry<String, Node> e : router.entrySet()) {
-            boolean inside = INSIDE_ONLY.contains(e.getKey());
-            Map<Node, Node> parent = new IdentityHashMap<>();
-            ArrayDeque<Node> stack = new ArrayDeque<>();
-            stack.push(e.getValue());
-            parent.put(e.getValue(), e.getValue());
-            boolean shown = false;
-            while (!stack.isEmpty()) {
-                Node n = stack.pop();
-                // fields asked outside the chunk see a flat cache's child at the point's own y (point dependencies)
-                if (n instanceof Node.Marker m && m.type() == Node.MarkerType.CACHE_2D && !(inside ? deps : pointDeps).of(m.child()).isXzOrConst()) {
-                    fields.add(e.getKey());
-                    markers.add(m.vanilla() != null ? m.vanilla() : m);
-                    if (!shown) {
-                        // the first path in the field down to such a cache_2d (for the reason a dimension stays on the CPU)
-                        shown = true;
-                        List<String> chain = new ArrayList<>();
-                        for (Node p = n; p != e.getValue(); p = parent.get(p)) {
-                            chain.add(0, p instanceof Node.Marker mm ? mm.type().name().toLowerCase(Locale.ROOT) : p.getClass().getSimpleName());
-                        }
-                        String v = String.valueOf(m.vanilla());
-                        paths.append("; ").append(e.getKey()).append(": ").append(String.join(" > ", chain)).append(" (")
-                            .append(v.length() > 160 ? v.substring(0, 160) + "..." : v).append(')');
-                    }
-                }
-                if (inside && n instanceof Node.Marker m && m.type() == Node.MarkerType.FLAT_CACHE) {
-                    continue; // only the flat cache's fill (y = 0) evaluates the child
-                }
-                for (Node c : RefCount.children(n)) {
-                    if (!parent.containsKey(c)) {
-                        parent.put(c, n);
-                        stack.push(c);
-                    }
-                }
-            }
-        }
-        c2dPaths = paths.toString();
-        if (fields.equals(Set.of("initial_density_without_jaggedness"))) {
-            c2dKind = C2d.WALK;
-        } else if (fields.equals(Set.of("fluid_level_floodedness")) && markers.size() == 1) {
-            c2dKind = C2d.FLOODED;
-        }
-        c2dFields = fields + (markers.size() > 1 ? " (" + markers.size() + " of them)" : "");
-    }
-
-    /** The router fields that reach a cache_2d whose child reads y, and a path in each (for the reason a dimension stays on the CPU). */
+    /** Accepted point-cache policy, fixed by the shared planner before source emission. */
+    public Cache2d c2dKind;
+    /** Diagnostic fields and first paths, preserving the previous unsupported-graph report. */
     private String c2dFields = "", c2dPaths = "";
 
+    /** @param field router field @return whether all flat caches remain exact outside their chunk range */
+    public boolean flatCachesXz(String field) { return plan().flatCachesXz(field); }
     /** Whether certified spline functions ({@code sp32_*}) are needed. */
     private boolean certifiedSplines;
 

@@ -3,6 +3,7 @@ package dev.denismasterherobrine.generatoraccelerator2.gpu.surface;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.cl.ClApi;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.codegen.ClEmitter;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.runtime.Lat;
+import dev.denismasterherobrine.generatoraccelerator2.gpu.runtime.JavaToGpuSurfaceProgram;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.IntBuffer;
@@ -60,6 +61,8 @@ public final class SurfaceBatches {
     private final int height, nsec;
     private final long kUnpack, kBuild, kPack, kHeights;
     private final long perm, od, oi, of, table;
+    /** Owned JavaToGpu program, or null for the legacy kernel handles below. */
+    private final JavaToGpuSurfaceProgram javaProgram;
     private final Runnable wake;
     private final ConcurrentLinkedQueue<Request> incoming = new ConcurrentLinkedQueue<>();
     private final ArrayDeque<Request> pending = new ArrayDeque<>();
@@ -76,6 +79,7 @@ public final class SurfaceBatches {
         this.spec = spec;
         this.height = height;
         this.nsec = height / 16;
+        this.javaProgram = null;
         this.kUnpack = cl.createKernel(program, "k_sunpack");
         this.kBuild = cl.createKernel(program, "k_sbuild");
         this.kPack = cl.createKernel(program, "k_spack");
@@ -89,6 +93,27 @@ public final class SurfaceBatches {
         this.table = cl.createBuffer(context, ClApi.MEM_READ_ONLY, t);
         this.wake = wake;
     }
+
+    /**
+     * Creates a batch dispatcher taking ownership of the compiled Java surface stage.
+     * @param cl OpenCL binding
+     * @param context device context
+     * @param queue batch command queue
+     * @param hostQueue pinned host buffer queue
+     * @param program Java surface program
+     * @param spec dimension surface inputs and result state ids
+     * @param height dimension height in blocks
+     * @param wake notifies the GPU thread
+     */
+    public SurfaceBatches(ClApi cl, long context, long queue, long hostQueue, JavaToGpuSurfaceProgram program, SurfaceSpec spec, int height, Runnable wake) {
+        this.cl = cl; this.context = context; this.queue = queue; this.hostQueue = hostQueue; this.spec = spec;
+        this.height = height; this.nsec = height / 16; this.javaProgram = program; this.wake = wake;
+        this.kUnpack = this.kBuild = this.kPack = this.kHeights = 0;
+        this.perm = this.od = this.oi = this.of = this.table = 0;
+    }
+
+    /** @return whether all four surface kernels use JavaToGpu */
+    public boolean javaToGpu() { return javaProgram != null; }
 
     private final long hostQueue;
 
@@ -227,13 +252,36 @@ public final class SurfaceBatches {
         rel(cl.write(queue, s.win, false, 0, s.hWin.flip()));
         rel(cl.write(queue, s.cpar, false, 0, s.hCpar.flip()));
         rel(cl.write(queue, s.flag, false, 0, s.hFlag.flip()));
+        long[] kernels = PROFILE ? new long[4] : null;
+        if (javaProgram != null) {
+            kernel(kernels, 0, javaProgram.unpack(queue, n, s.inStore, s.inMeta, s.blk, s.blk0));
+            kernel(kernels, 1, javaProgram.build(queue, n, s.blk, s.tops, s.win, s.cpar, s.flag));
+            kernel(kernels, 2, javaProgram.pack(queue, n, s.blk0, s.blk, s.inMeta, s.sstore, s.smeta, s.smarks));
+            kernel(kernels, 3, javaProgram.heights(queue, n, s.blk, s.stops));
+        } else {
+            launchManual(s, n, kernels);
+        }
+        rel(cl.read(queue, s.flag, false, 0, s.hFlag.clear().limit(n * 4)));
+        rel(cl.read(queue, s.sstore, false, 0, s.hSstore.clear().limit(n * nsec * 512 * 8)));
+        rel(cl.read(queue, s.smeta, false, 0, s.hSmeta.clear().limit(n * nsec * SurfaceSpec.SECTION_META * 4)));
+        rel(cl.read(queue, s.smarks, false, 0, s.hSmarks.clear().limit(n * nsec * 64 * 8)));
+        long ev = cl.read(queue, s.stops, false, 0, s.hStops.clear().limit(n * 512 * 4));
+        cl.wakeOnComplete(ev);
+        inflight.add(new Batch(s, reqs, ev, System.nanoTime(), kernels));
+        BATCHES.increment();
+    }
+
+    /** @param s active batch buffers
+     * @param n active chunks
+     * @param kernels profiling events, or null to release events immediately
+     */
+    private void launchManual(Slot s, int n, long[] kernels) {
         int a = 0;
         cl.argMem(kUnpack, a++, s.inStore);
         cl.argMem(kUnpack, a++, s.inMeta);
         cl.argInt(kUnpack, a++, n);
         cl.argMem(kUnpack, a++, s.blk);
         cl.argMem(kUnpack, a, s.blk0);
-        long[] kernels = PROFILE ? new long[4] : null;
         kernel(kernels, 0, cl.launch(queue, kUnpack, (long) n * 256 * height, 128));
         a = 0;
         cl.argMem(kBuild, a++, perm);
@@ -267,14 +315,6 @@ public final class SurfaceBatches {
         cl.argInt(kHeights, 1, n);
         cl.argMem(kHeights, 2, s.stops);
         kernel(kernels, 3, cl.launch(queue, kHeights, (long) n * 256, 64));
-        rel(cl.read(queue, s.flag, false, 0, s.hFlag.clear().limit(n * 4)));
-        rel(cl.read(queue, s.sstore, false, 0, s.hSstore.clear().limit(n * nsec * 512 * 8)));
-        rel(cl.read(queue, s.smeta, false, 0, s.hSmeta.clear().limit(n * nsec * SurfaceSpec.SECTION_META * 4)));
-        rel(cl.read(queue, s.smarks, false, 0, s.hSmarks.clear().limit(n * nsec * 64 * 8)));
-        long ev = cl.read(queue, s.stops, false, 0, s.hStops.clear().limit(n * 512 * 4));
-        cl.wakeOnComplete(ev);
-        inflight.add(new Batch(s, reqs, ev, System.nanoTime(), kernels));
-        BATCHES.increment();
     }
 
     /** The requests into the slot's upload buffers. */
@@ -432,9 +472,10 @@ public final class SurfaceBatches {
         }
         all.clear();
         free.clear();
-        for (long k : new long[] { kUnpack, kBuild, kPack, kHeights }) {
-            cl.releaseKernel(k);
+        if (javaProgram != null) javaProgram.close();
+        else {
+            for (long k : new long[] { kUnpack, kBuild, kPack, kHeights }) cl.releaseKernel(k);
+            cl.releaseMem(table);
         }
-        cl.releaseMem(table);
     }
 }

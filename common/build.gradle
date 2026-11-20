@@ -6,6 +6,12 @@ architectury {
 // Bundled as resources of the common jar, so both platform jars carry them.
 configurations {
     gpuBundle
+    // Pure Java compiler modules; shared by both platform classpaths and their shaded jars.
+    gpuCompiler {
+        canBeResolved = true
+        canBeConsumed = true
+    }
+    implementation.extendsFrom gpuCompiler
 }
 def gpuLibsDir = layout.buildDirectory.dir('generated/gpuLibs')
 def bundleGpuLibs = tasks.register('bundleGpuLibs', Sync) {
@@ -15,6 +21,12 @@ def bundleGpuLibs = tasks.register('bundleGpuLibs', Sync) {
 sourceSets.main.resources.srcDir(files(gpuLibsDir).builtBy(bundleGpuLibs))
 
 dependencies {
+    ['api', 'frontend-asm', 'ir-optimizer', 'codegen-opencl'].each { module ->
+        gpuCompiler("com.github.Team-Argentum.JavaToGpu:${module}:$rootProject.javatogpu_version") {
+            // Fabric/NeoForge provide ASM. Never bundle a second version into the mod.
+            exclude group: 'org.ow2.asm'
+        }
+    }
     // We depend on Fabric Loader here to use the Fabric @Environment annotations,
     // which get remapped to the correct annotations on each platform.
     // Do NOT use other classes from Fabric Loader.

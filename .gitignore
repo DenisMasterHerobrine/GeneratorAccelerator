@@ -27,3 +27,6 @@ build/
 *.bak
 /fabric/.ga2
 /neoforge/.ga2
+# Python report tooling.
+__pycache__/
+*.pyc

@@ -35,6 +35,8 @@ dependencies {
 
     common(project(path: ':common', configuration: 'namedElements')) { transitive = false }
     shadowBundle project(path: ':common', configuration: 'transformProductionFabric')
+    implementation project(path: ':common', configuration: 'gpuCompiler')
+    shadowBundle project(path: ':common', configuration: 'gpuCompiler')
 }
 
 processResources {
@@ -61,12 +63,13 @@ apply from: file('names.gradle')
 dependencies {
     testImplementation "net.fabricmc:fabric-loader-junit:$rootProject.fabric_loader_version"
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.3'
+    testImplementation "com.github.Team-Argentum.JavaToGpu:ir-interpreter:$rootProject.javatogpu_version"
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
     testCompileOnly "com.google.code.findbugs:jsr305:3.0.2"
     testImplementation "org.lwjgl:lwjgl-opencl:$rootProject.lwjgl_version"
 }
 
-test {
+tasks.withType(Test).configureEach {
     useJUnitPlatform()
     systemProperty 'generatoraccelerator2.dfc.strict', 'true'
     // the GPU path stays out of the exactness tests' CPU references unless a test run turns it on (-Dgeneratoraccelerator2.gpu=true)
@@ -90,7 +93,78 @@ test {
         jvmArgs "-XX:StartFlightRecording=filename=${System.getProperty('ga2.jfr')},settings=profile,method-profiling=max,allocation-profiling=maximum", '-XX:FlightRecorderOptions:stackdepth=256'
     }
     maxHeapSize = '4G'
+    maxParallelForks = 1
+    timeout = java.time.Duration.ofMinutes(45)
+    systemProperty 'junit.jupiter.execution.parallel.enabled', 'false'
+    systemProperty 'junit.jupiter.execution.timeout.default', '5 m'
+    systemProperty 'ga2.compare.output', System.getProperty('ga2.compare.output', rootProject.layout.buildDirectory.dir('migration/comparison').get().asFile.absolutePath)
     // tests seed the JDK's shared shuffle random (Collections.r), which vanilla's beehive decorator draws from
     jvmArgs '--add-opens', 'java.base/java.util=ALL-UNNAMED'
     testLogging { events 'passed', 'skipped', 'failed'; exceptionFormat 'full'; showStandardStreams = true }
+}
+
+apply from: file('gpu-tests.gradle')
+
+// Host-side ABI dispatch microbenchmark; independent of Minecraft bootstrap and an OpenCL driver.
+sourceSets {
+    jmh
+    compilerSmoke
+}
+dependencies {
+    jmhImplementation project(path: ':common', configuration: 'namedElements')
+    jmhImplementation project(path: ':common', configuration: 'gpuCompiler')
+    jmhImplementation 'org.openjdk.jmh:jmh-core:1.37'
+    jmhAnnotationProcessor 'org.openjdk.jmh:jmh-generator-annprocess:1.37'
+    // Verifying the original Lithostitched helper class resolves Minecraft types, even though the measured method is primitive math.
+    jmhRuntimeOnly files(providers.provider {
+        sourceSets.main.compileClasspath.files.findAll { it.name =~ /minecraft|slf4j-api|datafixerupper|guava|fastutil/ }
+    })
+    compilerSmokeImplementation files(tasks.named('remapJar').flatMap { it.archiveFile })
+    compilerSmokeImplementation 'org.ow2.asm:asm:9.7'
+    compilerSmokeImplementation 'org.ow2.asm:asm-tree:9.7'
+}
+tasks.register('jmh', JavaExec) {
+    group = 'verification'
+    description = 'Measures prepared JavaToGpu ABI binding against direct ClApi calls, including allocation rates.'
+    classpath = sourceSets.jmh.runtimeClasspath
+    mainClass = 'org.openjdk.jmh.Main'
+    args '(KernelBindings|NoiseKernel|BeardKernel|PackKernel|BlockKernel|CertifiedKernel|ClimateKernel|SurfaceKernel|ExternKernel)Benchmark', '-prof', 'gc', '-foe', 'true', '-rf', 'json', '-rff',
+        rootProject.layout.buildDirectory.file('migration/kernel-bindings-jmh.json').get().asFile.absolutePath
+}
+
+// JVM helper comparisons remain independent from the production GPU throughput suites.
+def microGroups = [Abi:'KernelBindings', Noise:'NoiseKernel', Beard:'BeardKernel', Pack:'PackKernel', Block:'BlockKernel',
+                   Certified:'CertifiedKernel', Climate:'ClimateKernel', Surface:'SurfaceKernel', Extern:'ExternKernel']
+def priorMicro = tasks.named('testGpuBuildPerf')
+microGroups.each { suffix, benchmark ->
+    def predecessor = priorMicro
+    priorMicro = tasks.register("jmh${suffix}", JavaExec) {
+        group = 'verification'
+        description = "Measures only ${benchmark}Benchmark on the JVM, with GC allocation profiling."
+        classpath = sourceSets.jmh.runtimeClasspath
+        mainClass = 'org.openjdk.jmh.Main'
+        timeout = java.time.Duration.ofMinutes(20)
+        def results = rootProject.layout.buildDirectory.file("migration/microbench/${suffix.toLowerCase()}.json").get().asFile
+        args ".*${benchmark}Benchmark.*", '-prof', 'gc', '-foe', 'true', '-rf', 'json', '-rff', results.absolutePath
+        doFirst { results.parentFile.mkdirs() }
+        mustRunAfter predecessor
+    }
+}
+
+tasks.register('verifyGpuCompilerPackaging') {
+    group = 'verification'
+    description = 'Compiles the remapped device library from both platform jars on Java 21 and ASM 9.7, without the game or LWJGL.'
+    dependsOn tasks.named('compilerSmokeClasses'), ':neoforge:remapJar'
+    doLast {
+        def javaExecutable = javaToolchains.launcherFor(java.toolchain).get().executablePath.asFile.absolutePath
+        def asm = configurations.compilerSmokeRuntimeClasspath.files.findAll { it.name == 'asm-9.7.jar' || it.name == 'asm-tree-9.7.jar' }
+        ['fabric', 'neoforge'].each { platform ->
+            def jar = rootProject.project(":${platform}").tasks.named('remapJar').get().archiveFile.get().asFile
+            def cp = files(sourceSets.compilerSmoke.output, jar, asm).asPath
+            def smoke = providers.exec {
+                commandLine javaExecutable, '-cp', cp, 'PackagedCompilerSmoke'
+            }
+            logger.lifecycle("${platform}: ${smoke.standardOutput.asText.get().trim()}")
+        }
+    }
 }

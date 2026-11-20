@@ -4,6 +4,7 @@ import static org.lwjgl.opencl.CL10.*;
 
 import dev.denismasterherobrine.generatoraccelerator2.gpu.cl.ClApi;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.cl.ClDeviceInfo;
+import dev.denismasterherobrine.generatoraccelerator2.gpu.cl.ClDeviceLimits;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.cl.ClException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -69,6 +70,14 @@ public final class LwjglCl implements ClApi {
             }
         }
         return out;
+    }
+
+    @Override
+    public ClDeviceLimits limits(long device) {
+        return new ClDeviceLimits(deviceLong(device, CL_DEVICE_LOCAL_MEM_SIZE), deviceLong(device, CL_DEVICE_MAX_CONSTANT_BUFFER_SIZE),
+            deviceLong(device, CL_DEVICE_SINGLE_FP_CONFIG), deviceLong(device, CL12.CL_DEVICE_DOUBLE_FP_CONFIG),
+            deviceLong(device, CL_DEVICE_MAX_WORK_GROUP_SIZE),
+            deviceLong(device, CL_DEVICE_MAX_PARAMETER_SIZE));
     }
 
     @Override
@@ -275,6 +284,16 @@ public final class LwjglCl implements ClApi {
     @Override
     public void argLong(long kernel, int index, long value) {
         check(clSetKernelArg1l(kernel, index, value), "clSetKernelArg " + index);
+    }
+
+    @Override
+    public void argFloat(long kernel, int index, float value) {
+        check(clSetKernelArg1f(kernel, index, value), "clSetKernelArg " + index);
+    }
+
+    @Override
+    public void argDouble(long kernel, int index, double value) {
+        check(clSetKernelArg1d(kernel, index, value), "clSetKernelArg " + index);
     }
 
     @Override

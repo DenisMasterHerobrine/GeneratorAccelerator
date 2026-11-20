@@ -1,5 +1,9 @@
 package dev.denismasterherobrine.generatoraccelerator2.gpu.runtime;
 
+import com.sixik.gpu.frontend.asm.AsmJit;
+import com.sixik.gpu.frontend.asm.ClassSource;
+import dev.denismasterherobrine.generatoraccelerator2.gpu.codegen.JavaToGpuCompiler;
+import dev.denismasterherobrine.generatoraccelerator2.gpu.kernel.ArithmeticKernel;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.GpuSteps;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.GpuVerify;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.cl.ClApi;
@@ -12,6 +16,8 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.biome.Climate;
 import java.util.Locale;
+import java.util.List;
+import java.util.Map;
 
 import java.util.SplittableRandom;
 import java.util.concurrent.TimeUnit;
@@ -40,27 +46,12 @@ import net.minecraft.world.level.levelgen.structure.pools.JigsawJunction;
 public final class SelfTest {
     private SelfTest() {}
 
-    private static final String ARITHMETIC = """
-        #pragma OPENCL EXTENSION cl_khr_fp64 : enable
-        #pragma OPENCL FP_CONTRACT OFF
-        float lerpf(float t, float a, float b) { return a + t * (b - a); }
-        double lerpd(double t, double a, double b) { return a + t * (b - a); }
-        __kernel void k(__global const float* f, __global const double* d, __global float* of, __global double* od, int n) {
-          int i = get_global_id(0); if (i >= n) return;
-          float t = f[4 * i], a = f[4 * i + 1], b = f[4 * i + 2], e = f[4 * i + 3];
-          of[4 * i] = lerpf(t, a, b);
-          of[4 * i + 1] = lerpf(t, a, b) + t * (1.0f - t) * lerpf(t, e, b);
-          of[4 * i + 2] = (float) ((double) a / (double) b);
-          of[4 * i + 3] = (float) d[4 * i];
-          double x = d[4 * i], y = d[4 * i + 1], z = d[4 * i + 2], w = d[4 * i + 3];
-          od[4 * i] = lerpd(x, y, z);
-          od[4 * i + 1] = x * y + z;
-          od[4 * i + 2] = x * y * z * (x * (x * 6.0 - 15.0) + 10.0);
-          od[4 * i + 3] = y / w;
-        }
-        """;
-
-    /** Empty when every pattern matches Java on {@code device}. Otherwise, lists the patterns that differ. */
+    /**
+     * Checks JavaToGpu-generated arithmetic against the original JVM expressions.
+     * @param device selected OpenCL device and existing GA2 context
+     * @param options additional strict build options used by the current worldgen backend
+     * @return empty when every pattern matches bit for bit, otherwise the differing patterns
+     */
     public static String arithmetic(GpuDevice device, String options) {
         ClApi cl = device.cl;
         int n = 1 << 16;
@@ -71,19 +62,23 @@ public final class SelfTest {
             f[i] = (float) (rnd.nextDouble() * 2.0 - 0.5);
             d[i] = rnd.nextDouble() * 3.0 - 1.0;
         }
-        long program = cl.buildProgram(device.context, device.info.device(), ARITHMETIC, options, null);
-        long k = cl.createKernel(program, "k");
-        long mf = cl.createBuffer(device.context, ClApi.MEM_READ_ONLY, GpuWorldgen.floats(f));
-        long md = cl.createBuffer(device.context, ClApi.MEM_READ_ONLY, GpuWorldgen.doubles(d));
-        long of = cl.createBuffer(device.context, ClApi.MEM_WRITE_ONLY, 4L * f.length);
-        long od = cl.createBuffer(device.context, ClApi.MEM_WRITE_ONLY, 8L * d.length);
-        try {
-            cl.argMem(k, 0, mf);
-            cl.argMem(k, 1, md);
-            cl.argMem(k, 2, of);
-            cl.argMem(k, 3, od);
-            cl.argInt(k, 4, n);
-            cl.releaseEvent(cl.launch(device.queue, k, n, 64));
+        String owner = ArithmeticKernel.class.getName().replace('.', '/');
+        var unit = new AsmJit.Unit(ClassSource.of(ArithmeticKernel.class.getClassLoader()), Map.of(),
+            List.of(AsmJit.Entry.of(owner, "arithmetic", "([F[D[F[DI)V")));
+        var artifact = JavaToGpuCompiler.compileForDevice(unit, device.info, cl.limits(device.info.device()));
+        long mf = 0, md = 0, of = 0, od = 0;
+        try (var program = new JavaToGpuProgram(device, artifact, options)) {
+            mf = cl.createBuffer(device.context, ClApi.MEM_READ_ONLY, GpuWorldgen.floats(f));
+            md = cl.createBuffer(device.context, ClApi.MEM_READ_ONLY, GpuWorldgen.doubles(d));
+            of = cl.createBuffer(device.context, ClApi.MEM_WRITE_ONLY, 4L * f.length);
+            od = cl.createBuffer(device.context, ClApi.MEM_WRITE_ONLY, 8L * d.length);
+            var kernel = program.kernel("arithmetic");
+            kernel.buffer(0, mf, f.length);
+            kernel.buffer(1, md, d.length);
+            kernel.buffer(2, of, f.length);
+            kernel.buffer(3, od, d.length);
+            kernel.i32(4, n);
+            cl.releaseEvent(kernel.launch(device.queue, n, 64));
             ByteBuffer rf = GpuWorldgen.direct(4 * f.length);
             ByteBuffer rd = GpuWorldgen.direct(8 * d.length);
             cl.read(device.queue, of, true, 0, rf);
@@ -119,8 +114,6 @@ public final class SelfTest {
             cl.releaseMem(md);
             cl.releaseMem(of);
             cl.releaseMem(od);
-            cl.releaseKernel(k);
-            cl.releaseProgram(program);
         }
     }
 

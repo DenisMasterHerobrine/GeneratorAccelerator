@@ -150,6 +150,21 @@ public final class BiomesWeveGoneRules {
             return states.toArray(new BlockState[0]);
         }
 
+        /** Supplies the seed-dependent bands to the Java device library. */
+        @Override
+        public SurfaceExtern.JavaForm javaGpu(SurfaceExtern.GpuSetup setup) {
+            SurfaceSystem system = setup.system();
+            if (!bandsContext.isInstance(system)) {
+                return new SurfaceExtern.JavaForm(0, setup.state(Blocks.STONE.defaultBlockState()), 0, 0, 0, 0);
+            }
+            BlockState[] states = TABLES.computeIfAbsent(system, k -> new MapMaker().weakKeys().makeMap()).computeIfAbsent(source, k -> table(system));
+            if (states.length < 2) return null;
+            int[] data = new int[states.length];
+            data[0] = states.length - 1;
+            for (int i = 0; i < states.length - 1; i++) data[i + 1] = setup.state(states[i]);
+            return new SurfaceExtern.JavaForm(1, setup.table(data), noiseScale, frequency, 0, 0);
+        }
+
         @Override
         public boolean positional() {
             return true;
@@ -187,6 +202,14 @@ public final class BiomesWeveGoneRules {
 
     private record Drawn(Object source, SimpleWeightedRandomList<SurfaceRules.RuleSource> weights, List<SurfaceRules.RuleSource> rules, int index)
         implements SurfaceExtern.Cond, SurfaceExtern.Gpu {
+        /** Supplies the seed-dependent column draw table to JavaToGpu. */
+        @Override
+        public SurfaceExtern.JavaForm javaGpu(SurfaceExtern.GpuSetup setup) {
+            byte[] draws = DRAWS.computeIfAbsent(setup.system(), k -> new MapMaker().weakKeys().makeMap()).computeIfAbsent(source, k -> draws(setup.system()));
+            int[] data = new int[256];
+            for (int i = 0; i < 256; i++) data[i] = draws[i];
+            return new SurfaceExtern.JavaForm(2, setup.table(data), index, 0, 0, 0);
+        }
         /** The same test in OpenCL. The int table holds the world's draw table: the rule drawn at each position in a chunk. */
         @Override
         public String gpu(SurfaceExtern.GpuSetup setup) {

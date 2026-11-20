@@ -84,6 +84,12 @@ public final class VanillaBackportRules {
             return "sf_between(" + v + ", " + literal(min) + ", " + literal(max) + ")";
         }
 
+        /** Supplies a positional three-dimensional noise interval to JavaToGpu. */
+        @Override
+        public SurfaceExtern.JavaForm javaGpu(SurfaceExtern.GpuSetup setup) {
+            return new SurfaceExtern.JavaForm(3, setup.noiseIndex(noise(setup.randomState())), 0, 0, min, max);
+        }
+
         /** An OpenCL double literal of exactly {@code d}. */
         private static String literal(double d) {
             if (Double.isInfinite(d)) {

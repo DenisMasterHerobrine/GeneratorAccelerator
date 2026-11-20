@@ -274,7 +274,7 @@ public class GpuBuildBench {
     }
 
     /** Noise, biomes and the surface of side² chunks at (ox, oz), as GpuSteps and GpuSurfaceJob ask for them. */
-    private static void surfaceRound(GpuProbe.Setup s, GpuWorldgen wg, int ox, int oz, int side) throws Exception {
+    static List<SurfaceBatches.Result> surfaceRound(GpuProbe.Setup s, GpuWorldgen wg, int ox, int oz, int side) throws Exception {
         int n = side + 2;
         List<CompletableFuture<GpuWorldgen.BiomeResult>> bf = new ArrayList<>();
         List<CompletableFuture<GpuWorldgen.NoiseResult>> nf = new ArrayList<>();
@@ -302,7 +302,7 @@ public class GpuBuildBench {
         }
         var spec = wg.surfaceSpec;
         GpuTerrain.Spec tspec = wg.terrainSpec(() -> s.world.fluidPicker);
-        List<CompletableFuture<?>> sf = new ArrayList<>();
+        List<CompletableFuture<SurfaceBatches.Result>> sf = new ArrayList<>();
         for (int i = 1; i <= side; i++) {
             for (int j = 1; j <= side; j++) {
                 int cx = ox - 1 + i, cz = oz - 1 + j;
@@ -334,6 +334,7 @@ public class GpuBuildBench {
             }
         }
         CompletableFuture.allOf(sf.toArray(CompletableFuture[]::new)).get(300, TimeUnit.SECONDS);
+        return sf.stream().map(CompletableFuture::join).toList();
     }
 
     /**

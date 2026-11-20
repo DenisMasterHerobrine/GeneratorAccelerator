@@ -1,0 +1,61 @@
+// Focused suites share the Fabric Loader bootstrap configured for every Test task in build.gradle.
+def gpuPackage = 'dev/denismasterherobrine/generatoraccelerator2/gpu'
+def groups = [
+    testCpu: ['CPU correctness, excluding GPU migration suites and opt-in benchmarks.', ['**/*Test.class'], ["${gpuPackage}/**"]],
+    testGpuCompiler: ['JavaToGpu lowering, IR interpreter, ABI, planner and host runtime policies; no GPU required.', ["${gpuPackage}/codegen/**Test.class", "${gpuPackage}/GpuGraphPlannerTest.class", "${gpuPackage}/GpuComparisonConfigurationTest.class", "${gpuPackage}/runtime/*Test.class"], ["${gpuPackage}/runtime/*DeviceTest.class"]],
+    testGpuDevice: ['Native DFC kernels, atomics, resources, rollback, the existing probe and CPU/manual parity.', ["${gpuPackage}/runtime/JavaToGpuDeviceTest.class", "${gpuPackage}/runtime/JavaToGpuExternDeviceTest.class", "${gpuPackage}/GpuProbe.class"], []],
+    testGpuSurface: ['Surface math, lowering, packing and complete native surface parity.', ["${gpuPackage}/codegen/Surface*Test.class", "${gpuPackage}/runtime/JavaToGpuSurfaceDeviceTest.class"], []],
+    testGpuWorldgen: ['Production worldgen correctness, both backends and individual comparison scenarios.', ["${gpuPackage}/GpuRuntimeTest.class", "${gpuPackage}/GpuBackendComparisonTest.class"], []],
+    testGpuLifecycle: ['Repeated world/device closure and VRAM release.', ["${gpuPackage}/GpuReleaseTest.class"], []],
+    testGpuPerf: ['Alternating manual/JavaToGpu throughput and stage timings; opt-in, no correctness tolerances.', ["${gpuPackage}/GpuBackendPerformanceTest.class"], []],
+    testGpuBuildPerf: ['Warm preparation and forced-source serial driver builds, measured separately.', ["${gpuPackage}/GpuBackendBuildPerformanceTest.class"], []]
+]
+def previous = tasks.named('test')
+tasks.named('test') {
+    useJUnitPlatform { excludeTags 'gpu-performance' }
+}
+groups.each { taskName, spec ->
+    def predecessor = previous
+    def suite = tasks.register(taskName, Test) {
+        group = 'verification'
+        description = spec[0]
+        testClassesDirs = sourceSets.test.output.classesDirs
+        classpath = sourceSets.test.runtimeClasspath
+        spec[1].each { include it }
+        spec[2].each { exclude it }
+        systemProperty 'ga2.gpu', (!(taskName in ['testCpu', 'testGpuCompiler'])).toString()
+        if (taskName in ['testGpuPerf', 'testGpuBuildPerf']) {
+            systemProperty 'ga2.compare.performance', 'true'
+            systemProperty 'generatoraccelerator2.gpu.profile', 'true'
+            timeout = java.time.Duration.ofMinutes(30)
+            outputs.upToDateWhen { false }
+        } else useJUnitPlatform { excludeTags 'gpu-performance' }
+        if (project.hasProperty('gpuScenario')) systemProperty 'ga2.compare.scenario', project.property('gpuScenario')
+        if (project.hasProperty('gpuPrecision')) systemProperty 'ga2.compare.precision', project.property('gpuPrecision')
+        // World fixtures and counters use process globals; even --parallel must not overlap these suites.
+        mustRunAfter predecessor
+    }
+    previous = suite
+}
+tasks.register('testGpuAll') {
+    group = 'verification'
+    description = 'All migration correctness groups and both platform packaging checks; performance is separate.'
+    dependsOn 'testGpuCompiler', 'testGpuDevice', 'testGpuSurface', 'testGpuWorldgen', 'testGpuLifecycle', 'verifyGpuCompilerPackaging', 'verifyGpuTestGroups'
+}
+
+tasks.register('verifyGpuTestGroups') {
+    group = 'verification'
+    description = 'Rejects unassigned *Test classes so a new test cannot silently disappear from the focused groups.'
+    dependsOn tasks.named('testClasses')
+    doLast {
+        def compiled = sourceSets.test.output.classesDirs.asFileTree
+        def required = compiled.matching { include '**/*Test.class' }.files.findAll { !it.name.contains('$') }.toSet()
+        def covered = new HashSet<File>()
+        groups.values().each { spec ->
+            covered.addAll(compiled.matching { spec[1].each { include it }; spec[2].each { exclude it } }.files)
+        }
+        def missing = required - covered
+        if (!missing.empty) throw new GradleException('Tests missing from focused groups: ' + missing*.name.sort().join(', '))
+        logger.lifecycle("Focused groups cover all ${required.size()} top-level *Test classes.")
+    }
+}

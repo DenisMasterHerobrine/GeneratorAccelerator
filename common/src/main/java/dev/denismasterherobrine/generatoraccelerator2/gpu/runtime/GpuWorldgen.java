@@ -1,5 +1,9 @@
 package dev.denismasterherobrine.generatoraccelerator2.gpu.runtime;
 
+import dev.denismasterherobrine.generatoraccelerator2.gpu.codegen.GpuGraphPlan;
+import dev.denismasterherobrine.generatoraccelerator2.gpu.codegen.GpuGraphPlanner;
+import dev.denismasterherobrine.generatoraccelerator2.gpu.codegen.GpuCertifiedEmitter;
+
 import dev.denismasterherobrine.generatoraccelerator2.aquifer.LiquidRegions;
 import dev.denismasterherobrine.generatoraccelerator2.beardifier.EnhancedBeard;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
@@ -175,7 +179,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
     // ---- setup (immutable once READY) ----
     final NoiseGeneratorSettings settings;
     final RandomState randomState;
-    public ClEmitter gen;
+    public GpuGraphPlanner.Plan gen;
     public BlockState[] states;
     /** Better Caves' liquid regions change the aquifer's answers: each chunk's table goes to the block kernels with its batch. */
     public boolean liquidRegions;
@@ -320,10 +324,92 @@ public final class GpuWorldgen implements GpuDevice.Pump {
     private ProgramCache.Parts building;
     /** The surface part's index, or -1. It is taken after the dimension is ready ({@link #prepareSurface}). */
     private int surfacePart = -1;
+    /** Whether Java surface preparation remains scheduled after the dimension's required kernels are ready. */
+    private boolean javaSurfacePending;
     /** When the surface part was ready, in ms after the build started. */
     private double surfaceReadyMs;
     long kFlat, kHoist, kCorner, kBHoist, kSurface, kSurfaceIn, kStatus, kLevels, kClimate, kBiome, kCornerPc, kBlock, kPack, kHeights, kTerrain;
-    /** Flags, per chunk, whether the columns of the chunk's aquifer cells disagree on an order-sensitive cache_2d ({@link ClEmitter.C2d#FLOODED}). 0 if absent. */
+    /** Migrated flat-cache stage, enabled explicitly while the remaining stages still use the legacy emitter. */
+    private JavaToGpuFlatProgram javaFlat;
+    /** Migrated corner-column hoist stage, absent in the manual backend or when the graph has no hoisted roots. */
+    private JavaToGpuHoistProgram javaHoist;
+    /** Migrated shared FP64 corner stage; certified corners use their separate implementation. */
+    private JavaToGpuCornerProgram javaCorner;
+    /** Migrated X/Z block-tree stage, absent if the graph has no block-hoisted expressions. */
+    private JavaToGpuHoistProgram javaBlockHoist;
+    /** Migrated FP64 corners using each listed chunk's own structure adaptation. */
+    private JavaToGpuChunkCornerProgram javaChunkCorner;
+    /** Migrated certified counter reset and atomic corner-list construction, absent in FP64 mode. */
+    private JavaToGpuRecheckProgram javaRecheck;
+    /** Migrated sparse FP64 corner evaluation after certified marking. */
+    private JavaToGpuChunkCornerProgram javaRecheckCorner;
+    /** Migrated section packing and worldgen heightmaps, shared by both precision paths. */
+    private JavaToGpuPackProgram javaPack;
+    /** Migrated aquifer metadata reductions and terrain snapshot export, absent when aquifers are disabled. */
+    private JavaToGpuTerrainProgram javaTerrain;
+    /** Migrated complete FP64 block decisions, including block/vein interpolation and aquifer pressure. */
+    private JavaToGpuBlockProgram javaBlock;
+    /** Migrated sparse FP64 block decisions after certified corner evaluation. */
+    private JavaToGpuBlockProgram javaRecheckBlock;
+    /** Surface walks and aquifer status production through linked point-context helpers. */
+    private JavaToGpuPointProgram javaPoint;
+    /** Certified binary32 corner producer with running error bounds. */
+    private JavaToGpuCertifiedCornerProgram javaCertifiedCorner;
+    /** Certified BLOCK/VEIN decisions and bounded cell-list producer, when migrated. */
+    private JavaToGpuCertifiedBlockProgram javaCertifiedBlock;
+    /** Climate columns and biome/tree search, when migrated. */
+    private JavaToGpuClimateProgram javaClimate;
+
+    /** @return whether climate and biome entries use JavaToGpu */
+    public boolean javaToGpuClimate() { return javaClimate != null; }
+
+    /** @return whether all four surface-stage entries are published through JavaToGpu */
+    public boolean javaToGpuSurface() { return surfaces != null && surfaces.javaToGpu(); }
+
+    /** @return whether block32 uses JavaToGpu rather than the manual emitter */
+    public boolean javaToGpuCertifiedBlock() { return javaCertifiedBlock != null; }
+
+    /** @return whether shared/listed-chunk certified corners run through JavaToGpu */
+    public boolean javaToGpuCertifiedCorner() { return javaCertifiedCorner != null; }
+
+    /** @return whether preliminary surfaces and aquifer statuses run through JavaToGpu */
+    public boolean javaToGpuPoint() { return javaPoint != null; }
+
+    /** @return whether certified FP64 block rechecks run through JavaToGpu */
+    public boolean javaToGpuRecheckBlock() { return javaRecheckBlock != null; }
+
+    /** @return whether the FP64 block stage runs through JavaToGpu */
+    public boolean javaToGpuBlock() { return javaBlock != null; }
+
+    /** @return whether aquifer metadata and CPU terrain export use JavaToGpu */
+    public boolean javaToGpuTerrain() { return javaTerrain != null; }
+
+    /** @return whether section packing and worldgen heightmaps use JavaToGpu */
+    public boolean javaToGpuPacking() { return javaPack != null; }
+
+    /** @return whether sparse FP64 corner recomputation uses JavaToGpu */
+    public boolean javaToGpuRecheckCorner() { return javaRecheckCorner != null; }
+
+    /** @return whether certified bookkeeping uses JavaToGpu */
+    public boolean javaToGpuRecheck() { return javaRecheck != null; }
+
+    /** @return whether per-chunk FP64 corners use JavaToGpu */
+    public boolean javaToGpuChunkCorner() { return javaChunkCorner != null; }
+
+    /** @return whether block-column evaluation uses JavaToGpu */
+    public boolean javaToGpuBlockHoist() { return javaBlockHoist != null; }
+
+    /** @return whether corner-column hoisting uses JavaToGpu */
+    public boolean javaToGpuHoist() { return javaHoist != null; }
+
+    /** @return whether shared FP64 corner evaluation uses JavaToGpu */
+    public boolean javaToGpuCorner() { return javaCorner != null; }
+
+    /** @return whether the region's flat-cache stage runs through JavaToGpu */
+    public boolean javaToGpuFlat() {
+        return javaFlat != null;
+    }
+    /** Flags, per chunk, whether the columns of the chunk's aquifer cells disagree on an order-sensitive cache_2d ({@link GpuGraphPlan.Cache2d#FLOODED}). 0 if absent. */
     long kC2Flags;
     /** Chunks the GPU handed back to the CPU because of such a disagreement. */
     public static final LongAdder C2D_CPU = new LongAdder();
@@ -524,26 +610,83 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         }
         Node beard = new Node.Beardifier(DensityFunctions.BeardifierMarker.INSTANCE, 0.0, 0.0);
         Node cellRoot = new Node.Ap2(Node.Ap2Type.ADD, finalDensity, beard, finalDensity.min(), finalDensity.max());
-        ClEmitter g = null;
-        String src = null;
-        if (GpuConfig.certified()) {
-            g = emitter(set, cellRoot, aquifers, veins, motion, nonAir, fluids);
-            g.certify = true;
-            try {
-                src = g.source();
-                certified = true;
-            } catch (ClEmitter.Unsupported e) {
-                certifiedOff = e.getMessage();
-                g = null;
+        boolean javaBackend = "javatogpu".equalsIgnoreCase(System.getProperty("generatoraccelerator2.gpu.codegen", "manual"));
+        ClEmitter legacy = null;
+        GpuGraphPlanner.Plan g;
+        String src = "";
+        long compileStart = System.nanoTime();
+        if (javaBackend) {
+            var options = new GpuGraphPlanner.Options(true, biomeKernels(), false, false, aquifers, veins, fluidLava, liquidRegions,
+                biomeKernels() && tbRegions != null, targetsOn, handsBiomes, pickerIntervals, canonicalIds(states));
+            g = GpuGraphPlanner.analyze(set.column().rootMarkers, cellRoot, set.routerRoots(), cellWidth, cellHeight, minY, height, settings.seaLevel(), options);
+            certifiedOff = "precision fp64 in the config";
+            if (GpuConfig.certified()) {
+                try { GpuCertifiedEmitter.validate(g, set.specs(), set.blendedSpecs()); certified = true; }
+                catch (IllegalArgumentException unsupported) { certifiedOff = unsupported.getMessage(); }
             }
         } else {
-            certifiedOff = "precision fp64 in the config";
-        }
-        if (g == null) {
-            g = emitter(set, cellRoot, aquifers, veins, motion, nonAir, fluids);
-            src = g.source();
+            if (GpuConfig.certified()) {
+                legacy = emitter(set, cellRoot, aquifers, veins, motion, nonAir, fluids);
+                legacy.certify = true;
+                try { src = legacy.source(); certified = true; }
+                catch (ClEmitter.Unsupported unsupported) { certifiedOff = unsupported.getMessage(); legacy = null; }
+            } else certifiedOff = "precision fp64 in the config";
+            if (legacy == null) {
+                legacy = emitter(set, cellRoot, aquifers, veins, motion, nonAir, fluids);
+                src = legacy.source();
+            }
+            g = legacy.plan();
         }
         this.gen = g;
+        if (javaBackend) {
+            var analysis = g;
+            var plan = analysis.region;
+            if (!g.flats.isEmpty()) {
+                javaFlat = new JavaToGpuFlatProgram(device, g.flats.stream().map(Node.Marker::child).toList(), set.specs(), set.blendedSpecs());
+            }
+            if (!g.hoisted.isEmpty()) {
+                javaHoist = new JavaToGpuHoistProgram(device, plan, set.specs(), set.blendedSpecs());
+            }
+            if (!g.blockHoisted.isEmpty()) {
+                javaBlockHoist = JavaToGpuHoistProgram.blockColumns(device, plan, set.specs(), set.blendedSpecs());
+            }
+            if (!certified && !g.perChunkCorners && !g.roots.isEmpty()) {
+                javaCorner = new JavaToGpuCornerProgram(device, plan, set.specs(), set.blendedSpecs());
+            }
+            if (!certified && g.perChunkCorners && !g.roots.isEmpty()) {
+                javaChunkCorner = new JavaToGpuChunkCornerProgram(device, plan, set.specs(), set.blendedSpecs());
+            }
+            if (certified) {
+                if (!g.roots.isEmpty()) {
+                    javaCertifiedCorner = new JavaToGpuCertifiedCornerProgram(device, plan, set.specs(), set.blendedSpecs(), g.perChunkCorners);
+                }
+                javaRecheck = new JavaToGpuRecheckProgram(device, cellWidth, cellHeight, height);
+                javaRecheckCorner = JavaToGpuChunkCornerProgram.recheck(device, plan, set.specs(), set.blendedSpecs());
+            }
+            javaPack = new JavaToGpuPackProgram(device, height, minY, cellWidth, fluids, nonAir, motion);
+            if (g.aquifers) {
+                javaPoint = new JavaToGpuPointProgram(device,
+                    new dev.denismasterherobrine.generatoraccelerator2.gpu.codegen.GpuPointPlan(analysis), set.specs(), set.blendedSpecs());
+                javaTerrain = new JavaToGpuTerrainProgram(device, height, g.cellsPerChunk, g.minGridY(), g.surfacePerChunk);
+            }
+            if (!certified) {
+                var blockPlan = new dev.denismasterherobrine.generatoraccelerator2.gpu.codegen.GpuBlockPlan(analysis);
+                javaBlock = new JavaToGpuBlockProgram(device, blockPlan, set.specs(), set.blendedSpecs(), buildDefines.contains("WRITE_DENSITY"));
+            } else {
+                var blockPlan = new dev.denismasterherobrine.generatoraccelerator2.gpu.codegen.GpuBlockPlan(analysis);
+                javaCertifiedBlock = new JavaToGpuCertifiedBlockProgram(device, blockPlan, set.specs(), set.blendedSpecs(),
+                    buildDefines.contains("WRITE_DENSITY"), buildDefines.contains("PERTURB"));
+                javaRecheckBlock = JavaToGpuBlockProgram.recheck(device, blockPlan, set.specs(), set.blendedSpecs());
+            }
+            if (biomeKernels()) {
+                javaClimate = new JavaToGpuClimateProgram(device,
+                    new dev.denismasterherobrine.generatoraccelerator2.gpu.codegen.GpuClimatePlan(analysis), set.specs(), set.blendedSpecs(), treeCount.length, treeRoots.length);
+            }
+            if (surfaceSpec != null) {
+                javaSurfacePending = true;
+                surfaceOff = "building its JavaToGpu program";
+            }
+        }
         this.sourceChars = src.length();
         if (g.biomeTargets) {
             targetColumns = g.climateColumns();
@@ -554,7 +697,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         }
         // -Dgeneratoraccelerator2.gpu.dumpSource=<dir>: the generated program, for reading
         String dump = System.getProperty("generatoraccelerator2.gpu.dumpSource");
-        if (dump != null) {
+        if (dump != null && !javaBackend) {
             try {
                 Path dir = Path.of(dump);
                 Files.createDirectories(dir);
@@ -563,67 +706,13 @@ public final class GpuWorldgen implements GpuDevice.Pump {
                 // a debugging aid only
             }
         }
-        rsize = g.prec == ClEmitter.Prec.F64 ? 8 : 4;
+        rsize = Double.BYTES;
         int per = 16 / cellWidth;
         cellsPerChunk3d = per * per * (height / cellHeight);
 
-        StringBuilder log = new StringBuilder();
-        List<List<String>> parts = buildParts ? parts(ProgramParts.names(src)) : List.of(ProgramParts.names(src));
-        List<String> partSources = new ArrayList<>(parts.size());
-        for (List<String> p : parts) {
-            partSources.add(parts.size() == 1 ? src : ProgramParts.only(src, p));
-        }
-        building = ProgramCache.start(device, partSources, "-cl-std=CL1.2 -cl-fp32-correctly-rounded-divide-sqrt" + buildDefines);
-        programs = new long[parts.size()];
-        for (int i = 0; i < parts.size(); i++) {
-            for (String k : parts.get(i)) {
-                kernelPart.putIfAbsent(k, i);
-            }
-            if (surfaceSpec != null && parts.size() > 1 && parts.get(i).containsAll(SURFACE_KERNELS)) {
-                // the surface stays on the CPU until this part is ready
-                surfacePart = i;
-                surfaceOff = "building its program";
-            } else {
-                programs[i] = building.take(i, log);
-            }
-        }
-        buildMs = Arrays.stream(building.readyMs).max().orElse(0);
-        if (surfacePart < 0) {
-            building = null;
-        }
-        kFlat = kernel("k_flat");
-        kHoist = kernel("k_hoist");
-        kCorner = certified ? 0 : kernel("k_corner"); // a certified program runs the float corners and blocks
-        kBHoist = kernel("k_bhoist");
-        kSurface = kernel("k_surface");
-        kSurfaceIn = kernel("k_surface_in");
-        kStatus = kernel("k_status");
-        kLevels = kernel("k_levels");
-        if (g.c2dKind == ClEmitter.C2d.FLOODED) {
-            kC2Flags = kernel("k_c2flags");
-        }
-        // the program has the climate kernels only when it decides biomes
-        kClimate = biomeKernels() ? kernel("k_climate") : 0;
-        kBiome = biomeKernels() ? kernel("k_biome") : 0;
-        kCornerPc = certified ? 0 : kernel("k_corner_pc");
-        kBlock = certified ? 0 : kernel("k_block");
-        kPack = kernel("k_pack");
-        kHeights = kernel("k_heights");
-        kTerrain = kernel("k_terrain");
-        if (certified) {
-            kCorner32 = kernel("k_corner32");
-            kCorner32Pc = kernel("k_corner32_pc");
-            kBlock32 = kernel("k_block32");
-            kZero = kernel("k_zero");
-            kRecheckMark = kernel("k_recheck_mark");
-            kRecheckCorners = kernel("k_recheck_corners");
-            kRecheckBlocks = kernel("k_recheck_blocks");
-        }
+        if (!javaBackend) prepareManualProgram(legacy, src);
+        else buildMs = (System.nanoTime() - compileStart) / 1_000_000;
         long ro = ClApi.MEM_READ_ONLY;
-        perm = cl.createBuffer(device.context, ro, bytes(g.permTable()));
-        od = cl.createBuffer(device.context, ro, doubles(g.od));
-        oi = cl.createBuffer(device.context, ro, ints(g.oi));
-        of = cl.createBuffer(device.context, ro, floats(g.of));
         tb = cl.createBuffer(device.context, ro, longs(treeBounds != null ? treeBounds : new long[2]));
         toff = cl.createBuffer(device.context, ro, longs(treeOffset != null ? treeOffset : new long[2]));
         tfirst = cl.createBuffer(device.context, ro, ints(treeFirst != null ? treeFirst : new int[4]));
@@ -632,9 +721,10 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         troot = cl.createBuffer(device.context, ro, ints(treeRoots != null ? treeRoots : new int[4]));
         tdefer = cl.createBuffer(device.context, ro, ints(treeDefer != null ? treeDefer : new int[4]));
         tkey = cl.createBuffer(device.context, ro, ints(treeKey != null ? treeKey : new int[4]));
+        if (javaClimate != null) javaClimate.bindTrees(tb, toff, tfirst, tcount, tkey, troot, tdefer);
         bk = cl.createBuffer(device.context, ro, floats(beardKernel));
-        checkExterns(g);
-        if (surfaceSpec != null && surfacePart < 0) {
+        if (javaBackend) checkJavaExterns(g); else checkExterns(legacy);
+        if (surfaceSpec != null && surfacePart < 0 && !javaSurfacePending && surfaces == null) {
             surfaces = new SurfaceBatches(cl, device.context, device.queue, device.hostQueue,
                 programs[kernelPart.get("k_sbuild")], surfaceSpec, height, perm, od, oi, of, device::wake);
             surfaces.spin = debugSpin();
@@ -666,6 +756,47 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         }
         maxRegions = (int) Math.max(4, Math.min(Math.min(256, heapRegions), budget / Math.max(1, regionBytes())));
     }
+
+    /**
+     * Builds the optional comparison backend and uploads only its own legacy table layout.
+     * @param legacy finalized manual emitter, present only in the manual backend
+     * @param source complete manual source
+     */
+    private void prepareManualProgram(ClEmitter legacy, String source) {
+        StringBuilder log = new StringBuilder();
+        List<List<String>> parts = buildParts ? parts(ProgramParts.names(source)) : List.of(ProgramParts.names(source));
+        List<String> sources = new ArrayList<>(parts.size());
+        for (List<String> entries : parts) sources.add(parts.size() == 1 ? source : ProgramParts.only(source, entries));
+        building = ProgramCache.start(device, sources, "-cl-std=CL1.2 -cl-fp32-correctly-rounded-divide-sqrt" + buildDefines);
+        programs = new long[parts.size()];
+        for (int i = 0; i < parts.size(); i++) {
+            for (String entry : parts.get(i)) kernelPart.putIfAbsent(entry, i);
+            if (surfaceSpec != null && parts.size() > 1 && parts.get(i).containsAll(SURFACE_KERNELS)) {
+                surfacePart = i; surfaceOff = "building its program";
+            } else programs[i] = building.take(i, log);
+        }
+        buildMs = Arrays.stream(building.readyMs).max().orElse(0);
+        if (surfacePart < 0) building = null;
+        kFlat = kernel("k_flat"); kHoist = kernel("k_hoist"); kBHoist = kernel("k_bhoist");
+        kCorner = certified ? 0 : kernel("k_corner"); kCornerPc = certified ? 0 : kernel("k_corner_pc");
+        kSurface = kernel("k_surface"); kSurfaceIn = kernel("k_surface_in"); kStatus = kernel("k_status");
+        kLevels = kernel("k_levels"); kTerrain = kernel("k_terrain");
+        if (gen.c2dKind == GpuGraphPlan.Cache2d.FLOODED) kC2Flags = kernel("k_c2flags");
+        if (biomeKernels()) { kClimate = kernel("k_climate"); kBiome = kernel("k_biome"); }
+        kBlock = certified ? 0 : kernel("k_block"); kPack = kernel("k_pack"); kHeights = kernel("k_heights");
+        if (certified) {
+            kCorner32 = kernel("k_corner32"); kCorner32Pc = kernel("k_corner32_pc"); kBlock32 = kernel("k_block32");
+            kZero = kernel("k_zero"); kRecheckMark = kernel("k_recheck_mark");
+            kRecheckCorners = kernel("k_recheck_corners"); kRecheckBlocks = kernel("k_recheck_blocks");
+        }
+        perm = cl.createBuffer(device.context, ClApi.MEM_READ_ONLY, bytes(legacy.permTable()));
+        od = cl.createBuffer(device.context, ClApi.MEM_READ_ONLY, doubles(legacy.od));
+        oi = cl.createBuffer(device.context, ClApi.MEM_READ_ONLY, ints(legacy.oi));
+        of = cl.createBuffer(device.context, ClApi.MEM_READ_ONLY, floats(legacy.of));
+    }
+
+    /** @return whether this prepared world owns any manual CL program, kernel table or legacy noise buffer */
+    public boolean hasManualResources() { return programs.length != 0 || perm != 0 || od != 0 || oi != 0 || of != 0; }
 
     /** {@code -Dgeneratoraccelerator2.gpu.buildParts=false} builds the program as one ({@link #parts}). Tests set it per dimension. */
     public boolean buildParts = Boolean.parseBoolean(System.getProperty("generatoraccelerator2.gpu.buildParts", "true"));
@@ -725,6 +856,26 @@ public final class GpuWorldgen implements GpuDevice.Pump {
      * ready. Until then the CPU builds every surface.
      */
     public void prepareSurface() {
+        if (javaSurfacePending) {
+            javaSurfacePending = false;
+            if (closed()) return;
+            try {
+                var program = new JavaToGpuSurfaceProgram(device, surfaceSpec.javaPlan());
+                var s = new SurfaceBatches(cl, device.context, device.queue, device.hostQueue, program, surfaceSpec, height, device::wake);
+                s.spin = debugSpin();
+                CompletableFuture<Void> published = new CompletableFuture<>();
+                device.submit(() -> {
+                    if (state == State.FAILED || closed()) s.close();
+                    else { surfaces = s; surfaceOff = null; }
+                    published.complete(null);
+                });
+                published.join();
+            } catch (Throwable failure) {
+                surfaceOff = "its JavaToGpu program failed: " + failure;
+                if (!closed()) GpuDevice.LOGGER.warn("JavaToGpu surface for {} failed -> surface on CPU", name, failure);
+            }
+            return;
+        }
         if (surfacePart < 0 || building == null) {
             return;
         }
@@ -817,6 +968,31 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         }
     }
 
+    /** @param plan shared graph analysis; every registered sampler is checked against its live CPU implementation */
+    private void checkJavaExterns(GpuGraphPlanner.Plan plan) {
+        Set<Integer> samplers = plan.externSamplers();
+        if (samplers.isEmpty()) return;
+        try (var probes = new JavaToGpuExternProgram(device, samplers)) {
+            for (int sampler : samplers) probes.verify(sampler, externPoints(sampler, 2048));
+        }
+    }
+
+    /** @param index sampler slot used to seed the reproducible point spread
+     * @param n positive number of points
+     * @return XYZ triples spanning nearby, fractional, negative and world-border inputs
+     */
+    private static double[] externPoints(int index, int n) {
+        Random r = new Random(0x657874L + index); double[] xyz = new double[n * 3];
+        for (int i = 0; i < n; i++) {
+            double span = i < n / 2 ? 4096.0 : 3.0e7;
+            xyz[i * 3] = (r.nextDouble() * 2.0 - 1.0) * span;
+            xyz[i * 3 + 1] = (r.nextDouble() * 2.0 - 1.0) * 512.0;
+            xyz[i * 3 + 2] = (r.nextDouble() * 2.0 - 1.0) * span;
+            if ((i & 3) == 0) for (int axis = 0; axis < 3; axis++) xyz[i * 3 + axis] = Math.floor(xyz[i * 3 + axis]);
+        }
+        return xyz;
+    }
+
     /** Each id's lowest id with the same state ({@link ClEmitter#canonicalIds}), or null when the states are all different. */
     static int[] canonicalIds(BlockState[] states) {
         int[] canon = null;
@@ -840,7 +1016,8 @@ public final class GpuWorldgen implements GpuDevice.Pump {
     private ClEmitter emitter(ProgramSet set, Node cellRoot, boolean aquifers, boolean veins, int motion, int nonAir, int fluids) {
         List<NoiseSpec> specs = set.specs();
         var sf = surfaceSpec;
-        if (sf != null) {
+        boolean javaBackend = "javatogpu".equalsIgnoreCase(System.getProperty("generatoraccelerator2.gpu.codegen", "manual"));
+        if (sf != null && !javaBackend) {
             // the surface's noises after the router's, in the same tables
             specs = new ArrayList<>(specs);
             sf.specBase = specs.size();
@@ -848,7 +1025,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         }
         ClEmitter g = new ClEmitter(ClEmitter.Prec.F64, true, specs, set.blendedSpecs(), set.column().rootMarkers, cellRoot, set.routerRoots(),
             cellWidth, cellHeight, minY, height, settings.seaLevel());
-        if (sf != null) {
+        if (sf != null && !javaBackend) {
             g.extra = e -> sf.source(e.commonArgs(), "", e.commonInit(), ClEmitter.META);
         }
         g.aquifers = aquifers;
@@ -1053,7 +1230,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
             }
         }
         b += (long) w * w * 4;
-        if (gen.c2dKind == ClEmitter.C2d.FLOODED) {
+        if (gen.c2dKind == GpuGraphPlan.Cache2d.FLOODED) {
             b += (long) w * w * gen.cellsPerChunk * 4 + (long) w * w * 4;
         }
         return b;
@@ -1487,7 +1664,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
     public GpuTerrain.Spec terrainSpec(Supplier<Aquifer.FluidPicker> picker) {
         Object s = terrainSpec;
         if (s == null) {
-            // a walk-only cache_2d (ClEmitter.C2d.WALK) gives the walk's first value at a column. The GPU's levels are computed that
+            // a walk-only cache_2d (GpuGraphPlan.Cache2d.WALK) gives the walk's first value at a column. The GPU's levels are computed that
             // way, and so are the spec's walks beyond the chunk (GpuTerrain.Spec#walkLevels).
             s = gen.aquifers ? GpuTerrain.Spec.of(randomState, gen.cellsPerChunk,
                 gen.minGridY(), minY, height, cellHeight, settings.defaultFluid(), picker.get(), gen.flatCachesXz("barrier")) : null;
@@ -1569,7 +1746,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         long used;
         /** The region queue's event after the work that batches read (corners, hoists, aquifer cells). 0 once known complete. */
         long done;
-        /** Per chunk, whether the columns of its aquifer cells disagree ({@link ClEmitter.C2d#FLOODED}), or null. Read before {@link #done}. */
+        /** Per chunk, whether the columns of its aquifer cells disagree ({@link GpuGraphPlan.Cache2d#FLOODED}), or null. Read before {@link #done}. */
         ByteBuffer c2host;
 
         Region(long key, int cx0, int cz0) {
@@ -1688,7 +1865,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         long hand;
         /** Ties {@link #tieList} holds ({@link #tieCap()} when it was made). */
         int tieCap;
-        /** For {@link ClEmitter.C2d#FLOODED}. Per aquifer cell, whether the cell's column disagrees. Per chunk, the same, with a host copy. */
+        /** For {@link GpuGraphPlan.Cache2d#FLOODED}. Per aquifer cell, whether the cell's column disagrees. Per chunk, the same, with a host copy. */
         long c2, c2flags;
         ByteBuffer c2host;
 
@@ -1715,7 +1892,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
             }
             return b;
         }
-        ClEmitter g = gen;
+        GpuGraphPlanner.Plan g = gen;
         long ctx = device.context;
         int w = side, h = side, nchunks = w * h;
         int per = 16 / cellWidth;
@@ -1737,7 +1914,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         b.surfIn = cl.createBuffer(ctx, rw, (long) nchunks * 25 * 4);
         b.cells = cl.createBuffer(ctx, rw, (long) nchunks * g.cellsPerChunk * 5 * 4);
         b.levels = cl.createBuffer(ctx, rw, (long) nchunks * 4);
-        if (g.c2dKind == ClEmitter.C2d.FLOODED) {
+        if (g.c2dKind == GpuGraphPlan.Cache2d.FLOODED) {
             b.c2 = cl.createBuffer(ctx, rw, (long) nchunks * g.cellsPerChunk * 4);
             b.c2flags = cl.createBuffer(ctx, rw, (long) nchunks * 4);
             b.c2host = direct(nchunks * 4);
@@ -1787,6 +1964,8 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         long cornersPc32, cornersPcE, cflag, rlist, rcount, cmark, clist, cval;
         final int rcap, ccap;
         int bpCap, bjCap;
+        /** Uploaded logical structure-table sizes in ints, excluding pooled capacity. */
+        int pieceInts, junctionInts, enhancedInts;
         final ByteBuffer lstHost, bidxHost;
         ByteBuffer bpHost, bjHost;
         final ByteBuffer storageHost, metaHost, marksHost, topsHost, rcountHost, terrainHost;
@@ -2340,7 +2519,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
     private void launchRegion(Region r) {
         r.launched = System.nanoTime();
         r.stallsAtLaunch = JvmStalls.total();
-        ClEmitter g = gen;
+        GpuGraphPlanner.Plan g = gen;
         int w = side, h = side, nchunks = w * h;
         int per = 16 / cellWidth;
         int nqx = 4 * w + 1, nqz = 4 * h + 1, ncx = per * w + 1, ncz = per * h + 1, ncy = height / cellHeight + 1, nbx = 16 * w, nbz = 16 * h;
@@ -2363,37 +2542,37 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         // regions take the region queues in turn. One region's kernels run in order. Different regions run side by side.
         long q = device.regionQueues[Math.floorMod(regionTurn++, device.regionQueues.length)];
         device.debugSpin(q, nchunks * 0.4);
-        int a = common(kFlat, r, qx0, qz0, nqx, nqz);
-        long lastK = kFlat, last = cl.launch(q, kFlat, (long) nqx * nqz, 64);
+        int a;
+        long lastK, last;
+        if (javaFlat != null) {
+            lastK = javaFlat.handle();
+            last = javaFlat.launch(q, r.flat, qx0, qz0, nqx, nqz);
+        } else if (kFlat == 0) {
+            lastK = 0;
+            last = cl.barrier(q, 0);
+        } else {
+            common(kFlat, r, qx0, qz0, nqx, nqz);
+            lastK = kFlat;
+            last = cl.launch(q, kFlat, (long) nqx * nqz, 64);
+        }
         if (biomeKernels()) {
             int quarts = nchunks * 16 * (height / 4);
             r.biomes = rb.biomes;
             r.tieCap = rb.tieCap;
             r.host = takeRegionHost(quarts, rb.tieCap);
             // the climate parameters of x and z only, once per quart column, then every quart
-            a = common(kClimate, r, qx0, qz0, nqx, nqz);
-            cl.argMem(kClimate, a++, rb.climate);
-            cl.argInt(kClimate, a++, r.cx0);
-            cl.argInt(kClimate, a++, r.cz0);
-            cl.argInt(kClimate, a++, h);
-            cl.argInt(kClimate, a++, nchunks);
-            cl.argMem(kClimate, a, rb.tieCount);
-            prof(kClimate, cl.launch(q, kClimate, (long) nchunks * 16, 64));
-            a = common(kBiome, r, qx0, qz0, nqx, nqz);
-            cl.argMem(kBiome, a++, tb);
-            cl.argMem(kBiome, a++, toff);
-            cl.argMem(kBiome, a++, tfirst);
-            cl.argMem(kBiome, a++, tcount);
-            cl.argMem(kBiome, a++, tleaf);
-            cl.argMem(kBiome, a++, r.biomes);
-            cl.argInt(kBiome, a++, r.cx0);
-            cl.argInt(kBiome, a++, r.cz0);
-            cl.argInt(kBiome, a++, h);
-            cl.argInt(kBiome, a++, nchunks);
-            cl.argMem(kBiome, a++, rb.climate);
-            cl.argMem(kBiome, a++, rb.tieList);
-            cl.argMem(kBiome, a++, rb.tieCount);
-            cl.argInt(kBiome, a++, rb.tieCap);
+            if (javaClimate != null) {
+                prof(javaClimate.climateHandle(), javaClimate.climate(q, r.flat, rb.climate, rb.tieCount, qx0, qz0, nqx, nqz, r.cx0, r.cz0, h, 0));
+            } else {
+                a = common(kClimate, r, qx0, qz0, nqx, nqz);
+                cl.argMem(kClimate, a++, rb.climate);
+                cl.argInt(kClimate, a++, r.cx0);
+                cl.argInt(kClimate, a++, r.cz0);
+                cl.argInt(kClimate, a++, h);
+                cl.argInt(kClimate, a++, nchunks);
+                cl.argMem(kClimate, a, rb.tieCount);
+                prof(kClimate, cl.launch(q, kClimate, (long) nchunks * 16, 64));
+            }
             if (tbRegions != null) {
                 // each quart column's region from TerraBlender's own noise, in the climate columns' order (chunk, then x, then z)
                 ByteBuffer map = r.host.regionMap.clear();
@@ -2408,20 +2587,41 @@ public final class GpuWorldgen implements GpuDevice.Pump {
                     }
                 }
                 rel(cl.write(q, rb.regionMap, false, 0, map.flip()));
-                cl.argMem(kBiome, a++, troot);
-                cl.argInt(kBiome, a++, treeRoots.length);
-                cl.argMem(kBiome, a++, tdefer);
-                cl.argMem(kBiome, a++, rb.regionMap);
-                cl.argMem(kBiome, a++, rb.fallbacks);
             }
-            if (targetsOn) {
-                cl.argMem(kBiome, a++, rb.targets);
+            if (javaClimate != null) {
+                prof(javaClimate.biomeHandle(), javaClimate.biome(q, r.flat, rb.climate, tbRegions != null ? rb.regionMap : rb.tieCount,
+                    r.biomes, tbRegions != null ? rb.fallbacks : rb.tieCount, targetsOn ? rb.targets : rb.tieCount, handsBiomes ? rb.hand : rb.tieCount,
+                    rb.tieList, rb.tieCount, rb.tieCap, qx0, qz0, nqx, nqz, r.cx0, r.cz0, h, 0));
+            } else {
+                a = common(kBiome, r, qx0, qz0, nqx, nqz);
+                cl.argMem(kBiome, a++, tb);
+                cl.argMem(kBiome, a++, toff);
+                cl.argMem(kBiome, a++, tfirst);
+                cl.argMem(kBiome, a++, tcount);
+                cl.argMem(kBiome, a++, tleaf);
+                cl.argMem(kBiome, a++, r.biomes);
+                cl.argInt(kBiome, a++, r.cx0);
+                cl.argInt(kBiome, a++, r.cz0);
+                cl.argInt(kBiome, a++, h);
+                cl.argInt(kBiome, a++, nchunks);
+                cl.argMem(kBiome, a++, rb.climate);
+                cl.argMem(kBiome, a++, rb.tieList);
+                cl.argMem(kBiome, a++, rb.tieCount);
+                cl.argInt(kBiome, a++, rb.tieCap);
+                if (tbRegions != null) {
+                    cl.argMem(kBiome, a++, troot);
+                    cl.argInt(kBiome, a++, treeRoots.length);
+                    cl.argMem(kBiome, a++, tdefer);
+                    cl.argMem(kBiome, a++, rb.regionMap);
+                    cl.argMem(kBiome, a++, rb.fallbacks);
+                }
+                if (targetsOn) cl.argMem(kBiome, a++, rb.targets);
+                if (handsBiomes) {
+                    cl.argMem(kBiome, a++, tkey);
+                    cl.argMem(kBiome, a, rb.hand);
+                }
+                prof(kBiome, cl.launch(q, kBiome, quarts, 64));
             }
-            if (handsBiomes) {
-                cl.argMem(kBiome, a++, tkey);
-                cl.argMem(kBiome, a, rb.hand);
-            }
-            prof(kBiome, cl.launch(q, kBiome, quarts, 64));
             r.biomeHost = r.host.biomes;
             rel(cl.read(q, r.biomes, false, 0, r.biomeHost.clear()));
             if (tbRegions != null) {
@@ -2439,99 +2639,140 @@ public final class GpuWorldgen implements GpuDevice.Pump {
             reading.add(r);
             cl.flush(q);
         }
-        a = common(kHoist, r, qx0, qz0, nqx, nqz);
-        cl.argMem(kHoist, a++, r.hz);
-        cl.argInt(kHoist, a++, bx0);
-        cl.argInt(kHoist, a++, bz0);
-        cl.argInt(kHoist, a++, ncx);
-        cl.argInt(kHoist, a, ncz);
         prof(lastK, last);
-        lastK = kHoist;
-        last = cl.launch(q, kHoist, (long) ncx * ncz, 64);
+        if (javaHoist != null) {
+            lastK = javaHoist.handle();
+            last = javaHoist.launch(q, r.flat, r.hz, qx0, qz0, nqx, nqz, bx0, bz0, ncx, ncz);
+        } else if (kHoist == 0) {
+            lastK = 0;
+            last = cl.barrier(q, 0);
+        } else {
+            a = common(kHoist, r, qx0, qz0, nqx, nqz);
+            cl.argMem(kHoist, a++, r.hz);
+            cl.argInt(kHoist, a++, bx0);
+            cl.argInt(kHoist, a++, bz0);
+            cl.argInt(kHoist, a++, ncx);
+            cl.argInt(kHoist, a, ncz);
+            lastK = kHoist;
+            last = cl.launch(q, kHoist, (long) ncx * ncz, 64);
+        }
         if (!g.perChunkCorners && certified) {
-            a = common(kCorner32, r, qx0, qz0, nqx, nqz);
-            cl.argMem(kCorner32, a++, r.hz);
-            cl.argMem(kCorner32, a++, r.corners32);
-            cl.argMem(kCorner32, a++, r.cornersE);
-            cl.argInt(kCorner32, a++, bx0);
-            cl.argInt(kCorner32, a++, bz0);
-            cl.argInt(kCorner32, a++, ncx);
-            cl.argInt(kCorner32, a++, ncz);
-            cl.argInt(kCorner32, a, ncy);
-            prof(lastK, last);
-            lastK = kCorner32;
-            last = cl.launch(q, kCorner32, (long) ncx * ncz * ncy, 64);
+            if (javaCertifiedCorner != null) {
+                prof(lastK, last);
+                lastK = javaCertifiedCorner.handle();
+                last = javaCertifiedCorner.launch(q, r.flat, r.hz, r.corners32, r.cornersE, qx0, qz0, nqx, nqz,
+                    bx0, bz0, ncx, ncz, ncy, h, 0, r.surf, null, 0);
+            } else {
+                a = common(kCorner32, r, qx0, qz0, nqx, nqz);
+                cl.argMem(kCorner32, a++, r.hz);
+                cl.argMem(kCorner32, a++, r.corners32);
+                cl.argMem(kCorner32, a++, r.cornersE);
+                cl.argInt(kCorner32, a++, bx0);
+                cl.argInt(kCorner32, a++, bz0);
+                cl.argInt(kCorner32, a++, ncx);
+                cl.argInt(kCorner32, a++, ncz);
+                cl.argInt(kCorner32, a, ncy);
+                prof(lastK, last);
+                lastK = kCorner32;
+                last = cl.launch(q, kCorner32, (long) ncx * ncz * ncy, 64);
+            }
         } else if (!g.perChunkCorners) {
-            a = common(kCorner, r, qx0, qz0, nqx, nqz);
-            cl.argMem(kCorner, a++, r.hz);
-            cl.argMem(kCorner, a++, r.corners);
-            cl.argInt(kCorner, a++, bx0);
-            cl.argInt(kCorner, a++, bz0);
-            cl.argInt(kCorner, a++, ncx);
-            cl.argInt(kCorner, a++, ncz);
-            cl.argInt(kCorner, a, ncy);
             prof(lastK, last);
-            lastK = kCorner;
-            last = cl.launch(q, kCorner, (long) ncx * ncz * ncy, 64);
+            if (javaCorner != null) {
+                lastK = javaCorner.handle();
+                last = javaCorner.launch(q, r.flat, r.hz, r.corners, qx0, qz0, nqx, nqz, bx0, bz0, ncx, ncz, ncy);
+            } else {
+                a = common(kCorner, r, qx0, qz0, nqx, nqz);
+                cl.argMem(kCorner, a++, r.hz);
+                cl.argMem(kCorner, a++, r.corners);
+                cl.argInt(kCorner, a++, bx0);
+                cl.argInt(kCorner, a++, bz0);
+                cl.argInt(kCorner, a++, ncx);
+                cl.argInt(kCorner, a++, ncz);
+                cl.argInt(kCorner, a, ncy);
+                lastK = kCorner;
+                last = cl.launch(q, kCorner, (long) ncx * ncz * ncy, 64);
+            }
         }
         if (!g.blockHoisted.isEmpty()) {
-            a = common(kBHoist, r, qx0, qz0, nqx, nqz);
-            cl.argMem(kBHoist, a++, r.bh);
-            cl.argInt(kBHoist, a++, bx0);
-            cl.argInt(kBHoist, a++, bz0);
-            cl.argInt(kBHoist, a++, nbx);
-            cl.argInt(kBHoist, a, nbz);
             prof(lastK, last);
-            lastK = kBHoist;
-            last = cl.launch(q, kBHoist, (long) nbx * nbz, 64);
+            if (javaBlockHoist != null) {
+                lastK = javaBlockHoist.handle();
+                last = javaBlockHoist.launch(q, r.flat, r.bh, qx0, qz0, nqx, nqz, bx0, bz0, nbx, nbz);
+            } else {
+                a = common(kBHoist, r, qx0, qz0, nqx, nqz);
+                cl.argMem(kBHoist, a++, r.bh);
+                cl.argInt(kBHoist, a++, bx0);
+                cl.argInt(kBHoist, a++, bz0);
+                cl.argInt(kBHoist, a++, nbx);
+                cl.argInt(kBHoist, a, nbz);
+                lastK = kBHoist;
+                last = cl.launch(q, kBHoist, (long) nbx * nbz, 64);
+            }
         }
         if (g.aquifers) {
-            a = common(kSurface, r, qx0, qz0, nqx, nqz);
-            cl.argMem(kSurface, a++, r.surf);
-            cl.argInt(kSurface, a++, sqx0);
-            cl.argInt(kSurface, a++, sqz0);
-            cl.argInt(kSurface, a++, nsx);
-            cl.argInt(kSurface, a, nsz);
-            prof(kSurface, cl.launch(q, kSurface, (long) nsx * nsz, 64));
-            if (g.surfacePerChunk) {
-                a = common(kSurfaceIn, r, qx0, qz0, nqx, nqz);
-                cl.argMem(kSurfaceIn, a++, r.surfIn);
-                cl.argInt(kSurfaceIn, a++, r.cx0);
-                cl.argInt(kSurfaceIn, a++, r.cz0);
-                cl.argInt(kSurfaceIn, a++, h);
-                cl.argInt(kSurfaceIn, a, nchunks);
-                prof(kSurfaceIn, cl.launch(q, kSurfaceIn, (long) nchunks * 25, 64));
+            if (javaPoint != null) {
+                prof(javaPoint.surfaceHandle(), javaPoint.surface(q, r.flat, r.surf, qx0, qz0, nqx, nqz, sqx0, sqz0, nsx, nsz));
+                if (g.surfacePerChunk) prof(javaPoint.surfaceInHandle(), javaPoint.surfaceIn(q, r.flat, r.surfIn, qx0, qz0, nqx, nqz, r.cx0, r.cz0, h));
+                prof(javaPoint.statusHandle(), javaPoint.status(q, r.flat, r.surf, r.surfIn, r.cells,
+                    g.c2dKind == GpuGraphPlan.Cache2d.FLOODED ? rb.c2 : r.surfIn, qx0, qz0, nqx, nqz, r.cx0, r.cz0, h, aqLo, aqHi));
+            } else {
+                a = common(kSurface, r, qx0, qz0, nqx, nqz);
+                cl.argMem(kSurface, a++, r.surf);
+                cl.argInt(kSurface, a++, sqx0);
+                cl.argInt(kSurface, a++, sqz0);
+                cl.argInt(kSurface, a++, nsx);
+                cl.argInt(kSurface, a, nsz);
+                prof(kSurface, cl.launch(q, kSurface, (long) nsx * nsz, 64));
+                if (g.surfacePerChunk) {
+                    a = common(kSurfaceIn, r, qx0, qz0, nqx, nqz);
+                    cl.argMem(kSurfaceIn, a++, r.surfIn);
+                    cl.argInt(kSurfaceIn, a++, r.cx0);
+                    cl.argInt(kSurfaceIn, a++, r.cz0);
+                    cl.argInt(kSurfaceIn, a++, h);
+                    cl.argInt(kSurfaceIn, a, nchunks);
+                    prof(kSurfaceIn, cl.launch(q, kSurfaceIn, (long) nchunks * 25, 64));
+                }
+                a = common(kStatus, r, qx0, qz0, nqx, nqz);
+                cl.argMem(kStatus, a++, r.surf);
+                cl.argMem(kStatus, a++, r.surfIn);
+                cl.argInt(kStatus, a++, sqx0);
+                cl.argInt(kStatus, a++, sqz0);
+                cl.argInt(kStatus, a++, nsz);
+                cl.argMem(kStatus, a++, r.cells);
+                cl.argInt(kStatus, a++, r.cx0);
+                cl.argInt(kStatus, a++, r.cz0);
+                cl.argInt(kStatus, a++, h);
+                cl.argInt(kStatus, a++, nchunks);
+                cl.argLong(kStatus, a++, aqLo);
+                cl.argLong(kStatus, a++, aqHi);
+                if (g.c2dKind == GpuGraphPlan.Cache2d.FLOODED) {
+                    cl.argMem(kStatus, a, rb.c2);
+                }
+                prof(kStatus, cl.launch(q, kStatus, (long) nchunks * g.cellsPerChunk, 64));
             }
-            a = common(kStatus, r, qx0, qz0, nqx, nqz);
-            cl.argMem(kStatus, a++, r.surf);
-            cl.argMem(kStatus, a++, r.surfIn);
-            cl.argInt(kStatus, a++, sqx0);
-            cl.argInt(kStatus, a++, sqz0);
-            cl.argInt(kStatus, a++, nsz);
-            cl.argMem(kStatus, a++, r.cells);
-            cl.argInt(kStatus, a++, r.cx0);
-            cl.argInt(kStatus, a++, r.cz0);
-            cl.argInt(kStatus, a++, h);
-            cl.argInt(kStatus, a++, nchunks);
-            cl.argLong(kStatus, a++, aqLo);
-            cl.argLong(kStatus, a++, aqHi);
-            if (kC2Flags != 0) {
-                cl.argMem(kStatus, a, rb.c2);
-            }
-            prof(kStatus, cl.launch(q, kStatus, (long) nchunks * g.cellsPerChunk, 64));
-            cl.argMem(kLevels, 0, r.cells);
-            cl.argMem(kLevels, 1, r.levels);
-            cl.argInt(kLevels, 2, nchunks);
             prof(lastK, last);
-            lastK = kLevels;
-            last = cl.launch(q, kLevels, nchunks, 64);
-            if (kC2Flags != 0) {
+            if (javaTerrain != null) {
+                lastK = javaTerrain.levelsHandle();
+                last = javaTerrain.levels(q, r.cells, r.levels, nchunks);
+            } else {
+                cl.argMem(kLevels, 0, r.cells);
+                cl.argMem(kLevels, 1, r.levels);
+                cl.argInt(kLevels, 2, nchunks);
+                lastK = kLevels;
+                last = cl.launch(q, kLevels, nchunks, 64);
+            }
+            if (g.c2dKind == GpuGraphPlan.Cache2d.FLOODED) {
                 // the chunks whose columns disagree reach the host before any batch of the region completes. Batches wait for this read.
-                cl.argMem(kC2Flags, 0, rb.c2);
-                cl.argMem(kC2Flags, 1, rb.c2flags);
-                cl.argInt(kC2Flags, 2, nchunks);
                 prof(lastK, last);
-                prof(kC2Flags, cl.launch(q, kC2Flags, nchunks, 64));
+                if (javaTerrain != null) {
+                    prof(javaTerrain.flagsHandle(), javaTerrain.flags(q, rb.c2, rb.c2flags, nchunks));
+                } else {
+                    cl.argMem(kC2Flags, 0, rb.c2);
+                    cl.argMem(kC2Flags, 1, rb.c2flags);
+                    cl.argInt(kC2Flags, 2, nchunks);
+                    prof(kC2Flags, cl.launch(q, kC2Flags, nchunks, 64));
+                }
                 r.c2host = rb.c2host;
                 lastK = 0;
                 last = cl.read(q, rb.c2flags, false, 0, rb.c2host.clear());
@@ -2662,6 +2903,29 @@ public final class GpuWorldgen implements GpuDevice.Pump {
     }
 
     private String kernelName(long k) {
+        if (k == 0) return "producerMarker";
+        if (javaFlat != null && javaFlat.handle() == k) return "flatJavaToGpu";
+        if (javaHoist != null && javaHoist.handle() == k) return "hoistJavaToGpu";
+        if (javaCorner != null && javaCorner.handle() == k) return "cornerJavaToGpu";
+        if (javaBlockHoist != null && javaBlockHoist.handle() == k) return "bhoistJavaToGpu";
+        if (javaChunkCorner != null && javaChunkCorner.handle() == k) return "cornerPcJavaToGpu";
+        if (javaRecheck != null && javaRecheck.zeroHandle() == k) return "zeroJavaToGpu";
+        if (javaRecheck != null && javaRecheck.markHandle() == k) return "recheckMarkJavaToGpu";
+        if (javaRecheckCorner != null && javaRecheckCorner.handle() == k) return "recheckCornersJavaToGpu";
+        if (javaPack != null && javaPack.packHandle() == k) return "packJavaToGpu";
+        if (javaPack != null && javaPack.heightsHandle() == k) return "heightsJavaToGpu";
+        if (javaTerrain != null && javaTerrain.levelsHandle() == k) return "levelsJavaToGpu";
+        if (javaTerrain != null && javaTerrain.flagsHandle() == k) return "c2flagsJavaToGpu";
+        if (javaTerrain != null && javaTerrain.terrainHandle() == k) return "terrainJavaToGpu";
+        if (javaBlock != null && javaBlock.handle() == k) return "blockJavaToGpu";
+        if (javaRecheckBlock != null && javaRecheckBlock.handle() == k) return "recheckBlocksJavaToGpu";
+        if (javaPoint != null && javaPoint.surfaceHandle() == k) return "surfaceJavaToGpu";
+        if (javaPoint != null && javaPoint.surfaceInHandle() == k) return "surfaceInJavaToGpu";
+        if (javaPoint != null && javaPoint.statusHandle() == k) return "statusJavaToGpu";
+        if (javaCertifiedCorner != null && javaCertifiedCorner.handle() == k) return "corner32JavaToGpu";
+        if (javaCertifiedBlock != null && javaCertifiedBlock.handle() == k) return "block32JavaToGpu";
+        if (javaClimate != null && javaClimate.climateHandle() == k) return "climateJavaToGpu";
+        if (javaClimate != null && javaClimate.biomeHandle() == k) return "biomeJavaToGpu";
         long[] ks = { kFlat, kHoist, kCorner, kBHoist, kSurface, kSurfaceIn, kStatus, kLevels, kClimate, kBiome, kCornerPc, kBlock, kPack, kHeights, kTerrain, kCorner32, kCorner32Pc, kBlock32, kZero,
             kRecheckMark, kRecheckCorners, kRecheckBlocks, kC2Flags };
         String[] names = { "flat", "hoist", "corner", "bhoist", "surface", "surfaceIn", "status", "levels", "climate", "biome", "cornerPc", "block", "pack", "heights", "terrain", "corner32", "corner32pc",
@@ -2879,7 +3143,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
     }
 
     private void launchBatch(Region r, Slot s, List<NoiseReq> reqs) {
-        ClEmitter g = gen;
+        GpuGraphPlanner.Plan g = gen;
         int n = reqs.size();
         int w = side, h = side;
         int per = 16 / cellWidth;
@@ -2895,6 +3159,9 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         int pieces = (int) (sizes >>> 32), junctions = (int) sizes;
         s.ensure(Math.max(1, pieces), Math.max(1, junctions), Math.max(1, adaptations.ints()));
         packBeards(r, s, reqs, entries);
+        s.pieceInts = Math.multiplyExact(pieces, 8);
+        s.junctionInts = Math.multiplyExact(junctions, 3);
+        s.enhancedInts = Math.max(1, adaptations.ints());
         s.ekHost.clear();
         if (adaptations.ints() == 0) {
             s.ekHost.putInt(0);
@@ -2925,32 +3192,41 @@ public final class GpuWorldgen implements GpuDevice.Pump {
             launchDouble(r, s, n, nqx, nqz, ncx, ncz, ncy, nbz, bx0, bz0, qx0, qz0);
         }
         int nsec = height / 16;
-        cl.argMem(kPack, 0, s.out);
-        cl.argMem(kPack, 1, s.storage);
-        cl.argMem(kPack, 2, s.meta);
-        cl.argMem(kPack, 3, s.marks);
-        prof(kPack, cl.launch(q, kPack, (long) n * nsec * 256, 256));
-        cl.argMem(kHeights, 0, s.out);
-        cl.argInt(kHeights, 1, n);
-        cl.argMem(kHeights, 2, s.tops);
-        prof(kHeights, cl.launch(q, kHeights, (long) n * 256, 64));
+        if (javaPack != null) {
+            prof(javaPack.packHandle(), javaPack.pack(q, s.out, s.storage, s.meta, s.marks, n));
+            prof(javaPack.heightsHandle(), javaPack.heights(q, s.out, s.tops, n));
+        } else {
+            cl.argMem(kPack, 0, s.out);
+            cl.argMem(kPack, 1, s.storage);
+            cl.argMem(kPack, 2, s.meta);
+            cl.argMem(kPack, 3, s.marks);
+            prof(kPack, cl.launch(q, kPack, (long) n * nsec * 256, 256));
+            cl.argMem(kHeights, 0, s.out);
+            cl.argInt(kHeights, 1, n);
+            cl.argMem(kHeights, 2, s.tops);
+            prof(kHeights, cl.launch(q, kHeights, (long) n * 256, 64));
+        }
         if (g.aquifers) {
-            int sqx0 = 4 * r.cx0 - 16, sqz0 = 4 * r.cz0 - 8, nsz = 4 * h + 15;
-            int a = 0;
-            cl.argMem(kTerrain, a++, s.lst);
-            cl.argInt(kTerrain, a++, n);
-            cl.argMem(kTerrain, a++, r.cells);
-            cl.argMem(kTerrain, a++, r.surf);
-            cl.argMem(kTerrain, a++, r.surfIn);
-            cl.argInt(kTerrain, a++, sqx0);
-            cl.argInt(kTerrain, a++, sqz0);
-            cl.argInt(kTerrain, a++, nsz);
-            cl.argInt(kTerrain, a++, r.cx0);
-            cl.argInt(kTerrain, a++, r.cz0);
-            cl.argInt(kTerrain, a++, h);
-            cl.argMem(kTerrain, a++, s.out);
-            cl.argMem(kTerrain, a, s.terrain);
-            prof(kTerrain, cl.launch(q, kTerrain, (long) n * g.terrainInts(), 64));
+            if (javaTerrain != null) {
+                prof(javaTerrain.terrainHandle(), javaTerrain.terrain(q, s.lst, n, r.cells, r.surf, r.surfIn, s.out, s.terrain, r.cx0, r.cz0, h));
+            } else {
+                int sqx0 = 4 * r.cx0 - 16, sqz0 = 4 * r.cz0 - 8, nsz = 4 * h + 15;
+                int a = 0;
+                cl.argMem(kTerrain, a++, s.lst);
+                cl.argInt(kTerrain, a++, n);
+                cl.argMem(kTerrain, a++, r.cells);
+                cl.argMem(kTerrain, a++, r.surf);
+                cl.argMem(kTerrain, a++, r.surfIn);
+                cl.argInt(kTerrain, a++, sqx0);
+                cl.argInt(kTerrain, a++, sqz0);
+                cl.argInt(kTerrain, a++, nsz);
+                cl.argInt(kTerrain, a++, r.cx0);
+                cl.argInt(kTerrain, a++, r.cz0);
+                cl.argInt(kTerrain, a++, h);
+                cl.argMem(kTerrain, a++, s.out);
+                cl.argMem(kTerrain, a, s.terrain);
+                prof(kTerrain, cl.launch(q, kTerrain, (long) n * g.terrainInts(), 64));
+            }
             rel(cl.read(q, s.terrain, false, 0, s.terrainHost.clear().limit(n * g.terrainInts() * 4)));
         }
         if (certified) {
@@ -2972,106 +3248,146 @@ public final class GpuWorldgen implements GpuDevice.Pump {
      * work on the main queue fills that latency. Returns the side queue.
      */
     private long launchCertified(Region r, Slot s, int n, int nqx, int nqz, int ncx, int ncz, int ncy, int nbz, int bx0, int bz0, int qx0, int qz0) {
-        ClEmitter g = gen;
+        GpuGraphPlanner.Plan g = gen;
         long q = device.queue;
         int h = side;
         int per = 16 / cellWidth;
         int cells = n * cellsPerChunk3d;
         int gridCorners = n * (per + 1) * (per + 1) * ncy;
-        cl.argMem(kZero, 0, s.cflag);
-        cl.argInt(kZero, 1, cells);
-        cl.argMem(kZero, 2, s.cmark);
-        cl.argInt(kZero, 3, gridCorners);
-        cl.argMem(kZero, 4, s.rcount);
-        cl.argInt(kZero, 5, 16);
-        prof(kZero, cl.launch(q, kZero, Math.max(Math.max(cells, gridCorners), 16), 64));
+        if (javaRecheck != null) {
+            prof(javaRecheck.zeroHandle(), javaRecheck.zero(q, s.cflag, cells, s.cmark, gridCorners, s.rcount));
+        } else {
+            cl.argMem(kZero, 0, s.cflag);
+            cl.argInt(kZero, 1, cells);
+            cl.argMem(kZero, 2, s.cmark);
+            cl.argInt(kZero, 3, gridCorners);
+            cl.argMem(kZero, 4, s.rcount);
+            cl.argInt(kZero, 5, 16);
+            prof(kZero, cl.launch(q, kZero, Math.max(Math.max(cells, gridCorners), 16), 64));
+        }
         long corners = r.corners32, cornersE = r.cornersE;
         // the first kernel reading the region's buffers waits for the region's work on the region queue
         long dep = after(r);
         if (g.perChunkCorners) {
-            int a = common(kCorner32Pc, r, qx0, qz0, nqx, nqz);
-            cl.argMem(kCorner32Pc, a++, r.hz);
-            cl.argMem(kCorner32Pc, a++, s.cornersPc32);
-            cl.argMem(kCorner32Pc, a++, s.cornersPcE);
-            cl.argInt(kCorner32Pc, a++, bx0);
-            cl.argInt(kCorner32Pc, a++, bz0);
-            cl.argInt(kCorner32Pc, a++, ncz);
-            cl.argInt(kCorner32Pc, a++, ncy);
-            cl.argInt(kCorner32Pc, a++, h);
-            cl.argInt(kCorner32Pc, a++, n);
-            cl.argMem(kCorner32Pc, a++, s.lst);
-            cl.argMem(kCorner32Pc, a++, s.bp);
-            cl.argMem(kCorner32Pc, a++, s.bj);
-            cl.argMem(kCorner32Pc, a++, s.bidx);
-            cl.argMem(kCorner32Pc, a++, bk);
-            cl.argMem(kCorner32Pc, a, s.ek);
-            prof(kCorner32Pc, cl.launch(q, kCorner32Pc, (long) n * (per + 1) * (per + 1) * ncy, 64, dep));
+            if (javaCertifiedCorner != null) {
+                var structures = new JavaToGpuChunkCornerProgram.Structures(s.bp, s.pieceInts, s.bj, s.junctionInts,
+                    s.bidx, bk, beardKernel.length, s.ek, s.enhancedInts);
+                prof(javaCertifiedCorner.handle(), javaCertifiedCorner.launch(q, r.flat, r.hz, s.cornersPc32, s.cornersPcE,
+                    qx0, qz0, nqx, nqz, bx0, bz0, ncz, ncz, ncy, h, n, s.lst, structures, dep));
+            } else {
+                int a = common(kCorner32Pc, r, qx0, qz0, nqx, nqz);
+                cl.argMem(kCorner32Pc, a++, r.hz);
+                cl.argMem(kCorner32Pc, a++, s.cornersPc32);
+                cl.argMem(kCorner32Pc, a++, s.cornersPcE);
+                cl.argInt(kCorner32Pc, a++, bx0);
+                cl.argInt(kCorner32Pc, a++, bz0);
+                cl.argInt(kCorner32Pc, a++, ncz);
+                cl.argInt(kCorner32Pc, a++, ncy);
+                cl.argInt(kCorner32Pc, a++, h);
+                cl.argInt(kCorner32Pc, a++, n);
+                cl.argMem(kCorner32Pc, a++, s.lst);
+                cl.argMem(kCorner32Pc, a++, s.bp);
+                cl.argMem(kCorner32Pc, a++, s.bj);
+                cl.argMem(kCorner32Pc, a++, s.bidx);
+                cl.argMem(kCorner32Pc, a++, bk);
+                cl.argMem(kCorner32Pc, a, s.ek);
+                prof(kCorner32Pc, cl.launch(q, kCorner32Pc, (long) n * (per + 1) * (per + 1) * ncy, 64, dep));
+            }
             dep = 0;
             corners = s.cornersPc32;
             cornersE = s.cornersPcE;
         }
-        int a = common(kBlock32, r, qx0, qz0, nqx, nqz);
-        cl.argMem(kBlock32, a++, corners);
-        cl.argMem(kBlock32, a++, cornersE);
-        cl.argMem(kBlock32, a++, s.out);
-        cl.argMem(kBlock32, a++, densBuffer != 0 ? densBuffer : s.out);
-        cl.argInt(kBlock32, a++, bx0);
-        cl.argInt(kBlock32, a++, bz0);
-        cl.argInt(kBlock32, a++, nbz);
-        cl.argInt(kBlock32, a++, ncx);
-        cl.argInt(kBlock32, a++, ncz);
-        cl.argInt(kBlock32, a++, ncy);
-        cl.argInt(kBlock32, a++, n);
-        cl.argMem(kBlock32, a++, s.lst);
-        cl.argMem(kBlock32, a++, r.cells);
-        cl.argInt(kBlock32, a++, r.cx0);
-        cl.argInt(kBlock32, a++, r.cz0);
-        cl.argInt(kBlock32, a++, h);
-        cl.argLong(kBlock32, a++, oreLo);
-        cl.argLong(kBlock32, a++, oreHi);
-        cl.argMem(kBlock32, a++, s.bp);
-        cl.argMem(kBlock32, a++, s.bj);
-        cl.argMem(kBlock32, a++, s.bidx);
-        cl.argMem(kBlock32, a++, bk);
-        cl.argMem(kBlock32, a++, s.ek);
-        cl.argMem(kBlock32, a++, r.bh);
-        cl.argMem(kBlock32, a++, s.cflag);
-        cl.argMem(kBlock32, a++, s.rlist);
-        cl.argMem(kBlock32, a++, s.rcount);
-        cl.argInt(kBlock32, a++, s.rcap);
-        cl.argMem(kBlock32, a++, r.levels);
-        if (liquidRegions) {
-            cl.argMem(kBlock32, a, s.lq);
+        int a;
+        if (javaCertifiedBlock != null) {
+            var structures = new JavaToGpuChunkCornerProgram.Structures(s.bp, s.pieceInts, s.bj, s.junctionInts,
+                s.bidx, bk, beardKernel.length, s.ek, s.enhancedInts);
+            prof(javaCertifiedBlock.handle(), javaCertifiedBlock.launch(q, r.flat, corners, cornersE, r.bh, s.out,
+                densBuffer != 0 ? densBuffer : s.out, s.lst, r.cells, liquidRegions ? s.lq : s.lst, structures,
+                s.cflag, s.rlist, s.rcount, r.levels, s.rcap, qx0, qz0, nqx, nqz, bx0, bz0, ncz, ncy, h, n, oreLo, oreHi, dep));
+        } else {
+            a = common(kBlock32, r, qx0, qz0, nqx, nqz);
+            cl.argMem(kBlock32, a++, corners);
+            cl.argMem(kBlock32, a++, cornersE);
+            cl.argMem(kBlock32, a++, s.out);
+            cl.argMem(kBlock32, a++, densBuffer != 0 ? densBuffer : s.out);
+            cl.argInt(kBlock32, a++, bx0);
+            cl.argInt(kBlock32, a++, bz0);
+            cl.argInt(kBlock32, a++, nbz);
+            cl.argInt(kBlock32, a++, ncx);
+            cl.argInt(kBlock32, a++, ncz);
+            cl.argInt(kBlock32, a++, ncy);
+            cl.argInt(kBlock32, a++, n);
+            cl.argMem(kBlock32, a++, s.lst);
+            cl.argMem(kBlock32, a++, r.cells);
+            cl.argInt(kBlock32, a++, r.cx0);
+            cl.argInt(kBlock32, a++, r.cz0);
+            cl.argInt(kBlock32, a++, h);
+            cl.argLong(kBlock32, a++, oreLo);
+            cl.argLong(kBlock32, a++, oreHi);
+            cl.argMem(kBlock32, a++, s.bp);
+            cl.argMem(kBlock32, a++, s.bj);
+            cl.argMem(kBlock32, a++, s.bidx);
+            cl.argMem(kBlock32, a++, bk);
+            cl.argMem(kBlock32, a++, s.ek);
+            cl.argMem(kBlock32, a++, r.bh);
+            cl.argMem(kBlock32, a++, s.cflag);
+            cl.argMem(kBlock32, a++, s.rlist);
+            cl.argMem(kBlock32, a++, s.rcount);
+            cl.argInt(kBlock32, a++, s.rcap);
+            cl.argMem(kBlock32, a++, r.levels);
+            if (liquidRegions) {
+                cl.argMem(kBlock32, a, s.lq);
+            }
+            prof(kBlock32, cl.launch(q, kBlock32, (long) n * 256 * height, 128, dep));
         }
-        prof(kBlock32, cl.launch(q, kBlock32, (long) n * 256 * height, 128, dep));
-        cl.argMem(kRecheckMark, 0, s.rlist);
-        cl.argMem(kRecheckMark, 1, s.rcount);
-        cl.argInt(kRecheckMark, 2, s.rcap);
-        cl.argMem(kRecheckMark, 3, s.cmark);
-        cl.argMem(kRecheckMark, 4, s.clist);
-        cl.argInt(kRecheckMark, 5, ncy);
-        long marked = cl.launch(q, kRecheckMark, (long) s.rcap * 8, 64);
+        long marked;
+        if (javaRecheck != null) {
+            marked = javaRecheck.mark(q, s.rlist, s.rcount, s.rcap, s.cmark, gridCorners, s.clist, s.ccap);
+        } else {
+            cl.argMem(kRecheckMark, 0, s.rlist);
+            cl.argMem(kRecheckMark, 1, s.rcount);
+            cl.argInt(kRecheckMark, 2, s.rcap);
+            cl.argMem(kRecheckMark, 3, s.cmark);
+            cl.argMem(kRecheckMark, 4, s.clist);
+            cl.argInt(kRecheckMark, 5, ncy);
+            marked = cl.launch(q, kRecheckMark, (long) s.rcap * 8, 64);
+        }
         cl.flush(q);
         long side = device.sideQueue;
-        a = common(kRecheckCorners, r, qx0, qz0, nqx, nqz);
-        cl.argMem(kRecheckCorners, a++, r.hz);
-        cl.argMem(kRecheckCorners, a++, s.cval);
-        cl.argInt(kRecheckCorners, a++, bx0);
-        cl.argInt(kRecheckCorners, a++, bz0);
-        cl.argInt(kRecheckCorners, a++, ncz);
-        cl.argInt(kRecheckCorners, a++, ncy);
-        cl.argInt(kRecheckCorners, a++, h);
-        cl.argMem(kRecheckCorners, a++, s.lst);
-        cl.argMem(kRecheckCorners, a++, s.clist);
-        cl.argMem(kRecheckCorners, a++, s.rcount);
-        cl.argInt(kRecheckCorners, a++, s.ccap);
-        cl.argMem(kRecheckCorners, a++, s.bp);
-        cl.argMem(kRecheckCorners, a++, s.bj);
-        cl.argMem(kRecheckCorners, a++, s.bidx);
-        cl.argMem(kRecheckCorners, a++, bk);
-        cl.argMem(kRecheckCorners, a, s.ek);
-        prof(kRecheckCorners, cl.launch(side, kRecheckCorners, (long) s.ccap * gen.roots.size(), 64, marked));
-        prof(kRecheckMark, marked);
+        if (javaRecheckCorner != null) {
+            var structures = new JavaToGpuChunkCornerProgram.Structures(s.bp, s.pieceInts, s.bj, s.junctionInts,
+                s.bidx, bk, beardKernel.length, s.ek, s.enhancedInts);
+            prof(javaRecheckCorner.handle(), javaRecheckCorner.launchRecheck(side, r.flat, r.hz, s.cval,
+                qx0, qz0, nqx, nqz, bx0, bz0, ncz, ncy, h, n, s.lst, structures, s.clist, s.ccap, s.rcount, marked));
+        } else {
+            a = common(kRecheckCorners, r, qx0, qz0, nqx, nqz);
+            cl.argMem(kRecheckCorners, a++, r.hz);
+            cl.argMem(kRecheckCorners, a++, s.cval);
+            cl.argInt(kRecheckCorners, a++, bx0);
+            cl.argInt(kRecheckCorners, a++, bz0);
+            cl.argInt(kRecheckCorners, a++, ncz);
+            cl.argInt(kRecheckCorners, a++, ncy);
+            cl.argInt(kRecheckCorners, a++, h);
+            cl.argMem(kRecheckCorners, a++, s.lst);
+            cl.argMem(kRecheckCorners, a++, s.clist);
+            cl.argMem(kRecheckCorners, a++, s.rcount);
+            cl.argInt(kRecheckCorners, a++, s.ccap);
+            cl.argMem(kRecheckCorners, a++, s.bp);
+            cl.argMem(kRecheckCorners, a++, s.bj);
+            cl.argMem(kRecheckCorners, a++, s.bidx);
+            cl.argMem(kRecheckCorners, a++, bk);
+            cl.argMem(kRecheckCorners, a, s.ek);
+            prof(kRecheckCorners, cl.launch(side, kRecheckCorners, (long) s.ccap * gen.roots.size(), 64, marked));
+        }
+        prof(javaRecheck == null ? kRecheckMark : javaRecheck.markHandle(), marked);
+        if (javaRecheckBlock != null) {
+            var structures = new JavaToGpuChunkCornerProgram.Structures(s.bp, s.pieceInts, s.bj, s.junctionInts,
+                s.bidx, bk, beardKernel.length, s.ek, s.enhancedInts);
+            prof(javaRecheckBlock.handle(), javaRecheckBlock.launchRecheck(side, r.flat, s.cval, r.bh, s.out, s.out,
+                s.lst, r.cells, liquidRegions ? s.lq : s.lst, structures, qx0, qz0, nqx, nqz, bx0, bz0, ncz, ncy, h, n,
+                oreLo, oreHi, s.rlist, s.rcount, s.rcap, 0));
+            return side;
+        }
         a = common(kRecheckBlocks, r, qx0, qz0, nqx, nqz);
         cl.argMem(kRecheckBlocks, a++, s.cval);
         cl.argMem(kRecheckBlocks, a++, s.out);
@@ -3106,31 +3422,45 @@ public final class GpuWorldgen implements GpuDevice.Pump {
     public long densBuffer;
 
     private void launchDouble(Region r, Slot s, int n, int nqx, int nqz, int ncx, int ncz, int ncy, int nbz, int bx0, int bz0, int qx0, int qz0) {
-        ClEmitter g = gen;
+        GpuGraphPlanner.Plan g = gen;
         long q = device.queue;
         int h = side;
         int per = 16 / cellWidth;
         long corners = r.corners;
         long dep = after(r);
         if (g.perChunkCorners) {
-            int a = common(kCornerPc, r, qx0, qz0, nqx, nqz);
-            cl.argMem(kCornerPc, a++, r.hz);
-            cl.argMem(kCornerPc, a++, s.cornersPc);
-            cl.argInt(kCornerPc, a++, bx0);
-            cl.argInt(kCornerPc, a++, bz0);
-            cl.argInt(kCornerPc, a++, ncz);
-            cl.argInt(kCornerPc, a++, ncy);
-            cl.argInt(kCornerPc, a++, h);
-            cl.argInt(kCornerPc, a++, n);
-            cl.argMem(kCornerPc, a++, s.lst);
-            cl.argMem(kCornerPc, a++, s.bp);
-            cl.argMem(kCornerPc, a++, s.bj);
-            cl.argMem(kCornerPc, a++, s.bidx);
-            cl.argMem(kCornerPc, a++, bk);
-            cl.argMem(kCornerPc, a, s.ek);
-            prof(kCornerPc, cl.launch(q, kCornerPc, (long) n * (per + 1) * (per + 1) * ncy, 64, dep));
+            if (javaChunkCorner != null) {
+                var structures = new JavaToGpuChunkCornerProgram.Structures(s.bp, s.pieceInts, s.bj, s.junctionInts,
+                    s.bidx, bk, beardKernel.length, s.ek, s.enhancedInts);
+                prof(javaChunkCorner.handle(), javaChunkCorner.launch(q, r.flat, r.hz, s.cornersPc,
+                    qx0, qz0, nqx, nqz, bx0, bz0, ncz, ncy, h, n, s.lst, structures, dep));
+            } else {
+                int a = common(kCornerPc, r, qx0, qz0, nqx, nqz);
+                cl.argMem(kCornerPc, a++, r.hz);
+                cl.argMem(kCornerPc, a++, s.cornersPc);
+                cl.argInt(kCornerPc, a++, bx0);
+                cl.argInt(kCornerPc, a++, bz0);
+                cl.argInt(kCornerPc, a++, ncz);
+                cl.argInt(kCornerPc, a++, ncy);
+                cl.argInt(kCornerPc, a++, h);
+                cl.argInt(kCornerPc, a++, n);
+                cl.argMem(kCornerPc, a++, s.lst);
+                cl.argMem(kCornerPc, a++, s.bp);
+                cl.argMem(kCornerPc, a++, s.bj);
+                cl.argMem(kCornerPc, a++, s.bidx);
+                cl.argMem(kCornerPc, a++, bk);
+                cl.argMem(kCornerPc, a, s.ek);
+                prof(kCornerPc, cl.launch(q, kCornerPc, (long) n * (per + 1) * (per + 1) * ncy, 64, dep));
+            }
             dep = 0;
             corners = s.cornersPc;
+        }
+        if (javaBlock != null) {
+            var structures = new JavaToGpuChunkCornerProgram.Structures(s.bp, s.pieceInts, s.bj, s.junctionInts,
+                s.bidx, bk, beardKernel.length, s.ek, s.enhancedInts);
+            prof(javaBlock.handle(), javaBlock.launch(q, r.flat, corners, r.bh, s.out, densBuffer != 0 ? densBuffer : s.out,
+                s.lst, r.cells, liquidRegions ? s.lq : s.lst, structures, qx0, qz0, nqx, nqz, bx0, bz0, ncz, ncy, h, n, oreLo, oreHi, dep));
+            return;
         }
         int a = common(kBlock, r, qx0, qz0, nqx, nqz);
         cl.argMem(kBlock, a++, corners);
@@ -3405,6 +3735,66 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         }
         allRegionBuffers.clear();
         freeRegionBuffers.clear();
+        if (javaFlat != null) {
+            javaFlat.close();
+            javaFlat = null;
+        }
+        if (javaHoist != null) {
+            javaHoist.close();
+            javaHoist = null;
+        }
+        if (javaCorner != null) {
+            javaCorner.close();
+            javaCorner = null;
+        }
+        if (javaBlockHoist != null) {
+            javaBlockHoist.close();
+            javaBlockHoist = null;
+        }
+        if (javaChunkCorner != null) {
+            javaChunkCorner.close();
+            javaChunkCorner = null;
+        }
+        if (javaRecheck != null) {
+            javaRecheck.close();
+            javaRecheck = null;
+        }
+        if (javaRecheckCorner != null) {
+            javaRecheckCorner.close();
+            javaRecheckCorner = null;
+        }
+        if (javaPack != null) {
+            javaPack.close();
+            javaPack = null;
+        }
+        if (javaTerrain != null) {
+            javaTerrain.close();
+            javaTerrain = null;
+        }
+        if (javaPoint != null) {
+            javaPoint.close();
+            javaPoint = null;
+        }
+        if (javaCertifiedCorner != null) {
+            javaCertifiedCorner.close();
+            javaCertifiedCorner = null;
+        }
+        if (javaCertifiedBlock != null) {
+            javaCertifiedBlock.close();
+            javaCertifiedBlock = null;
+        }
+        if (javaClimate != null) {
+            javaClimate.close();
+            javaClimate = null;
+        }
+        if (javaBlock != null) {
+            javaBlock.close();
+            javaBlock = null;
+        }
+        if (javaRecheckBlock != null) {
+            javaRecheckBlock.close();
+            javaRecheckBlock = null;
+        }
         for (long m : new long[] { perm, od, oi, of, tb, toff, tfirst, tcount, tleaf, troot, tdefer, tkey, bk }) {
             if (m != 0) {
                 cl.releaseMem(m);
@@ -3440,15 +3830,39 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         return off == null ? "" : ", noise on CPU (" + off + ")";
     }
 
+    /** @return active compiler stages for the status line; preparing the text is a cold diagnostic operation */
+    private String codegenStatus() {
+        String stages = "";
+        if (javaFlat != null) stages = "flat";
+        if (javaHoist != null) stages += (stages.isEmpty() ? "" : "/") + "hoist";
+        if (javaCorner != null) stages += (stages.isEmpty() ? "" : "/") + "corner";
+        if (javaBlockHoist != null) stages += (stages.isEmpty() ? "" : "/") + "bhoist";
+        if (javaChunkCorner != null) stages += (stages.isEmpty() ? "" : "/") + "corner_pc";
+        if (javaRecheck != null) stages += (stages.isEmpty() ? "" : "/") + "zero/recheck_mark";
+        if (javaRecheckCorner != null) stages += (stages.isEmpty() ? "" : "/") + "recheck_corners";
+        if (javaPack != null) stages += (stages.isEmpty() ? "" : "/") + "pack/heights";
+        if (javaTerrain != null) stages += (stages.isEmpty() ? "" : "/") + "levels/terrain" + (gen.c2dKind == GpuGraphPlan.Cache2d.FLOODED ? "/c2flags" : "");
+        if (javaPoint != null) stages += (stages.isEmpty() ? "" : "/") + "surface/surface_in/status";
+        if (javaCertifiedCorner != null) stages += (stages.isEmpty() ? "" : "/") + (gen.perChunkCorners ? "corner32_pc" : "corner32");
+        if (javaCertifiedBlock != null) stages += (stages.isEmpty() ? "" : "/") + "block32";
+        if (javaClimate != null) stages += (stages.isEmpty() ? "" : "/") + "climate/biome";
+        if (javaToGpuSurface()) stages += (stages.isEmpty() ? "" : "/") + "sunpack/sbuild/spack/sheights";
+        if (javaBlock != null) stages += (stages.isEmpty() ? "" : "/") + "block";
+        if (javaRecheckBlock != null) stages += (stages.isEmpty() ? "" : "/") + "recheck_blocks";
+        return stages.isEmpty() ? "ClEmitter" : "JavaToGpu " + stages;
+    }
+
     public String status() {
         return name + ": " + switch (state) {
             case PREPARING -> "preparing (" + reason + ")";
             case FAILED -> "off (" + reason + ")";
             case READY -> "on, " + (certified ? "certified fp32 (cells in doubt rechecked in fp64)" : "fp64 (" + certifiedOff + ")") + ", "
+                + codegenStatus() + ", "
                 + (gen.perChunkCorners ? "corners per chunk" : "shared corners") + noiseStatus() + ", biomes " + (biomesOff == null ? "on GPU" : handsBiomes ? "on CPU with the GPU's climate points and searches (" + biomesOff + ")"
                     : "on CPU (" + biomesOff + "; not handed: " + handOff + ")")
                 + ", surface " + (surfaces != null ? "on GPU" : "on CPU (" + surfaceOff + ")") + (terrainOff != null ? ", chunks keep their NoiseChunk (" + terrainOff + ")" : "")
-                + String.format(Locale.ROOT, ", program %,d chars built in %.1f s", sourceChars, buildMs / 1e3)
+                + (hasManualResources() ? String.format(Locale.ROOT, ", program %,d chars built in %.1f s", sourceChars, buildMs / 1e3)
+                    : String.format(Locale.ROOT, ", Java programs built in %.1f s", buildMs / 1e3))
                 + (programs.length > 1 ? " (" + programs.length + " parts" + (surfaceReadyMs > 0 ? String.format(Locale.ROOT, ", surface in %.1f s", surfaceReadyMs / 1e3) : "") + ")" : "")
                 + String.format(Locale.ROOT, ", %d regions cached (at most %d)", regions.size(), maxRegions)
                 + (SHARE ? ", " + regionLimit() + " at once" : "");

@@ -93,6 +93,8 @@ public final class SurfaceSpec {
     /** Compat externs ({@link SurfaceExtern.Gpu}). Their int table data is stored by slot, and their OpenCL by the program's extern index. */
     private final List<int[]> extData = new ArrayList<>();
     private final String[] extRuleCode, extCondCode;
+    /** Primitive Java device forms, indexed identically to the compiled extern lists. */
+    private final SurfaceExtern.JavaForm[] javaRules, javaConds;
     /** An extern's code evaluates a noise of its own ({@code SF_SPEC}). */
     private boolean externNoise;
     /** Per biome index, whether another mod's code writes the chunk before the surface in that biome ({@link #declareStepWriter}). */
@@ -209,6 +211,7 @@ public final class SurfaceSpec {
 
             @Override
             public int table(int[] data) {
+                for (int i = 0; i < extData.size(); i++) if (java.util.Arrays.equals(extData.get(i), data)) return i;
                 extData.add(data.clone());
                 return extData.size() - 1;
             }
@@ -216,6 +219,11 @@ public final class SurfaceSpec {
             @Override
             public RandomState randomState() {
                 return randomState;
+            }
+
+            @Override
+            public int noiseIndex(NormalNoise noise) {
+                return SurfaceSpec.this.noise(noise);
             }
 
             @Override
@@ -233,6 +241,10 @@ public final class SurfaceSpec {
         for (int i = 0; i < extCondCode.length; i++) {
             extCondCode[i] = externCode(program.externConds.get(i), setup);
         }
+        javaRules = new SurfaceExtern.JavaForm[program.externRules.size()];
+        javaConds = new SurfaceExtern.JavaForm[program.externConds.size()];
+        for (int i = 0; i < javaRules.length; i++) javaRules[i] = ((SurfaceExtern.Gpu) program.externRules.get(i)).javaGpu(setup);
+        for (int i = 0; i < javaConds.length; i++) javaConds[i] = ((SurfaceExtern.Gpu) program.externConds.get(i)).javaGpu(setup);
         BlockState[] bands = sys.ga2$clayBands();
         this.nbands = bands.length;
         int[] bandIds = new int[nbands];
@@ -444,6 +456,27 @@ public final class SurfaceSpec {
     /** Whether the tables still answer as the rules would. The tags must be the same and the lowering's assumptions must still hold. */
     public boolean current() {
         return tagEpoch == TagEpoch.current() && program.guardsHold() && snowOffset == snowOffset();
+    }
+
+    /**
+     * Captures primitive JavaToGpu layout, preserving the existing resolved states, seeds and compat data.
+     * @return independent compilation plan; no OpenCL strings are consumed by the Java backend
+     * @throws Unsupported if a third-party extern supplies only legacy OpenCL
+     */
+    public SurfaceJavaPlan javaPlan() {
+        for (var form : javaRules) if (form == null) throw new Unsupported("surface extern rule has no JavaToGpu form");
+        for (var form : javaConds) if (form == null) throw new Unsupported("surface extern condition has no JavaToGpu form");
+        byte[] kinds = new byte[states.size()], flags = new byte[states.size()];
+        for (int i = 0; i < states.size(); i++) {
+            BlockState state = states.get(i);
+            kinds[i] = (byte) kind(state);
+            flags[i] = (byte) ((Heightmap.Types.WORLD_SURFACE_WG.isOpaque().test(state) ? 1 : 0)
+                | (Heightmap.Types.OCEAN_FLOOR_WG.isOpaque().test(state) ? 2 : 0) | (state.getFluidState().isEmpty() ? 0 : 4));
+        }
+        return new SurfaceJavaPlan(program.root, stateIds, kinds, flags, table, noiseSpecs,
+            new int[] {height, minY, quartsY, windowInts, defaultId, tPred, predWords, tInfo, tBands, nbands, tSeed, tSnow, tExt,
+                surfaceNoise, secondaryNoise, bandsNoise}, slotSpec, gradLo, gradHi, anchorY, simplexLevels, tSimplex,
+            simplexInput, simplexValue, javaRules, javaConds, PARALLEL_RESIZE);
     }
 
     /** The height offset of the temperature's snow line. Tectonic's offset when its biome mixin is the change GA2 handles, else 0. */
