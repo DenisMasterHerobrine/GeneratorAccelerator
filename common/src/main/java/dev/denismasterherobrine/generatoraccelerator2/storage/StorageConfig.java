@@ -17,7 +17,7 @@ public final class StorageConfig {
     public static final ConfigSpec.BooleanValue PRECOMPRESS;
     public static final ConfigSpec.BooleanValue SECTION_CODEC;
     public static final ConfigSpec.BooleanValue SAVE_PREP;
-    public static final ConfigSpec.IntValue SYNC_DELAY_MS;
+    public static final ConfigSpec.IntValue SYNC_QUIET_MS;
     public static final ConfigSpec.IntValue COMPRESSION_LEVEL;
     public static final ConfigSpec.BooleanValue PARALLEL_READ;
     public static final ConfigSpec.BooleanValue LOAD_PREP;
@@ -43,11 +43,13 @@ public final class StorageConfig {
             "Minecraft version and every world tool reads the chunks at any level, with or without GA2. 1 compresses about three times",
             "as fast as vanilla's 6 (1.7 to 2.6 ms of CPU per chunk at 6 in measured worlds) and the files come out about a fifth larger.",
             "6 writes vanilla's exact bytes. Needs fastRegionWrite.").defineInRange("compressionLevel", 1, 1, 9);
-        SYNC_DELAY_MS = b.comment("Region files that vanilla would sync on every chunk write (singleplayer, and servers with sync-chunk-writes=true) are",
-            "synced once per batch of writes instead, at most this many milliseconds after the batch's first write. The bytes on disk are the",
-            "same. A crash loses at most the last batch, as vanilla's sync-chunk-writes=false loses its last writes. On a hard disk a synced",
-            "write is a head move and a flush, twice per chunk, which held saving to about 50 chunks a second. 0 = vanilla's write-through.")
-            .defineInRange("syncDelayMs", 200, 0, 60000);
+        SYNC_QUIET_MS = b.comment("Region files that vanilla would sync on every chunk write (singleplayer, and servers with sync-chunk-writes=true) are",
+            "synced once no chunk was written to them for this many milliseconds, and a file written without a pause five times this long",
+            "after its first unsynced write. The bytes on disk are the same. A crash of the system loses at most those last seconds, as",
+            "vanilla's sync-chunk-writes=false loses its last writes; a crash of the game alone loses nothing. On Windows a write waits while",
+            "its file is synced, so a file being written is synced as rarely as possible. On a hard disk a synced write is a head move and a",
+            "flush, twice per chunk, which held saving to about 50 chunks a second. 0 = vanilla's write-through.")
+            .defineInRange("syncQuietMs", 1000, 0, 60000);
         b.pop();
         b.push("loading");
         PARALLEL_READ = b.comment("Loading saved chunks: the region file's IO thread only reads a chunk's bytes, and the chunk is decompressed and",
@@ -62,11 +64,11 @@ public final class StorageConfig {
         SPEC = b.build();
     }
 
-    public static int syncDelayMs() {
+    public static int syncQuietMs() {
         try {
-            return !SPEC.isLoaded() ? 200 : SYNC_DELAY_MS.get();
+            return !SPEC.isLoaded() ? 1000 : SYNC_QUIET_MS.get();
         } catch (RuntimeException e) {
-            return 200;
+            return 1000;
         }
     }
 

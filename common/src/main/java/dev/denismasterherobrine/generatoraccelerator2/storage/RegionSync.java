@@ -31,27 +31,34 @@ import javax.annotation.Nullable;
  * and the worldgen thread waits for that thread near every new region.
  *
  * <p>Here the files are opened without {@code DSYNC}. The IO thread writes the same bytes to the same places, and the file
- * is forced to the disk once per batch: when {@link #MAX_BATCH} chunks were written since the last force, or
- * {@link #delayMs} after the first of them. A few threads of their own ({@link #SYNC_THREADS}) force both, each file on one of
- * them, so the IO thread, which also reads the chunks worldgen waits for, does not stand in the disk's queue, and one slow
- * force (hundreds of ms on a disk busy with other writes) does not hold up the other files. Only when a file is
- * {@link #MAX_INLINE} writes behind does the IO thread force it itself. Vanilla's own flush points
- * stay: {@code RegionFile.flush} (a {@code /save-all flush}, the shutdown) and {@code close} force the file as before. So
- * what reaches the disk is the same, and a crash loses at most the last few batches, the way vanilla's {@code sync-chunk-writes=false}
- * loses the last writes. {@code syncDelayMs = 0} in the storage config keeps vanilla's write-through, as does any other mod's
- * change to the region file's writes ({@link HookTargets#STORAGE_REGION_SYNC}).
+ * is forced to the disk once it went quiet: {@link #delayMs} after its last write, or, for a file written without a pause,
+ * {@link #MAX_AGE_FACTOR} times that after its first unforced write. On Windows a write to a file waits while that file is
+ * being forced, 0.3 to 1.7 s on a disk busy with other writes (Voxy, the region files), and the IO thread also reads the chunks
+ * worldgen waits for. Forcing every 64 writes kept the file being written under a force most of the time, and nearly all
+ * the IO thread's slow writes waited for a force of the same file. A file Chunky has moved past is forced once, with no
+ * writer waiting for it.
+ *
+ * <p>A few threads of their own ({@link #SYNC_THREADS}) force the files, each file on one of them, so one slow force does not
+ * hold up the others. Only when a file is {@link #MAX_INLINE} writes behind does the IO thread force it itself. Vanilla's own
+ * flush points stay: {@code RegionFile.flush} (a {@code /save-all flush}, the shutdown) and {@code close} force the file as
+ * before. So what reaches the disk is the same, and a crash of the system loses at most the last few seconds of writes, the
+ * way vanilla's {@code sync-chunk-writes=false} loses the last writes; a crash of the game alone loses nothing the system
+ * already has. {@code syncQuietMs = 0} in the storage config keeps vanilla's write-through, as does any other mod's change to
+ * the region file's writes ({@link HookTargets#STORAGE_REGION_SYNC}).
  */
 public final class RegionSync {
     private RegionSync() {}
 
     private static final Logger LOGGER = Ga2Log.get("Storage");
-    /** Writes to a file before it is forced ahead of its time. */
-    static final int MAX_BATCH = 64;
+    /** Writes per force the {@link #probe} prices batching at. */
+    static final int PROBE_BATCH = 64;
+    /** A file written without a pause is forced this many {@link #delayMs} after its first unforced write. */
+    static final int MAX_AGE_FACTOR = 5;
     /**
-     * Writes after which the IO thread forces the file itself: the sync threads are that far behind (a disk busy with other
-     * writes), and a crash would otherwise lose more than a few batches.
+     * Writes after which the IO thread forces the file itself: twice a region's 1024 chunks, so only a disk that cannot keep up
+     * with the forces at all gets here, and a crash would otherwise lose more than a few seconds.
      */
-    static final int MAX_INLINE = 8 * MAX_BATCH;
+    static final int MAX_INLINE = 2048;
     /**
      * Threads that force files at the same time. A force waits for the disk, and an NVMe drive serves several at once; with
      * one thread a busy disk queued the files behind each other until the IO thread had to force them itself.
@@ -60,8 +67,8 @@ public final class RegionSync {
     static final int SYNC_THREADS = Math.max(1, Integer.getInteger("generatoraccelerator2.syncThreads", 3));
     public static final LongAdder WRITES = new LongAdder();
     public static final LongAdder FORCES = new LongAdder();
-    /** Forces because a batch was full, because its time was up, and by vanilla's own flush. */
-    public static final LongAdder FORCES_FULL = new LongAdder();
+    /** Forces because the file went quiet, because it was written too long without a pause, and by vanilla's own flush. */
+    public static final LongAdder FORCES_QUIET = new LongAdder();
     public static final LongAdder FORCES_DUE = new LongAdder();
     /** Forces on the IO thread because the sync thread was {@link #MAX_INLINE} writes behind. */
     public static final LongAdder FORCES_INLINE = new LongAdder();
@@ -77,6 +84,11 @@ public final class RegionSync {
         long ga2$dirtySince();
 
         void ga2$setDirtySince(long nanos);
+
+        /** {@code System.nanoTime()} of the last write. */
+        long ga2$lastWrite();
+
+        void ga2$setLastWrite(long nanos);
 
         int ga2$dirtyWrites();
 
@@ -108,13 +120,16 @@ public final class RegionSync {
         return pool;
     }
 
-    /** The sync delay, or 0 for vanilla's write-through. {@code -Dgeneratoraccelerator2.syncDelayMs} overrides the config. */
+    /**
+     * How long a file must go without writes before it is forced, or 0 for vanilla's write-through.
+     * {@code -Dgeneratoraccelerator2.syncQuietMs} overrides the config.
+     */
     public static int delayMs() {
-        Integer property = Integer.getInteger("generatoraccelerator2.syncDelayMs");
+        Integer property = Integer.getInteger("generatoraccelerator2.syncQuietMs");
         if (property != null) {
             return Math.max(0, property);
         }
-        return StorageConfig.syncDelayMs();
+        return StorageConfig.syncQuietMs();
     }
 
     public static boolean enabled() {
@@ -206,9 +221,9 @@ public final class RegionSync {
                 Files.deleteIfExists(file);
             }
             probedMs = ms;
-            // A batch of MAX_BATCH writes costs its plain writes and one force. On an NVMe drive that is 0.03 + 2 / 64 ms per write
+            // A batch of PROBE_BATCH writes costs its plain writes and one force. On an NVMe drive that is 0.03 + 2 / 64 ms per write
             // against 0.19 ms write-through. On a hard disk with a write cache the force alone costs 35-40 ms, and batching loses.
-            double batchedMs = plainMs + forceMs / MAX_BATCH;
+            double batchedMs = plainMs + forceMs / PROBE_BATCH;
             boolean worth = ms >= PROBE_THRESHOLD_MS || batchedMs < BATCH_SHARE * ms;
             LOGGER.info("region write-through costs {} ms per write, batched {} ms (force {} ms) -> {}", String.format(Locale.ROOT, "%.2f", ms),
                 String.format(Locale.ROOT, "%.3f", batchedMs), String.format(Locale.ROOT, "%.1f", forceMs),
@@ -234,20 +249,18 @@ public final class RegionSync {
             return;
         }
         WRITES.increment();
+        long now = System.nanoTime();
+        file.ga2$setLastWrite(now);
         int writes = file.ga2$dirtyWrites() + 1;
         file.ga2$setDirtyWrites(writes);
         if (file.ga2$dirtySince() == 0L) {
-            file.ga2$setDirtySince(System.nanoTime());
+            file.ga2$setDirtySince(now);
             DIRTY.add(file);
             ensureTimer();
         }
         if (writes >= MAX_INLINE) {
             // the sync threads are behind: the writes a crash could lose stop growing here, and this thread waits for the disk
             force(file, FORCES_INLINE);
-        } else if (writes >= MAX_BATCH) {
-            // A force takes hundreds of ms on a busy disk, and the IO thread also reads the chunks worldgen waits for.
-            // A sync thread forces the file instead.
-            queue(file, FORCES_FULL);
         }
     }
 
@@ -320,28 +333,34 @@ public final class RegionSync {
         }
     }
 
-    /** Forces every file whose first unforced write is at least {@code delayNanos} old, on this thread. For the tests. */
-    static int forceDue(long now, long delayNanos) {
-        return due(now, delayNanos, false);
-    }
-
     /**
-     * The files whose first unforced write is at least {@code delayNanos} old: handed to the sync threads ({@code queue}) or
-     * forced on this thread.
+     * The dirty files that are due: not written for {@code quietNanos} ({@link #FORCES_QUIET}), or written without such a pause
+     * for {@code MAX_AGE_FACTOR * quietNanos} since their first unforced write ({@link #FORCES_DUE}). They are handed to the
+     * sync threads ({@code queue}, the timer) or forced on this thread (the tests).
      */
-    private static int due(long now, long delayNanos, boolean queue) {
+    static int due(long now, long quietNanos, boolean queue) {
+        long maxAge = MAX_AGE_FACTOR * quietNanos;
         int forced = 0;
         for (Batched file : DIRTY) {
             long since = file.ga2$dirtySince();
-            if (since != 0L && now - since >= delayNanos) {
-                if (queue) {
-                    if (queue(file, FORCES_DUE)) {
-                        forced++;
-                    }
-                } else {
-                    force(file, FORCES_DUE);
+            if (since == 0L) {
+                continue;
+            }
+            LongAdder reason;
+            if (now - file.ga2$lastWrite() >= quietNanos) {
+                reason = FORCES_QUIET;
+            } else if (now - since >= maxAge) {
+                reason = FORCES_DUE;
+            } else {
+                continue;
+            }
+            if (queue) {
+                if (queue(file, reason)) {
                     forced++;
                 }
+            } else {
+                force(file, reason);
+                forced++;
             }
         }
         return forced;
@@ -367,12 +386,12 @@ public final class RegionSync {
         }
     }
 
-    /** Hands the files whose time is up to the sync threads every half delay. Ends after 30 s without a dirty file. */
+    /** Hands the due files to the sync threads every quarter of the quiet time (at most 250 ms). Ends after 30 s without a dirty file. */
     private static void run() {
         long idleSince = 0L;
         while (true) {
             int delay = Math.max(1, delayMs());
-            LockSupport.parkNanos((long) Math.max(5, delay / 2) * 1_000_000L);
+            LockSupport.parkNanos((long) Math.max(5, Math.min(250, delay / 4)) * 1_000_000L);
             long now = System.nanoTime();
             if (DIRTY.isEmpty()) {
                 if (idleSince == 0L) {
@@ -393,9 +412,10 @@ public final class RegionSync {
     }
 
     public static String stats() {
-        return "region writes synced in batches: " + WRITES.sum() + " writes, " + FORCES.sum() + " forces (batch full " + FORCES_FULL.sum()
-            + ", time up " + FORCES_DUE.sum() + ", on the IO thread " + FORCES_INLINE.sum() + "), vanilla flushes " + FLUSHES.sum() + ", files waiting " + dirty()
-            + (enabled() ? ", delay " + delayMs() + " ms, " + SYNC_THREADS + " sync threads" : ", off")
+        return "region writes synced in batches: " + WRITES.sum() + " writes, " + FORCES.sum() + " forces (went quiet " + FORCES_QUIET.sum()
+            + ", written too long without a pause " + FORCES_DUE.sum() + ", on the IO thread " + FORCES_INLINE.sum() + "), vanilla flushes "
+            + FLUSHES.sum() + ", files waiting " + dirty()
+            + (enabled() ? ", quiet " + delayMs() + " ms (at most " + MAX_AGE_FACTOR * delayMs() + " ms), " + SYNC_THREADS + " sync threads" : ", off")
             + (Double.isNaN(probedMs) ? "" : "; write-through probe " + String.format(Locale.ROOT, "%.2f", probedMs) + " ms per write -> "
             + (Boolean.TRUE.equals(worthIt) ? "batching" : "vanilla's write-through"));
     }

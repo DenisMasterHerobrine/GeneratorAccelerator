@@ -29,6 +29,8 @@ public abstract class RegionFileSyncMixin implements RegionSync.Batched {
     @Unique
     private volatile long ga2$dirtySince;
     @Unique
+    private volatile long ga2$lastWrite;
+    @Unique
     private volatile int ga2$dirtyWrites;
     @Unique
     private volatile boolean ga2$closed;
@@ -78,6 +80,16 @@ public abstract class RegionFileSyncMixin implements RegionSync.Batched {
     @Override
     public void ga2$setDirtySince(long nanos) {
         this.ga2$dirtySince = nanos;
+    }
+
+    @Override
+    public long ga2$lastWrite() {
+        return this.ga2$lastWrite;
+    }
+
+    @Override
+    public void ga2$setLastWrite(long nanos) {
+        this.ga2$lastWrite = nanos;
     }
 
     @Override
