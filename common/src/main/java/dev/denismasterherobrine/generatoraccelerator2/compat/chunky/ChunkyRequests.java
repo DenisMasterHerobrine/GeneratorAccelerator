@@ -43,8 +43,11 @@ public final class ChunkyRequests {
     /**
      * Heap allowed per open request in a world of {@link #BASE_SECTIONS} sections. More open requests keep more chunks loaded:
      * halfway through a pregeneration of vanilla terrain the live heap was 0.45 GB with 50, 1.2 GB with 256 and 3.6 GB with 512.
+     * A large pack (Terralith, BWG and Tectonic, 4 GB heap, 28 threads) kept 1.8 GB live after a collection on average with 300
+     * open requests, 3.3 GB at most, and pregenerated 21% faster than with the 170 that 24 MB a request allowed: the requests, not
+     * the CPU or the GPU, set its rate. 14 MB a request gives that heap about 290.
      */
-    static final long HEAP_PER_REQUEST = 24L << 20;
+    static final long HEAP_PER_REQUEST = 14L << 20;
     /** The vanilla overworld's height in sections (384 blocks), where {@link #HEAP_PER_REQUEST} was measured. */
     static final int BASE_SECTIONS = 24;
 

@@ -22,15 +22,15 @@ class ChunkyRequestsTest {
     void automaticCountFollowsProcessorsAndHeap() {
         assertEquals(256, ChunkyRequests.inFlight(0, 16, 16 * GB, VANILLA), "16 threads");
         assertEquals(64, ChunkyRequests.inFlight(0, 4, 4 * GB, VANILLA), "4 threads");
-        assertEquals(170, ChunkyRequests.inFlight(0, 16, 4 * GB, VANILLA), "a 4 GB heap caps 16 threads");
-        assertEquals(85, ChunkyRequests.inFlight(0, 32, 2 * GB, VANILLA), "a 2 GB heap caps a big CPU");
+        assertEquals(292, ChunkyRequests.inFlight(0, 28, 4 * GB, VANILLA), "a 4 GB heap caps 28 threads");
+        assertEquals(146, ChunkyRequests.inFlight(0, 32, 2 * GB, VANILLA), "a 2 GB heap caps a big CPU");
         assertEquals(1024, ChunkyRequests.inFlight(0, 128, 64 * GB, VANILLA), "at most 1024");
     }
 
     @Test
     void tallerWorldsFitFewerRequests() {
         assertEquals(256, ChunkyRequests.inFlight(0, 16, 6 * GB, VANILLA), "384 blocks");
-        assertEquals(128, ChunkyRequests.inFlight(0, 16, 6 * GB, 48), "768 blocks need twice the heap per request");
+        assertEquals(219, ChunkyRequests.inFlight(0, 16, 6 * GB, 48), "768 blocks need twice the heap per request");
         assertEquals(256, ChunkyRequests.inFlight(0, 16, 16 * GB, 48), "a big heap still reaches the processor count");
         assertEquals(256, ChunkyRequests.inFlight(0, 16, 6 * GB, 16), "a lower world keeps the vanilla figure");
     }
