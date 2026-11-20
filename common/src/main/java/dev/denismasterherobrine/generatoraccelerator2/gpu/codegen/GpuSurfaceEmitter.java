@@ -146,9 +146,21 @@ public final class GpuSurfaceEmitter {
             }
             case Ir.Test t when fold(t.cond()) instanceof Ir.Const c -> { if (c.value()) emit(mv, t.then()); }
             case Ir.Test t -> {
+                // Nested tests are one conjunction: their conditions are pure, so any order gives the same answer. The cheap ones go
+                // first. Terralith asks the block's biome before the stone depth below the preliminary surface, so every stone block
+                // down to the bottom zoomed its biome; the depth test now rules almost all of them out first.
+                List<Ir.Cond> conds = new ArrayList<>();
+                conjuncts(fold(t.cond()), conds);
+                Ir.Rule then = t.then();
+                while (then instanceof Ir.Test u && !separate(u) && !(fold(u.cond()) instanceof Ir.Const)) {
+                    budget--;
+                    conjuncts(fold(u.cond()), conds);
+                    then = u.then();
+                }
+                conds.sort(Comparator.comparingInt(this::cost));
                 Label miss = new Label();
-                jump(mv, fold(t.cond()), false, miss);
-                emit(mv, t.then());
+                for (var c : conds) jump(mv, c, false, miss);
+                emit(mv, then);
                 mv.visitLabel(miss);
             }
             case Ir.State s -> { mv.visitLdcInsn(plan.states.get(s.state())); mv.visitInsn(IRETURN); }
@@ -230,6 +242,9 @@ public final class GpuSurfaceEmitter {
      * @param target jump target
      */
     private void junction(MethodVisitor mv, List<Ir.Cond> conds, boolean all, boolean when, Label target) {
+        // the children are pure, so the cheap ones are asked first (a stable sort keeps the order among equals)
+        conds = new ArrayList<>(conds);
+        conds.sort(Comparator.comparingInt(this::cost));
         // the child value that decides the junction: false for all-of, true for any-of
         boolean decisive = !all;
         if (when == decisive) {
@@ -240,6 +255,49 @@ public final class GpuSurfaceEmitter {
             mv.visitJumpInsn(GOTO, target);
             mv.visitLabel(decided);
         }
+    }
+
+    /**
+     * Adds a folded condition's conjuncts: the children of an all-of, the condition itself otherwise.
+     * @param cond folded condition
+     * @param out conjuncts in order
+     */
+    private void conjuncts(Ir.Cond cond, List<Ir.Cond> out) {
+        if (cond instanceof Ir.All a && !separate(a)) {
+            budget--;
+            for (var c : a.conds()) conjuncts(fold(c), out);
+        } else {
+            out.add(cond);
+        }
+    }
+
+    /**
+     * Rough price of asking a condition once for a block, for ordering pure conditions. 0: a few ints of the block's context;
+     * 1: global reads, or a column noise that is sampled once per column; 2: a scan or a hash per block; 3: the block's biome
+     * (a zoom per block, fp64); 4: noise or simplex per block.
+     * @param cond condition
+     * @return its price tier
+     */
+    private int cost(Ir.Cond cond) {
+        return switch (cond) {
+            case Ir.Const c -> 0;
+            case Ir.AboveSurface c -> 0;
+            case Ir.Hole c -> 0;
+            case Ir.YCheck c -> 0;
+            case Ir.Water c -> 0;
+            case Ir.StoneDepth c -> c.ceiling() ? 2 : c.secondaryRange() != 0 ? 1 : 0;
+            case Ir.Steep c -> 1;
+            case Ir.Slope c -> 1;
+            case Ir.Noise c -> 1;
+            case Ir.Gradient c -> 2;
+            case Ir.Biome c -> 3;
+            case Ir.Temperature c -> 4;
+            case Ir.ExternCond c -> plan.conditions[c.index()].opcode() == 2 ? 1 : 4;
+            case Ir.Not c -> cost(c.target());
+            case Ir.All c -> c.conds().stream().mapToInt(this::cost).max().orElse(0);
+            case Ir.Any c -> c.conds().stream().mapToInt(this::cost).max().orElse(0);
+            default -> 4;
+        };
     }
 
     /** @param node rule or condition about to be written

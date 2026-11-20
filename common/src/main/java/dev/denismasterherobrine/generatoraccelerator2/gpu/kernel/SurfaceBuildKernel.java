@@ -138,6 +138,18 @@ public final class SurfaceBuildKernel {
     @DeviceFunction(inline = InlinePolicy.NEVER)
     public static int zoom(int[] sp, int[] cfg, char[] win, @Private int[] ctx, int x, int y, int z) {
         int i = x - 2, j = y - 2, k = z - 2, qx = i >> 2, qy = j >> 2, qz = k >> 2;
+        // The answer is one of the eight quarts around the block. When they all hold the same biome, that is the answer, and the
+        // hashes and fp64 distances are not needed. Most blocks are inside one biome.
+        int lo = cfg[1] >> 2, hi = lo + cfg[2] - 1, base = ctx[5] * cfg[3];
+        int y0 = Math.max(lo, Math.min(qy, hi)) - lo, y1 = Math.max(lo, Math.min(qy + 1, hi)) - lo;
+        int x0 = qx - ctx[12], z0 = qz - ctx[13];
+        int first = win[base + (y0 * 6 + z0) * 6 + x0];
+        if (win[base + (y0 * 6 + z0) * 6 + x0 + 1] == first && win[base + (y0 * 6 + z0 + 1) * 6 + x0] == first
+            && win[base + (y0 * 6 + z0 + 1) * 6 + x0 + 1] == first && win[base + (y1 * 6 + z0) * 6 + x0] == first
+            && win[base + (y1 * 6 + z0) * 6 + x0 + 1] == first && win[base + (y1 * 6 + z0 + 1) * 6 + x0] == first
+            && win[base + (y1 * 6 + z0 + 1) * 6 + x0 + 1] == first) {
+            return first;
+        }
         double dx = (double) (i & 3) / 4.0, dy = (double) (j & 3) / 4.0, dz = (double) (k & 3) / 4.0;
         double best = Double.POSITIVE_INFINITY;
         int winner = 0;
@@ -153,8 +165,8 @@ public final class SurfaceBuildKernel {
             double distance = a * a + b * b + c * c;
             if (best > distance) { best = distance; winner = n; }
         }
-        int yy = qy + ((winner >> 1) & 1), lo = cfg[1] >> 2;
-        yy = Math.max(lo, Math.min(yy, lo + cfg[2] - 1));
+        int yy = qy + ((winner >> 1) & 1);
+        yy = Math.max(lo, Math.min(yy, hi));
         int xx = qx + ((winner >> 2) & 1) - ctx[12], zz = qz + (winner & 1) - ctx[13];
         return win[ctx[5] * cfg[3] + ((yy - lo) * 6 + zz) * 6 + xx];
     }
