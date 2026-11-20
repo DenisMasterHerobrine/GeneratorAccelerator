@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "generatoraccelerator2-gametest",
+  "version": "0",
+  "name": "Generator Accelerator 2 game tests",
+  "description": "End-to-end worldgen measurements on a game test server with a normal overworld; development only.",
+  "environment": "*",
+  "entrypoints": {
+    "fabric-gametest": [
+      "dev.denismasterherobrine.generatoraccelerator2.fabric.gametest.WorldgenBenchmark"
+    ]
+  },
+  "mixins": [
+    "generatoraccelerator2.gametest.mixins.json"
+  ],
+  "depends": {
+    "generatoraccelerator2": "*",
+    "fabric-gametest-api-v1": "*"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.denismasterherobrine.generatoraccelerator2.fabric.gametest.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "NormalTestWorldMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

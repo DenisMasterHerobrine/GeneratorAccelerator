@@ -168,3 +168,50 @@ tasks.register('verifyGpuCompilerPackaging') {
         }
     }
 }
+
+// End-to-end worldgen measurements on a game test server (development only, never in the jar): runGametest starts a
+// headless server whose overworld is the default noise world (fabric/src/gametest), generates timed regions to FULL and
+// exits. GA2 switches pass through like the tests' (-Dgeneratoraccelerator2.gpu=false, -Dgeneratoraccelerator2.gpu.codegen=
+// javatogpu, -Dga2.gametest.side=32 ...). The world is deleted before each run, so every run generates fresh chunks.
+sourceSets {
+    gametest {
+        compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output
+        runtimeClasspath += sourceSets.main.runtimeClasspath + sourceSets.main.output
+        // one directory holds the test mod's fabric.mod.json and its classes, so Fabric sees them as one mod
+        output.resourcesDir = java.destinationDirectory
+    }
+}
+loom {
+    runs {
+        gametest {
+            server()
+            name 'GA2 worldgen game test'
+            source sourceSets.gametest
+            property 'fabric-api.gametest'
+            property 'fabric-api.gametest.report-file', project.layout.buildDirectory.file('gametest/junit.xml').get().asFile.absolutePath
+            runDir 'build/gametest'
+            ideConfigGenerated false
+        }
+    }
+}
+tasks.matching { it.name == 'runGametest' }.configureEach { run ->
+    System.getProperties().stringPropertyNames().findAll { it.startsWith('generatoraccelerator2.') || it.startsWith('ga2.') }.each { p ->
+        run.systemProperty p, System.getProperty(p)
+    }
+    run.systemProperty 'ga2.gametest.output', System.getProperty('ga2.gametest.output',
+        rootProject.layout.buildDirectory.file('migration/gametest/worldgen.jsonl').get().asFile.absolutePath)
+    run.maxHeapSize = '8G'
+    // a flight recording of the server (-Dga2.jfr=<file>)
+    if (System.getProperty('ga2.jfr')) {
+        run.jvmArgs "-XX:StartFlightRecording=filename=${System.getProperty('ga2.jfr')},settings=profile", '-XX:FlightRecorderOptions:stackdepth=256'
+    }
+    run.doFirst {
+        delete project.layout.buildDirectory.dir('gametest/world')
+        // GA2 is this module's and the common module's outputs together (the access widener and mixin configs are in common)
+        def own = run.classpath.files.findAll { f ->
+            def p = f.absolutePath.replace(File.separatorChar, '/' as char)
+            (p.contains('/fabric/build/') || p.contains('/common/build/')) && !p.contains('/test') && !p.contains('/gametest')
+        }
+        run.systemProperty 'fabric.classPathGroups', own*.absolutePath.join(File.pathSeparator)
+    }
+}

@@ -1,0 +1,192 @@
+package dev.denismasterherobrine.generatoraccelerator2.fabric.gametest;
+
+import dev.denismasterherobrine.generatoraccelerator2.gpu.Gpu;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.lang.management.ManagementFactory;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import net.fabricmc.fabric.api.gametest.v1.FabricGameTest;
+import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestAssertException;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.server.level.ServerChunkCache;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.TicketType;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * End-to-end worldgen throughput on a real server: square regions of the default overworld are generated through the
+ * server's own chunk map up to {@code FULL} (noise, surface, carvers, features, light), as a player or a pregenerator
+ * would get them. The GPU mode comes from the usual switches ({@code generatoraccelerator2.gpu}, {@code .gpu.codegen},
+ * {@code .gpu.precision}), so one run measures one mode.
+ *
+ * <p>A warm-up region is generated first (program builds, JIT); then {@code ga2.gametest.rounds} regions of
+ * {@code ga2.gametest.side}² chunks far from spawn, each timed from its tickets to its last {@code FULL} chunk. Each
+ * round prints chunks per second and the process CPU time spent per chunk, and appends a JSON line to
+ * {@code ga2.gametest.output}.</p>
+ */
+public final class WorldgenBenchmark implements FabricGameTest {
+    private static final Logger LOG = LoggerFactory.getLogger("GA2/WorldgenBench");
+    /** Keeps a measured chunk at FULL until its round ends; never times out. */
+    private static final TicketType<ChunkPos> TICKET = TicketType.create("ga2_worldgen_bench", Comparator.comparingLong(ChunkPos::toLong));
+    /** Chunks between region centres: rounds never share a chunk, nor the lower-status ring around them. */
+    private static final int SPACING = 96;
+    /** Ticks between rounds for the previous region's tickets to drop and its chunks to start unloading. */
+    private static final int PAUSE_TICKS = 60;
+
+    @GameTest(template = EMPTY_STRUCTURE, timeoutTicks = 20 * 60 * 40)
+    public void generateRegions(GameTestHelper helper) {
+        int side = Integer.getInteger("ga2.gametest.side", 32), rounds = Integer.getInteger("ga2.gametest.rounds", 3);
+        int warmup = Integer.getInteger("ga2.gametest.warmupSide", 16);
+        List<Region> regions = new ArrayList<>();
+        regions.add(new Region("warmup", 3000, 3000, warmup));
+        for (int r = 0; r < rounds; r++) regions.add(new Region("round" + r, 4000 + r * SPACING, 4000, side));
+        Run run = new Run(helper.getLevel(), regions);
+        helper.succeedWhen(() -> {
+            run.tick();
+            if (!run.finished()) throw new GameTestAssertException("generating " + run.describe());
+        });
+    }
+
+    /** One square of chunks centred on a chunk. */
+    private record Region(String label, int centerX, int centerZ, int side) {
+        List<ChunkPos> chunks() {
+            List<ChunkPos> out = new ArrayList<>(side * side);
+            int x0 = centerX - side / 2, z0 = centerZ - side / 2;
+            for (int x = 0; x < side; x++) for (int z = 0; z < side; z++) out.add(new ChunkPos(x0 + x, z0 + z));
+            return out;
+        }
+    }
+
+    /** Drives the regions one after another from the server thread's ticks. */
+    private static final class Run {
+        private final ServerLevel level;
+        private final List<Region> regions;
+        private int next, pause;
+        private Region current;
+        private List<ChunkPos> chunks;
+        private final AtomicInteger done = new AtomicInteger(), failed = new AtomicInteger();
+        private final AtomicLong lastDone = new AtomicLong();
+        private long start, cpuStart;
+        private boolean finished;
+
+        Run(ServerLevel level, List<Region> regions) { this.level = level; this.regions = regions; }
+
+        boolean finished() { return finished; }
+
+        String describe() { return current == null ? "nothing yet" : current.label() + " " + done.get() + "/" + chunks.size(); }
+
+        void tick() {
+            if (finished) return;
+            if (current != null) {
+                if (done.get() < chunks.size()) return;
+                if (failed.get() > 0) throw new IllegalStateException(failed.get() + " chunks of " + current.label() + " failed to generate");
+                report();
+                ServerChunkCache cache = level.getChunkSource();
+                for (ChunkPos pos : chunks) cache.removeRegionTicket(TICKET, pos, 0, pos);
+                current = null; pause = PAUSE_TICKS;
+            }
+            if (pause-- > 0) return;
+            if (next == regions.size()) {
+                Gpu.statusLines().forEach(line -> LOG.info("[WorldgenBench] {}", line));
+                finished = true;
+                return;
+            }
+            begin(regions.get(next++));
+        }
+
+        private void begin(Region region) {
+            current = region; chunks = region.chunks(); done.set(0); failed.set(0);
+            ServerChunkCache cache = level.getChunkSource();
+            threadCpu = threadCpu();
+            start = System.nanoTime(); cpuStart = cpuNanos(); lastDone.set(start);
+            for (ChunkPos pos : chunks) {
+                cache.addRegionTicket(TICKET, pos, 0, pos);
+                cache.getChunkFuture(pos.x, pos.z, ChunkStatus.FULL, true).whenComplete((result, error) -> {
+                    if (error != null || result == null || !result.isSuccess()) failed.incrementAndGet();
+                    lastDone.accumulateAndGet(System.nanoTime(), Math::max);
+                    done.incrementAndGet();
+                });
+            }
+        }
+
+        private void report() {
+            if (current.label().equals("warmup")) {
+                LOG.info("[WorldgenBench] warm-up: {} chunks in {} s", chunks.size(), String.format(Locale.ROOT, "%.2f", (lastDone.get() - start) / 1e9));
+                return;
+            }
+            double seconds = (lastDone.get() - start) / 1e9, cpuSeconds = (cpuNanos() - cpuStart) / 1e9;
+            int count = chunks.size();
+            String mode = mode();
+            String line = String.format(Locale.ROOT, "%s %s: %d chunks to FULL in %.2f s = %.1f chunks/s; CPU %.2f ms/chunk, %.1f cores busy",
+                mode, current.label(), count, seconds, count / seconds, cpuSeconds * 1e3 / count, cpuSeconds / seconds);
+            LOG.info("[WorldgenBench] {}", line);
+            LOG.info("[WorldgenBench]   busy threads (cores): {}", threadLoad(seconds));
+            String json = String.format(Locale.ROOT, "{\"mode\":\"%s\",\"round\":\"%s\",\"chunks\":%d,\"seconds\":%.4f,\"chunksPerSecond\":%.2f,"
+                + "\"cpuMsPerChunk\":%.3f,\"coresBusy\":%.2f,\"threads\":%d}%n", mode, current.label(), count, seconds, count / seconds,
+                cpuSeconds * 1e3 / count, cpuSeconds / seconds, Runtime.getRuntime().availableProcessors());
+            String output = System.getProperty("ga2.gametest.output");
+            if (output != null) {
+                try {
+                    Path file = Path.of(output);
+                    if (file.getParent() != null) Files.createDirectories(file.getParent());
+                    Files.writeString(file, json, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }
+        }
+
+        /** @return the GPU switches of this run, e.g. {@code gpu-javatogpu-fp64} or {@code cpu} */
+        private static String mode() {
+            if (!Boolean.parseBoolean(System.getProperty("generatoraccelerator2.gpu", "true"))) return "cpu";
+            return "gpu-" + System.getProperty("generatoraccelerator2.gpu.codegen", "manual") + "-"
+                + System.getProperty("generatoraccelerator2.gpu.precision", "auto");
+        }
+
+        /** CPU time per live thread id at the round's start. */
+        private java.util.Map<Long, Long> threadCpu = java.util.Map.of();
+
+        private static java.util.Map<Long, Long> threadCpu() {
+            var bean = ManagementFactory.getThreadMXBean();
+            java.util.Map<Long, Long> out = new java.util.HashMap<>();
+            for (long id : bean.getAllThreadIds()) out.put(id, bean.getThreadCpuTime(id));
+            return out;
+        }
+
+        /**
+         * @param seconds round wall time
+         * @return CPU time of the round per thread group (digits in names dropped), in cores, busiest first
+         */
+        private String threadLoad(double seconds) {
+            var bean = ManagementFactory.getThreadMXBean();
+            java.util.Map<String, Double> groups = new java.util.TreeMap<>();
+            for (long id : bean.getAllThreadIds()) {
+                var info = bean.getThreadInfo(id);
+                long now = bean.getThreadCpuTime(id);
+                if (info == null || now < 0) continue;
+                double used = (now - threadCpu.getOrDefault(id, 0L)) / 1e9 / seconds;
+                groups.merge(info.getThreadName().replaceAll("\\d+", "#"), used, Double::sum);
+            }
+            return groups.entrySet().stream().filter(e -> e.getValue() >= 0.02)
+                .sorted(java.util.Map.Entry.<String, Double>comparingByValue().reversed())
+                .map(e -> String.format(Locale.ROOT, "%s %.2f", e.getKey(), e.getValue())).collect(java.util.stream.Collectors.joining(", "));
+        }
+
+        private static long cpuNanos() {
+            return ((com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean()).getProcessCpuTime();
+        }
+    }
+}
