@@ -122,6 +122,7 @@ public final class WorldgenBenchmark implements FabricGameTest {
             if (!settled()) return;
             if (next == regions.size()) {
                 Gpu.statusLines().forEach(line -> LOG.info("[WorldgenBench] {}", line));
+                dev.denismasterherobrine.generatoraccelerator2.parallellight.ParallelLight.statusLines().forEach(line -> LOG.info("[WorldgenBench] light: {}", line));
                 finished = true;
                 return;
             }
@@ -158,9 +159,15 @@ public final class WorldgenBenchmark implements FabricGameTest {
             threadCpu = threadCpu();
             start = System.nanoTime(); cpuStart = cpuNanos(); lastDone.set(start);
             issued = 0;
+            lightTasks = dev.denismasterherobrine.generatoraccelerator2.light.LightTasks.snapshot();
+            lightLayers = dev.denismasterherobrine.generatoraccelerator2.light.LightLayers.snapshot();
+            lightParts = dev.denismasterherobrine.generatoraccelerator2.parallellight.ParallelLightStats.parts();
             startSampler();
             topUp();
         }
+
+        /** Light sums at the round's start, for the round's light lines. */
+        private long[] lightTasks, lightLayers, lightParts;
 
         /** Pool samples of the round: every millisecond, the workers running and the steps queued ({@link #poolLoad}). */
         private volatile Thread sampler;
@@ -175,6 +182,7 @@ public final class WorldgenBenchmark implements FabricGameTest {
             Thread t = new Thread(() -> {
                 int parallelism = pool.getParallelism();
                 long sliceStart = System.nanoTime(), sliceSamples = 0, sliceActive = 0, sliceQueued = 0;
+                long[] cpu = groupCpu();
                 while (sampler == Thread.currentThread()) {
                     int active = pool.getActiveThreadCount(), queued = dev.denismasterherobrine.generatoraccelerator2.scheduling.StepLane.queued();
                     samples++; activeSum += active; queuedSum += queued;
@@ -183,7 +191,11 @@ public final class WorldgenBenchmark implements FabricGameTest {
                     sliceSamples++; sliceActive += active; sliceQueued += queued;
                     long now = System.nanoTime();
                     if (now - sliceStart >= 200_000_000L) {
-                        timeline.append(String.format(Locale.ROOT, " %.1fs:%d/%d/%d", (now - start) / 1e9, sliceActive / sliceSamples, sliceQueued / sliceSamples, done.get()));
+                        long[] next = groupCpu();
+                        double span = now - sliceStart;
+                        timeline.append(String.format(Locale.ROOT, " %.1fs:%d/%d/%d/L%.1f/S%.1f", (now - start) / 1e9, sliceActive / sliceSamples, sliceQueued / sliceSamples,
+                            done.get(), (next[0] - cpu[0]) / span, (next[1] - cpu[1]) / span));
+                        cpu = next;
                         sliceStart = now; sliceSamples = sliceActive = sliceQueued = 0;
                     }
                     java.util.concurrent.locks.LockSupport.parkNanos(1_000_000L);
@@ -194,7 +206,20 @@ public final class WorldgenBenchmark implements FabricGameTest {
             t.start();
         }
 
-        /** The pool's load over the round, and per 200 ms: active workers / queued steps / chunks done. */
+        /** CPU time so far of the light threads (every thread named "GA2 Light...") and of the server thread, in ns. */
+        private static long[] groupCpu() {
+            var bean = ManagementFactory.getThreadMXBean();
+            long light = 0, server = 0;
+            for (java.lang.management.ThreadInfo info : bean.getThreadInfo(bean.getAllThreadIds())) {
+                if (info == null) continue;
+                String name = info.getThreadName();
+                if (name.startsWith("GA2 Light")) light += Math.max(0, bean.getThreadCpuTime(info.getThreadId()));
+                else if (name.equals("Server thread")) server += Math.max(0, bean.getThreadCpuTime(info.getThreadId()));
+            }
+            return new long[] { light, server };
+        }
+
+        /** The pool's load over the round, and per 200 ms: active workers / queued steps / chunks done / light threads' cores / server thread's cores. */
         private String poolLoad() {
             Thread t = sampler;
             sampler = null;
@@ -202,7 +227,7 @@ public final class WorldgenBenchmark implements FabricGameTest {
             try { t.join(100); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             if (samples == 0) return "pool: no samples";
             return String.format(Locale.ROOT, "pool: %.1f workers active, %.0f steps queued on average; queue empty %.0f%% of the time, "
-                + "steps queued beside idle workers %.0f%%; timeline (active/queued/done):%s", activeSum / (double) samples, queuedSum / (double) samples,
+                + "steps queued beside idle workers %.0f%%; timeline (active/queued/done/light cores/server cores):%s", activeSum / (double) samples, queuedSum / (double) samples,
                 100.0 * queueEmpty / samples, 100.0 * idleWhileQueued / samples, timeline);
         }
 
@@ -242,6 +267,9 @@ public final class WorldgenBenchmark implements FabricGameTest {
             LOG.info("[WorldgenBench]   busy threads (cores): {}", threadLoad(seconds));
             LOG.info("[WorldgenBench]   {}", tickPacing());
             LOG.info("[WorldgenBench]   {}", pool);
+            LOG.info("[WorldgenBench]   {}", dev.denismasterherobrine.generatoraccelerator2.light.LightTasks.report(lightTasks, count));
+            LOG.info("[WorldgenBench]   {}", dev.denismasterherobrine.generatoraccelerator2.light.LightLayers.report(lightLayers, count));
+            LOG.info("[WorldgenBench]   {}", dev.denismasterherobrine.generatoraccelerator2.parallellight.ParallelLightStats.partsReport(lightParts, count));
             if (StepTrace.ENABLED) {
                 for (String step : StepTrace.report().split("\n")) LOG.info("[WorldgenBench]   steps: {}", step);
             }

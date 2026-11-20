@@ -4,7 +4,9 @@
   "package": "dev.denismasterherobrine.generatoraccelerator2.fabric.gametest.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
-    "NormalTestWorldMixin"
+    "NormalTestWorldMixin",
+    "RealTicksMixin",
+    "ServerTimeInvoker"
   ],
   "injectors": {
     "defaultRequire": 1
