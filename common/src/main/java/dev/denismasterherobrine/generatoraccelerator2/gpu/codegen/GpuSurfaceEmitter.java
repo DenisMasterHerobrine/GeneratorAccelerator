@@ -14,8 +14,8 @@ import org.objectweb.asm.tree.ClassNode;
 
 /** Emits structured Java bytecode per surface rule/condition. OpenCL is emitted entirely by JavaToGpu. */
 public final class GpuSurfaceEmitter {
-    /** Primitive table, block, window and private context/noise arguments. */
-    private static final String ARGS = "[B[D[I[D[I[B[C[I[C[I[D";
+    /** Primitive table, block and window arguments, the private context, the batch's column samples and the seen-slot marks. */
+    private static final String ARGS = "[B[D[I[D[I[B[C[I[C[I[D[I";
     /** Rule and boolean condition signatures. */
     private static final String RULE = "(" + ARGS + ")I", COND = "(" + ARGS + ")Z";
     /** Device library internal names. */
@@ -35,7 +35,7 @@ public final class GpuSurfaceEmitter {
     private GpuSurfaceEmitter(SurfaceJavaPlan plan) { this.plan = plan; }
 
     /** @param plan resolved dimension plan
-     * @return four library entries and their generated rule helpers
+     * @return five library entries and their generated rule helpers
      */
     public static AsmJit.Unit lower(SurfaceJavaPlan plan) {
         var emitter = new GpuSurfaceEmitter(plan);
@@ -46,11 +46,12 @@ public final class GpuSurfaceEmitter {
         call(mv, root, RULE); mv.visitInsn(IRETURN); emitter.end(mv);
         emitter.node.visitEnd();
         return new AsmJit.Unit(ClassSource.of(SurfaceBuildKernel.class.getClassLoader()), Map.of(OWNER, emitter.node), List.of(
-            AsmJit.Entry.of(BUILD, "build", "([B[D[I[D[I[B[C[I[C[I[II)V"),
+            AsmJit.Entry.of(BUILD, "build", "([B[D[I[D[I[B[C[I[C[I[I[D[II)V"),
             AsmJit.Entry.of(SECTION, "unpack", "([J[I[C[CII)V"),
             AsmJit.Entry.of(SECTION, "pack", "([C[C[I[B[J[I[JII)V"),
-            AsmJit.Entry.of(SECTION, "heights", "([C[B[IIII)V")),
-            Bindings.none().constant(BUILD, "SLOTS", plan.config[16]).constant(BUILD, "SCRATCH_SIZE", (plan.config[16] + 2) * 2),
+            AsmJit.Entry.of(SECTION, "heights", "([C[B[IIII)V"),
+            AsmJit.Entry.of(BUILD, "noise", "([B[D[I[D[I[I[C[I[I[DI)V")),
+            Bindings.none().constant(BUILD, "SLOTS", plan.config[16]),
             Links.none().redirect(BUILD, "apply", RULE, OWNER, "apply", RULE));
     }
 
@@ -62,7 +63,6 @@ public final class GpuSurfaceEmitter {
         MethodVisitor mv = node.visitMethod(ACC_PUBLIC | ACC_STATIC, name, descriptor, null, null);
         mv.visitAnnotation("Lcom/sixik/gpu/api/annotations/DeviceFunction;", false).visitEnd();
         mv.visitParameterAnnotation(9, "Lcom/sixik/gpu/api/annotations/Private;", false).visitEnd();
-        mv.visitParameterAnnotation(10, "Lcom/sixik/gpu/api/annotations/Private;", false).visitEnd();
         mv.visitCode();
         Label start = new Label(); mv.visitLabel(start); starts.put(mv, start);
         return mv;
@@ -71,14 +71,14 @@ public final class GpuSurfaceEmitter {
     /** @param mv method to finish, including temporary rule-result local */
     private void end(MethodVisitor mv) {
         Label start = starts.remove(mv), end = new Label(); mv.visitLabel(end);
-        String[] types = {"[B", "[D", "[I", "[D", "[I", "[B", "[C", "[I", "[C", "[I", "[D"};
+        String[] types = {"[B", "[D", "[I", "[D", "[I", "[B", "[C", "[I", "[C", "[I", "[D", "[I"};
         for (int i = 0; i < types.length; i++) mv.visitLocalVariable("arg" + i, types[i], null, start, end, i);
-        mv.visitLocalVariable("result", "I", null, start, end, 11);
-        mv.visitMaxs(40, 12); mv.visitEnd();
+        mv.visitLocalVariable("result", "I", null, start, end, 12);
+        mv.visitMaxs(40, 13); mv.visitEnd();
     }
 
     /** @param mv target method */
-    private static void arguments(MethodVisitor mv) { for (int i = 0; i < 11; i++) mv.visitVarInsn(ALOAD, i); }
+    private static void arguments(MethodVisitor mv) { for (int i = 0; i < 12; i++) mv.visitVarInsn(ALOAD, i); }
 
     /** @param mv caller
      * @param name generated callee
@@ -89,7 +89,7 @@ public final class GpuSurfaceEmitter {
     }
 
     /**
-     * Rule and condition nodes one generated method holds at most. The whole tree used to be one method per node, each with eleven
+     * Rule and condition nodes one generated method holds at most. The whole tree used to be one method per node, each with twelve
      * array arguments: a modded overworld (Terralith, BWG) made about 5,800 device functions, and the NVIDIA driver spent minutes
      * on them before ptxas ran out of memory. Nodes are now branches inside a method, as in the hand-written OpenCL; a subtree goes
      * to a method of its own only when the current one is full, which keeps each method well under the JVM's 64 KB of bytecode
@@ -131,9 +131,9 @@ public final class GpuSurfaceEmitter {
             budget--;
             if (returns(r)) { call(mv, rule(r), RULE); mv.visitInsn(IRETURN); return; }
             Label miss = new Label();
-            call(mv, rule(r), RULE); mv.visitVarInsn(ISTORE, 11);
-            mv.visitVarInsn(ILOAD, 11); mv.visitJumpInsn(IFLT, miss);
-            mv.visitVarInsn(ILOAD, 11); mv.visitInsn(IRETURN); mv.visitLabel(miss);
+            call(mv, rule(r), RULE); mv.visitVarInsn(ISTORE, 12);
+            mv.visitVarInsn(ILOAD, 12); mv.visitJumpInsn(IFLT, miss);
+            mv.visitVarInsn(ILOAD, 12); mv.visitInsn(IRETURN); mv.visitLabel(miss);
             return;
         }
         budget--;
@@ -184,9 +184,9 @@ public final class GpuSurfaceEmitter {
     private static void band(MethodVisitor mv, int op, int slot, int scale, float frequency) {
         Label miss = new Label();
         arguments(mv); mv.visitLdcInsn(op); mv.visitLdcInsn(slot); mv.visitLdcInsn(scale); mv.visitLdcInsn(frequency);
-        mv.visitMethodInsn(INVOKESTATIC, BUILD, "band", "(" + ARGS + "IIIF)I", false); mv.visitVarInsn(ISTORE, 11);
-        mv.visitVarInsn(ILOAD, 11); mv.visitJumpInsn(IFLT, miss);
-        mv.visitVarInsn(ILOAD, 11); mv.visitInsn(IRETURN); mv.visitLabel(miss);
+        mv.visitMethodInsn(INVOKESTATIC, BUILD, "band", "(" + ARGS + "IIIF)I", false); mv.visitVarInsn(ISTORE, 12);
+        mv.visitVarInsn(ILOAD, 12); mv.visitJumpInsn(IFLT, miss);
+        mv.visitVarInsn(ILOAD, 12); mv.visitInsn(IRETURN); mv.visitLabel(miss);
     }
 
     /** @param cond condition subtree

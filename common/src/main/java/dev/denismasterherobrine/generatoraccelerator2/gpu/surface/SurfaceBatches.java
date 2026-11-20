@@ -42,10 +42,13 @@ public final class SurfaceBatches {
     public static final LongAdder BATCHES = new LongAdder();
     public static final LongAdder TO_CPU = new LongAdder();
     public static final Lat BATCH_LAT = new Lat();
-    /** {@code -Dgeneratoraccelerator2.gpu.profile=true} records device time per surface kernel, in nanoseconds (unpack, build, pack, heights). */
+    /**
+     * {@code -Dgeneratoraccelerator2.gpu.profile=true} records device time per surface kernel, in nanoseconds (unpack, build, pack,
+     * heights, and the column noise the JavaToGpu build reads).
+     */
     static final boolean PROFILE = Boolean.getBoolean("generatoraccelerator2.gpu.profile");
-    public static final String[] KERNELS = { "sunpack", "sbuild", "spack", "sheights" };
-    public static final LongAdder[] DEVICE_NANOS = { new LongAdder(), new LongAdder(), new LongAdder(), new LongAdder() };
+    public static final String[] KERNELS = { "sunpack", "sbuild", "spack", "sheights", "snoise" };
+    public static final LongAdder[] DEVICE_NANOS = { new LongAdder(), new LongAdder(), new LongAdder(), new LongAdder(), new LongAdder() };
     private static final int CAP = 32;
     /** An all-air section's storage (never written). */
     private static final long[] ZERO_SECTION = new long[256];
@@ -127,6 +130,8 @@ public final class SurfaceBatches {
 
     private final class Slot {
         final long inStore, inMeta, blk, blk0, tops, win, cpar, flag, sstore, smeta, smarks, stops;
+        /** The JavaToGpu build's column samples, or 0 on the legacy kernels. */
+        final long samples;
         final ByteBuffer hStore, hMeta, hTops, hWin, hCpar, hFlag, hSstore, hSmeta, hSmarks, hStops;
         final List<long[]> pins = new ArrayList<>();
         final List<ByteBuffer> pinned = new ArrayList<>();
@@ -146,6 +151,7 @@ public final class SurfaceBatches {
             smeta = cl.createBuffer(context, ClApi.MEM_WRITE_ONLY, (long) CAP * nsec * SurfaceSpec.SECTION_META * 4);
             smarks = cl.createBuffer(context, ClApi.MEM_WRITE_ONLY, (long) CAP * nsec * 64 * 8);
             stops = cl.createBuffer(context, ClApi.MEM_WRITE_ONLY, (long) CAP * 512 * 4);
+            samples = javaProgram == null ? 0 : cl.createBuffer(context, rw, javaProgram.columnNoiseBytes(CAP));
             hStore = pin((long) CAP * nsec * 256 * 8);
             hMeta = pin((long) CAP * nsec * ClEmitter.META * 4);
             hTops = pin((long) CAP * 256 * 4);
@@ -167,8 +173,8 @@ public final class SurfaceBatches {
         }
 
         void release() {
-            for (long m : new long[] { inStore, inMeta, blk, blk0, tops, win, cpar, flag, sstore, smeta, smarks, stops }) {
-                cl.releaseMem(m);
+            for (long m : new long[] { inStore, inMeta, blk, blk0, tops, win, cpar, flag, sstore, smeta, smarks, stops, samples }) {
+                if (m != 0) cl.releaseMem(m);
             }
             for (int i = 0; i < pins.size(); i++) {
                 cl.unpin(hostQueue, pins.get(i)[0], pinned.get(i));
@@ -260,10 +266,11 @@ public final class SurfaceBatches {
         rel(cl.write(queue, s.win, false, 0, s.hWin.flip()));
         rel(cl.write(queue, s.cpar, false, 0, s.hCpar.flip()));
         rel(cl.write(queue, s.flag, false, 0, s.hFlag.flip()));
-        long[] kernels = deviceTimes ? new long[4] : null;
+        long[] kernels = deviceTimes ? new long[javaProgram != null ? 5 : 4] : null;
         if (javaProgram != null) {
             kernel(kernels, 0, javaProgram.unpack(queue, n, s.inStore, s.inMeta, s.blk, s.blk0));
-            kernel(kernels, 1, javaProgram.build(queue, n, s.blk, s.tops, s.win, s.cpar, s.flag));
+            kernel(kernels, 4, javaProgram.noise(queue, n, s.tops, s.win, s.cpar, s.samples));
+            kernel(kernels, 1, javaProgram.build(queue, n, s.blk, s.tops, s.win, s.cpar, s.flag, s.samples));
             kernel(kernels, 2, javaProgram.pack(queue, n, s.blk0, s.blk, s.inMeta, s.sstore, s.smeta, s.smarks));
             kernel(kernels, 3, javaProgram.heights(queue, n, s.blk, s.stops));
         } else {
@@ -383,7 +390,8 @@ public final class SurfaceBatches {
         if (b.kernels != null) {
             // The queue is in order. If the batch's last read completed, its kernels completed too.
             try {
-                long first = b.kernels[0], last = b.kernels[b.kernels.length - 1];
+                // unpack runs first and heights last; the column noise (index 4) runs between them
+                long first = b.kernels[0], last = b.kernels[3];
                 long start = cl.eventTime(first, ClApi.PROFILING_START);
                 queued = start - cl.eventTime(first, ClApi.PROFILING_QUEUED);
                 ran = cl.eventTime(last, ClApi.PROFILING_END) - start;

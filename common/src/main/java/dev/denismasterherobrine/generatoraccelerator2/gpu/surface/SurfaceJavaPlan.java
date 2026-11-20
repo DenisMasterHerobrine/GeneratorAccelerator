@@ -20,7 +20,7 @@ public final class SurfaceJavaPlan {
      * Header indices: 0 height, 1 minY, 2 quart height, 3 biome-window entries, 4 default state,
      * 5 predicate offset, 6 predicate words/biome, 7 biome-info offset, 8 bands offset, 9 band count,
      * 10 seeds offset, 11 snow-offset slot, 12 extern offsets, 13/14/15 surface/secondary/bands noise ids,
-     * 16 condition-noise slots, 17 reserved, 18 biome-use hint, 19 simplex headers,
+     * 16 condition-noise slots, 17 biome count, 18 biome-use hint, 19 simplex headers,
      * 20 packed noise descriptors, 21 condition-noise indices, 22 simplex-factor offset,
      * 23/24 secondary/bands-use hints. Each noise descriptor has permutation offset, octave offset and two octave counts.
      */
@@ -56,10 +56,12 @@ public final class SurfaceJavaPlan {
      * @param rules extern rule operations
      * @param conditions extern condition operations
      * @param parallel parallel palette resize policy
+     * @param biomes number of GPU biome ids
      */
     SurfaceJavaPlan(Ir.Rule root, Map<BlockState, Integer> states, byte[] kinds, byte[] flags, int[] table, List<NoiseSpec> specs,
                     int[] header, int[] slots, int[] gradLo, int[] gradHi, int[] anchors, int[][] simplex, int simplexBase,
-                    double[] inputs, double[] values, SurfaceExtern.JavaForm[] rules, SurfaceExtern.JavaForm[] conditions, boolean parallel) {
+                    double[] inputs, double[] values, SurfaceExtern.JavaForm[] rules, SurfaceExtern.JavaForm[] conditions, boolean parallel,
+                    int biomes) {
         this.root = root; this.states = Map.copyOf(states); this.kinds = kinds.clone(); this.flags = flags.clone();
         this.table = table.clone(); this.gradLo = gradLo.clone(); this.gradHi = gradHi.clone(); this.anchors = anchors.clone();
         this.rules = rules.clone(); this.conditions = conditions.clone(); this.parallel = parallel;
@@ -67,7 +69,7 @@ public final class SurfaceJavaPlan {
         int levels = 0; for (int[] offsets : simplex) levels += offsets.length;
         config = new int[32 + 6 + levels + specs.size() * 4 + slots.length];
         System.arraycopy(header, 0, config, 0, 16);
-        config[16] = slots.length; config[17] = -1;
+        config[16] = slots.length; config[17] = biomes;
         config[18] = biome(root) ? 1 : 0;
         config[19] = 32; config[20] = 38 + levels; config[21] = config[20] + specs.size() * 4; config[22] = specs.size();
         config[23] = secondary(root) ? 1 : 0; config[24] = bands(root) ? 1 : 0;

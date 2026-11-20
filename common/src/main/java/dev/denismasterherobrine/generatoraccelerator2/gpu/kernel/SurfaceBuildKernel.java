@@ -12,8 +12,13 @@ import com.sixik.gpu.api.enums.InlinePolicy;
 public final class SurfaceBuildKernel {
     /** Dimension-specialized column-noise count, supplied through Bindings.constant before frontend lowering. */
     public static int SLOTS;
-    /** Complete private noise scratch length, bound separately because frontend array sizes require a single constant. */
-    public static int SCRATCH_SIZE;
+    /**
+     * Column samples per column in the {@link #noise} buffer past the {@link #SLOTS} rule slots: the secondary surface noise ({@code cfg[14]}),
+     * the clay band offset ({@code cfg[15]}) and the surface depth noise ({@code cfg[13]}).
+     */
+    public static final int EXTRA_SLOTS = 3;
+    /** A column sample {@link #noise} left to the build walk: no noise reaches it. */
+    public static final double MISSING = Double.MAX_VALUE;
     /** Prevents construction. */
     private SurfaceBuildKernel() {}
 
@@ -28,13 +33,71 @@ public final class SurfaceBuildKernel {
      * @param blocks live block ids
      * @param tops input heightmap
      * @param win quart biome window
-     * @param ctx private block context: X,Y,Z,lx,lz,chunk,depth,minSurface,stoneAbove,water,lazyBiome,columnBase,wqx,wqz
-     * @param noise cached column samples followed by readiness flags
+     * @param ctx private block context: X,Y,Z,lx,lz,chunk,depth,minSurface,stoneAbove,water,lazyBiome,columnBase,wqx,wqz,
+     *            column,columns
+     * @param noise the batch's column samples, filled by {@link #noise}
+     * @param seen per surface biome and slot, whether a column of the biome read the slot
      * @return state id or -1 to leave the block unchanged
      */
     @Extern @DeviceFunction
     public static int apply(byte[] perm, double[] oct, int[] cfg, double[] factors, int[] sp, byte[] kind, char[] blocks,
-                            int[] tops, char[] win, @Private int[] ctx, @Private double[] noise) { return -1; }
+                            int[] tops, char[] win, @Private int[] ctx, double[] noise, int[] seen) { return -1; }
+
+    /**
+     * Samples the batch's column noises before {@link #build}: one work-item per column and slot, slot-major, so a warp samples one
+     * noise for 32 neighbouring columns. A column samples the slots columns of its surface biome read before ({@code seen}); the
+     * rest it leaves {@link #MISSING} and the walk samples them, as it sampled them all before. Sampled here, the long fp64 chains
+     * run at full occupancy instead of on one thread per column, which left the device mostly idle on small batches. Each biome
+     * reads a few of the dimension's column noises (Terralith has 66), so sampling all of them costs more than it saves.
+     * Arithmetic is the walk's: {@code sample(spec, x, 0, z)}.
+     * @param perm noise permutations
+     * @param oct noise octave records
+     * @param cfg layout and noise descriptors
+     * @param factors noise normalizations
+     * @param sp surface table (biome zoom seed)
+     * @param tops input heightmap
+     * @param win quart biome windows
+     * @param cpar eight ints per chunk: chunk X/Z first
+     * @param seen per surface biome and slot, whether a column of the biome read the slot
+     * @param out {@code SLOTS + EXTRA_SLOTS} rows of {@code chunks * 256} samples, row {@code slot}, column {@code chunk * 256 + x * 16 + z}
+     * @param chunks active chunk count
+     */
+    @Kernel(compilationProperties = "exact=true;opt=2")
+    public static void noise(byte[] perm, double[] oct, int[] cfg, double[] factors, int[] sp, int[] tops, char[] win, int[] cpar,
+                             int[] seen, double[] out, int chunks) {
+        int g = Gpu.getGlobalId(0), n = chunks * 256;
+        if (g >= n * (SLOTS + EXTRA_SLOTS)) return;
+        int slot = g / n, column = g - slot * n, li = column >> 8, cp = li * 8;
+        int x = cpar[cp] * 16 + ((column >> 4) & 15), z = cpar[cp + 1] * 16 + (column & 15);
+        int spec = slotNoise(cfg, slot);
+        double value = MISSING;
+        if (spec < 0 || spec >= cfg[22]) {
+            // an extra slot whose noise the dimension lacks is never read
+            value = 0.0;
+        } else {
+            // the surface depth noise every column reads
+            boolean need = slot == SLOTS + 2;
+            if (!need) {
+                int[] ctx = new int[17];
+                ctx[5] = li; ctx[12] = cpar[cp] * 4 - 1; ctx[13] = cpar[cp + 1] * 4 - 1;
+                need = seen[zoom(sp, cfg, win, ctx, x, tops[column], z) * (SLOTS + EXTRA_SLOTS) + slot] != 0;
+            }
+            if (need) value = sample(perm, oct, cfg, factors, spec, x, 0.0, z);
+        }
+        out[g] = value;
+    }
+
+    /** @param cfg layout
+     * @param slot column sample slot
+     * @return its noise: a rule slot's, then the secondary ({@code cfg[14]}), bands ({@code cfg[15]}) and depth ({@code cfg[13]}) noises
+     */
+    @DeviceFunction
+    public static int slotNoise(int[] cfg, int slot) {
+        if (slot < SLOTS) return cfg[cfg[21] + slot];
+        if (slot == SLOTS) return cfg[14];
+        if (slot == SLOTS + 1) return cfg[15];
+        return cfg[13];
+    }
 
     /**
      * Builds independent columns, retaining the original air/extension fallback flags.
@@ -49,25 +112,28 @@ public final class SurfaceBuildKernel {
      * @param win quart biome windows
      * @param cpar eight ints per chunk: chunk X/Z and four preliminary heights
      * @param flags CPU-fallback bits per chunk
+     * @param noise column samples from {@link #noise}; the walk fills the missing ones it reads
+     * @param seen per surface biome and slot, whether a column of the biome read the slot; the walk marks the ones it fills
      * @param chunks active chunk count
      */
     @Kernel(compilationProperties = "exact=true;opt=2")
     public static void build(byte[] perm, double[] oct, int[] cfg, double[] factors, int[] sp, byte[] kind, char[] blocks,
-                             int[] tops, char[] win, int[] cpar, int[] flags, int chunks) {
+                             int[] tops, char[] win, int[] cpar, int[] flags, double[] noise, int[] seen, int chunks) {
         int g = Gpu.getGlobalId(0);
         if (g >= chunks * 256) return;
         int li = g >> 8, col = g & 255, lx = col >> 4, lz = col & 15, cp = li * 8;
         int x = cpar[cp] * 16 + lx, z = cpar[cp + 1] * 16 + lz, height = cfg[0], minY = cfg[1];
-        int[] ctx = new int[14];
-        ctx[0] = x; ctx[2] = z; ctx[3] = lx; ctx[4] = lz; ctx[5] = li;
+        int[] ctx = new int[17];
+        ctx[0] = x; ctx[2] = z; ctx[3] = lx; ctx[4] = lz; ctx[5] = li; ctx[14] = g; ctx[15] = chunks * 256;
         ctx[11] = g * height; ctx[12] = cpar[cp] * 4 - 1; ctx[13] = cpar[cp + 1] * 4 - 1;
         int top = tops[g];
         int hb = zoom(sp, cfg, win, ctx, x, top, z);
+        ctx[16] = hb;
         if ((sp[cfg[7] + hb * 2] & 3) != 0) {
             Gpu.atomicOr(GlobalIntPtr.of(flags, li), 1);
             return;
         }
-        double sn = sample(perm, oct, cfg, factors, cfg[13], x, 0.0, z);
+        double sn = columnNoise(perm, oct, cfg, factors, ctx, noise, seen, SLOTS + 2);
         long[] rng = new long[2];
         RngKernel.at(rng, seed(sp, cfg[10] + 2), seed(sp, cfg[10] + 4), x, 0, z);
         double ndv = (double) (RngKernel.next(rng) >>> 11) * (double) 1.110223E-16f;
@@ -77,14 +143,6 @@ public final class SurfaceBuildKernel {
         double a = (double) cpar[cp + 2] + dx * ((double) cpar[cp + 3] - (double) cpar[cp + 2]);
         double b = (double) cpar[cp + 4] + dx * ((double) cpar[cp + 5] - (double) cpar[cp + 4]);
         ctx[7] = NoiseKernel.floor(a + dz * (b - a)) + depth - 8;
-        double[] noise = new double[SCRATCH_SIZE];
-        for (int i = 0; i < SLOTS + 2; i++) {
-            noise[SLOTS + 2 + i] = 0.0;
-            if (i < SLOTS && cfg[cfg[21] + i] == cfg[13]) {
-                noise[i] = sn;
-                noise[SLOTS + 2 + i] = 1.0;
-            }
-        }
         int above = 0, water = Integer.MIN_VALUE;
         for (int y = top; y >= minY; y--) {
             int id = y < minY + height ? blocks[g * height + y - minY] : 0;
@@ -96,7 +154,7 @@ public final class SurfaceBuildKernel {
                 if (id == cfg[4]) {
                     ctx[1] = y; ctx[8] = above; ctx[9] = water;
                     ctx[10] = -1;
-                    int state = apply(perm, oct, cfg, factors, sp, kind, blocks, tops, win, ctx, noise);
+                    int state = apply(perm, oct, cfg, factors, sp, kind, blocks, tops, win, ctx, noise, seen);
                     if (state >= 0) {
                         blocks[g * height + y - minY] = (char) state;
                         if (kind[state] == 0) Gpu.atomicOr(GlobalIntPtr.of(flags, li), 2);
@@ -188,27 +246,30 @@ public final class SurfaceBuildKernel {
     }
 
     /**
-     * Reads or lazily fills one column-only noise slot; readiness uses the second half of the same private scratch.
+     * The column's sample of a slot: {@link #noise}'s, or sampled here when it left the slot missing, then kept for the column's
+     * later blocks and marked seen for its surface biome, so later batches sample it in {@link #noise}. Marks are plain stores of 1;
+     * racing columns store the same value.
      * @param perm noise permutations
      * @param oct octave data
      * @param cfg dimension layout
      * @param factors normalization factors
-     * @param ctx private column context
-     * @param noise private samples and readiness flags
+     * @param ctx private column context: column, column count and surface biome at 14, 15 and 16
+     * @param noise the batch's column samples
+     * @param seen per surface biome and slot, whether a column of the biome read the slot
      * @param slot column sample slot
-     * @param spec noise descriptor index
-     * @return cached FP64 value
+     * @return FP64 value of {@code sample(noise, x, 0, z)}
      */
     @DeviceFunction
-    public static double columnNoise(byte[] perm, double[] oct, int[] cfg, double[] factors, @Private int[] ctx,
-                                     @Private double[] noise, int slot, int spec) {
-        if (noise[SLOTS + 2 + slot] == 0.0) {
-            double value = sample(perm, oct, cfg, factors, spec, ctx[0], 0.0, ctx[2]);
-            noise[slot] = value;
-            noise[SLOTS + 2 + slot] = 1.0;
-            return value;
+    public static double columnNoise(byte[] perm, double[] oct, int[] cfg, double[] factors, @Private int[] ctx, double[] noise,
+                                     int[] seen, int slot) {
+        int at = slot * ctx[15] + ctx[14];
+        double value = noise[at];
+        if (value == MISSING) {
+            value = sample(perm, oct, cfg, factors, slotNoise(cfg, slot), ctx[0], 0.0, ctx[2]);
+            noise[at] = value;
+            seen[ctx[16] * (SLOTS + EXTRA_SLOTS) + slot] = 1;
         }
-        return noise[slot];
+        return value;
     }
 
     /** @param sp surface data
@@ -339,7 +400,8 @@ public final class SurfaceBuildKernel {
      * @param tops original heightmap
      * @param win biome windows
      * @param ctx private block context and lazy biome cache
-     * @param noise private lazily filled column noise cache
+     * @param noise the batch's column samples
+     * @param seen per surface biome and slot, whether a column of the biome read the slot
      * @param op predicate opcode
      * @param a first operand
      * @param b second operand
@@ -351,13 +413,13 @@ public final class SurfaceBuildKernel {
      */
     @DeviceFunction
     public static boolean test(byte[] perm, double[] oct, int[] cfg, double[] factors, int[] sp, byte[] kind, char[] blocks,
-                               int[] tops, char[] win, @Private int[] ctx, @Private double[] noise,
+                               int[] tops, char[] win, @Private int[] ctx, double[] noise, int[] seen,
                                int op, int a, int b, int c, int d, double lo, double hi) {
         int y = ctx[1], depth = ctx[6];
         if (op == 0) {
             return ((sp[cfg[5] + biome(sp, cfg, win, ctx) * cfg[6] + (a >> 5)] >>> (a & 31)) & 1) != 0;
         } else if (op == 1) {
-            double value = columnNoise(perm, oct, cfg, factors, ctx, noise, a, cfg[cfg[21] + a]);
+            double value = columnNoise(perm, oct, cfg, factors, ctx, noise, seen, a);
             return value >= lo && value <= hi;
         } else if (op == 2) {
             if (y <= a) return true;
@@ -386,7 +448,7 @@ public final class SurfaceBuildKernel {
                 stone = y - bottom + 1;
             }
             int secondary = 0;
-            if (c != 0) secondary = (int) (0.0 + ((columnNoise(perm, oct, cfg, factors, ctx, noise, SLOTS, cfg[14]) - -1.0)
+            if (c != 0) secondary = (int) (0.0 + ((columnNoise(perm, oct, cfg, factors, ctx, noise, seen, SLOTS) - -1.0)
                 / (1.0 - -1.0)) * ((double) c - 0.0));
             return stone <= 1 + a + (b != 0 ? depth : 0) + secondary;
         } else if (op == 6) {
@@ -423,7 +485,8 @@ public final class SurfaceBuildKernel {
      * @param tops heightmap
      * @param win biome windows
      * @param ctx private block context
-     * @param noise private column samples
+     * @param noise the batch's column samples
+     * @param seen per surface biome and slot, whether a column of the biome read the slot
      * @param op zero for vanilla, one for compat bands
      * @param slot extern table slot
      * @param scale compat noise multiplier
@@ -432,10 +495,10 @@ public final class SurfaceBuildKernel {
      */
     @DeviceFunction
     public static int band(byte[] perm, double[] oct, int[] cfg, double[] factors, int[] sp, byte[] kind, char[] blocks,
-                           int[] tops, char[] win, @Private int[] ctx, @Private double[] noise,
+                           int[] tops, char[] win, @Private int[] ctx, double[] noise, int[] seen,
                            int op, int slot, int scale, float frequency) {
         if (op == 0) {
-            int shift = (int) round(columnNoise(perm, oct, cfg, factors, ctx, noise, SLOTS + 1, cfg[15]) * 4.0);
+            int shift = (int) round(columnNoise(perm, oct, cfg, factors, ctx, noise, seen, SLOTS + 1) * 4.0);
             return sp[cfg[8] + (ctx[1] + shift + cfg[9]) % cfg[9]];
         }
         double v = sample(perm, oct, cfg, factors, cfg[14], (double) ((float) ctx[0] * frequency), 0.0,

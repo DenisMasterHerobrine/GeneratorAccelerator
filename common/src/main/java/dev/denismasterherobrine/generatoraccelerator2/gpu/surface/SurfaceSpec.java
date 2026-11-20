@@ -476,7 +476,7 @@ public final class SurfaceSpec {
         return new SurfaceJavaPlan(program.root, stateIds, kinds, flags, table, noiseSpecs,
             new int[] {height, minY, quartsY, windowInts, defaultId, tPred, predWords, tInfo, tBands, nbands, tSeed, tSnow, tExt,
                 surfaceNoise, secondaryNoise, bandsNoise}, slotSpec, gradLo, gradHi, anchorY, simplexLevels, tSimplex,
-            simplexInput, simplexValue, javaRules, javaConds, PARALLEL_RESIZE);
+            simplexInput, simplexValue, javaRules, javaConds, PARALLEL_RESIZE, biomes.size());
     }
 
     /** The height offset of the temperature's snow line. Tectonic's offset when its biome mixin is the change GA2 handles, else 0. */

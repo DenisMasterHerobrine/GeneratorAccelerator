@@ -174,16 +174,17 @@ public class PackagedCompilerSmoke {
         }
         String surfaceOwner = SurfaceBuildKernel.class.getName().replace('.', '/');
         String sectionOwner = SurfaceSectionKernel.class.getName().replace('.', '/');
-        String surfaceCallback = "([B[D[I[D[I[B[C[I[C[I[D)I";
+        String surfaceCallback = "([B[D[I[D[I[B[C[I[C[I[D[I)I";
         var surfaceUnit = new AsmJit.Unit(source, Map.of(), List.of(
-            AsmJit.Entry.of(surfaceOwner, "build", "([B[D[I[D[I[B[C[I[C[I[II)V"),
+            AsmJit.Entry.of(surfaceOwner, "build", "([B[D[I[D[I[B[C[I[C[I[I[D[II)V"),
             AsmJit.Entry.of(sectionOwner, "unpack", "([J[I[C[CII)V"),
             AsmJit.Entry.of(sectionOwner, "pack", "([C[C[I[B[J[I[JII)V"),
-            AsmJit.Entry.of(sectionOwner, "heights", "([C[B[IIII)V")),
-            Bindings.none().constant(surfaceOwner, "SLOTS", 3).constant(surfaceOwner, "SCRATCH_SIZE", 10),
+            AsmJit.Entry.of(sectionOwner, "heights", "([C[B[IIII)V"),
+            AsmJit.Entry.of(surfaceOwner, "noise", "([B[D[I[D[I[I[C[I[I[DI)V")),
+            Bindings.none().constant(surfaceOwner, "SLOTS", 3),
             Links.none().redirect(surfaceOwner, "apply", surfaceCallback, probeOwner, "surfaceValue", surfaceCallback));
         var surfaceArtifact = JavaToGpuCompiler.compile(surfaceUnit, new Target("opencl", "smoke", "gpu", Features.FP64, 0, 1));
-        if (surfaceArtifact.kernel("build").params().size() != 23 || surfaceArtifact.kernel("pack").params().size() != 16
+        if (surfaceArtifact.kernel("build").params().size() != 27 || surfaceArtifact.kernel("pack").params().size() != 16
             || surfaceArtifact.kernel("pack").reqdWorkGroup()[0] != 256) throw new AssertionError("Missing packaged surface ABI");
         System.out.println("Packaged compiler OK: all migrated stages including surface and cellular externs, opt=" + artifact.optimizationLevel());
     }
@@ -259,12 +260,12 @@ public class PackagedCompilerSmoke {
         return CertifiedMathKernel.rounded((double) (root + x + y + z));
     }
 
-    /** @param perm permutations @param oct octave data @param cfg layout @param factors noise factors @param sp surface table @param kind state kinds @param blocks ids @param tops heights @param win biomes @param ctx private context @param noise private column cache @return smoke-only rule reaching the full surface library */
+    /** @param perm permutations @param oct octave data @param cfg layout @param factors noise factors @param sp surface table @param kind state kinds @param blocks ids @param tops heights @param win biomes @param ctx private context @param noise the batch's column samples @param seen seen-slot marks @return smoke-only rule reaching the full surface library */
     @DeviceFunction
     public static int surfaceValue(byte[] perm, double[] oct, int[] cfg, double[] factors, int[] sp, byte[] kind, char[] blocks,
-                                    int[] tops, char[] win, @Private int[] ctx, @Private double[] noise) {
-        if (SurfaceBuildKernel.test(perm, oct, cfg, factors, sp, kind, blocks, tops, win, ctx, noise, 10, 0, 0, 0, 0, 0, 1)) {
-            return SurfaceBuildKernel.band(perm, oct, cfg, factors, sp, kind, blocks, tops, win, ctx, noise, 0, 0, 0, 0);
+                                    int[] tops, char[] win, @Private int[] ctx, double[] noise, int[] seen) {
+        if (SurfaceBuildKernel.test(perm, oct, cfg, factors, sp, kind, blocks, tops, win, ctx, noise, seen, 10, 0, 0, 0, 0, 0, 1)) {
+            return SurfaceBuildKernel.band(perm, oct, cfg, factors, sp, kind, blocks, tops, win, ctx, noise, seen, 0, 0, 0, 0);
         }
         return -1;
     }

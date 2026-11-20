@@ -2,6 +2,7 @@ package dev.denismasterherobrine.generatoraccelerator2.gpu.codegen;
 
 import static org.junit.jupiter.api.Assertions.*;
 import com.sixik.gpu.frontend.asm.AsmJit;
+import dev.denismasterherobrine.generatoraccelerator2.gpu.kernel.SurfaceBuildKernel;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.surface.SurfaceSpec;
 import dev.denismasterherobrine.generatoraccelerator2.testutil.TerrainHarness;
 import java.util.List;
@@ -38,16 +39,27 @@ class SurfaceBuildKernelTest {
         for (int pass = 0; pass < 2; pass++) {
             char[] blocks = new char[256 * height + 3]; Arrays.fill(blocks, (char) 1);
             blocks[blocks.length - 1] = 65535;
+            int[] cpar = {-1874999, 1874999, 64, 68, 61, 71, 0, 0};
+            // the column noise first, for every column and slot, as the batch launches it
+            var noiseKernel = result.kernels().get(4);
+            assertEquals("noise", noiseKernel.entry().name());
+            int slots = plan.config[16] + SurfaceBuildKernel.EXTRA_SLOTS, nf = noiseKernel.function();
+            double[] samples = new double[256 * slots];
+            int[] seen = new int[plan.config[17] * slots];
+            if (pass == 1) nf = optimized.newIndexOf(nf);
+            var sampled = Interpreter.run(pass == 0 ? result.module() : optimized.module(), nf, NdRange.of1D(samples.length),
+                Interpreter.Options.DEFAULT, new Object[]{plan.noises.permutations(), plan.noises.octaves(), plan.config, plan.factors, plan.table, tops, window, cpar, seen, samples, 1});
+            assertTrue(sampled.isOk(), sampled.diagnostics().toString());
             int fn = result.kernels().get(0).function(); if (pass == 1) fn = optimized.newIndexOf(fn);
             var run = Interpreter.run(pass == 0 ? result.module() : optimized.module(), fn, NdRange.of1D(1), Interpreter.Options.DEFAULT,
                 new Object[]{plan.noises.permutations(), plan.noises.octaves(), plan.config, plan.factors, plan.table, plan.kinds,
-                    blocks, tops, window, new int[]{-1874999, 1874999, 64, 68, 61, 71, 0, 0}, new int[1], 1});
+                    blocks, tops, window, cpar, new int[1], samples, seen, 1});
             assertTrue(run.isOk(), run.diagnostics().toString());
             if (pass == 0) expected = blocks; else assertArrayEquals(expected, blocks);
             assertEquals(65535, blocks[blocks.length - 1]);
         }
         var compiled = JavaToGpuCompiler.compile(unit, JavaToGpuCompilerTest.TARGET);
-        assertEquals(4, compiled.kernels().size());
+        assertEquals(5, compiled.kernels().size());
         assertEquals(0, compiled.kernel("build").localMemoryBytes());
         assertTrue(compiled.program().source().contains("atomic_cmpxchg"));
     }
