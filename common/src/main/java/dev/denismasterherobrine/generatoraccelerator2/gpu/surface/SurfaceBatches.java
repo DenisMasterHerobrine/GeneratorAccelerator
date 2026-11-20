@@ -176,8 +176,14 @@ public final class SurfaceBatches {
         }
     }
 
-    /** {@code kernels}: the batch's kernel launches while profiling, else null. */
-    private record Batch(Slot slot, List<Request> reqs, long event, long launched, long[] kernels) {}
+    /**
+     * {@code kernels}: the batch's kernel launches while the queue records device times, else null. {@code slotWait}: its chunks'
+     * summed wait from request to launch.
+     */
+    private record Batch(Slot slot, List<Request> reqs, long event, long launched, long[] kernels, long slotWait) {}
+
+    /** Device times are read from the batches' kernels ({@code GpuDevice.DEVICE_TIME} or profiling), until the driver refuses them. */
+    private static volatile boolean deviceTimes = PROFILE || dev.denismasterherobrine.generatoraccelerator2.gpu.runtime.GpuDevice.DEVICE_TIME;
 
     /** GPU thread. Collects finished batches and launches new ones. Returns how long the thread may sleep (as {@code GpuDevice.Pump}). */
     public long pump(long now) {
@@ -241,6 +247,8 @@ public final class SurfaceBatches {
     // JIT compiles their loops while they run. The compile then holds one loop, not the whole launch or finish.
 
     private void launch(Slot s, List<Request> reqs) {
+        // from here: the driver may run the first commands while the later ones are still being enqueued
+        long launched = System.nanoTime();
         int n = reqs.size();
         pack(s, reqs);
         if (spin != null) {
@@ -252,7 +260,7 @@ public final class SurfaceBatches {
         rel(cl.write(queue, s.win, false, 0, s.hWin.flip()));
         rel(cl.write(queue, s.cpar, false, 0, s.hCpar.flip()));
         rel(cl.write(queue, s.flag, false, 0, s.hFlag.flip()));
-        long[] kernels = PROFILE ? new long[4] : null;
+        long[] kernels = deviceTimes ? new long[4] : null;
         if (javaProgram != null) {
             kernel(kernels, 0, javaProgram.unpack(queue, n, s.inStore, s.inMeta, s.blk, s.blk0));
             kernel(kernels, 1, javaProgram.build(queue, n, s.blk, s.tops, s.win, s.cpar, s.flag));
@@ -267,7 +275,11 @@ public final class SurfaceBatches {
         rel(cl.read(queue, s.smarks, false, 0, s.hSmarks.clear().limit(n * nsec * 64 * 8)));
         long ev = cl.read(queue, s.stops, false, 0, s.hStops.clear().limit(n * 512 * 4));
         cl.wakeOnComplete(ev);
-        inflight.add(new Batch(s, reqs, ev, System.nanoTime(), kernels));
+        long slotWait = 0;
+        for (Request q : reqs) {
+            slotWait += launched - q.since;
+        }
+        inflight.add(new Batch(s, reqs, ev, launched, kernels, slotWait));
         BATCHES.increment();
     }
 
@@ -364,15 +376,32 @@ public final class SurfaceBatches {
     }
 
     private void finish(Batch b) {
-        BATCH_LAT.since(b.launched);
+        long total = System.nanoTime() - b.launched;
+        BATCH_LAT.add(total);
         cl.releaseEvent(b.event);
+        long queued = -1, ran = -1;
         if (b.kernels != null) {
             // The queue is in order. If the batch's last read completed, its kernels completed too.
-            for (int i = 0; i < b.kernels.length; i++) {
-                DEVICE_NANOS[i].add(cl.eventNanos(b.kernels[i]));
-                rel(b.kernels[i]);
+            try {
+                long first = b.kernels[0], last = b.kernels[b.kernels.length - 1];
+                long start = cl.eventTime(first, ClApi.PROFILING_START);
+                queued = start - cl.eventTime(first, ClApi.PROFILING_QUEUED);
+                ran = cl.eventTime(last, ClApi.PROFILING_END) - start;
+                if (PROFILE) {
+                    for (int i = 0; i < b.kernels.length; i++) {
+                        DEVICE_NANOS[i].add(cl.eventNanos(b.kernels[i]));
+                    }
+                }
+            } catch (RuntimeException e) {
+                deviceTimes = false;
+                queued = ran = -1;
+                dev.denismasterherobrine.generatoraccelerator2.gpu.runtime.GpuDevice.deviceTimesRefused(e);
+            }
+            for (long k : b.kernels) {
+                rel(k);
             }
         }
+        SurfaceTimeline.RUN.add(System.currentTimeMillis(), b.reqs.size(), b.slotWait, total, queued, ran);
         Slot s = b.slot;
         var fl = s.hFlag.clear().asIntBuffer();
         var st = s.hSstore.clear().asLongBuffer();

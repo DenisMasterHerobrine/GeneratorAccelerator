@@ -383,6 +383,15 @@ public final class LwjglCl implements ClApi {
     }
 
     @Override
+    public long eventTime(long event, int what) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            LongBuffer t = stack.mallocLong(1);
+            check(clGetEventProfilingInfo(event, what, t, null), "profiling info");
+            return t.get(0);
+        }
+    }
+
+    @Override
     public void flush(long queue) {
         check(clFlush(queue), "clFlush");
     }

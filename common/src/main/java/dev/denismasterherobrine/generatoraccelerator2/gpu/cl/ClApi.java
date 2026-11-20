@@ -118,6 +118,17 @@ public interface ClApi {
     /** Device time of a finished event (needs a profiling queue). */
     long eventNanos(long event);
 
+    /** What {@link #eventTime} reads (OpenCL's values): when the command was enqueued, started and ended. */
+    int PROFILING_QUEUED = 0x1280, PROFILING_START = 0x1282, PROFILING_END = 0x1283;
+
+    /**
+     * One timestamp of a finished event, in nanoseconds of the device's clock (needs a profiling queue). Only differences between
+     * timestamps of one device mean anything.
+     * @param event finished event
+     * @param what {@link #PROFILING_QUEUED}, {@link #PROFILING_START} or {@link #PROFILING_END}
+     */
+    long eventTime(long event, int what);
+
     void flush(long queue);
 
     void finish(long queue);

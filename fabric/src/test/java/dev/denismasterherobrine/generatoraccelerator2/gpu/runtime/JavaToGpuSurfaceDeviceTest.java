@@ -401,6 +401,9 @@ class JavaToGpuSurfaceDeviceTest {
             } finally { device.cl.finish(device.queue); batches.close(); }
         }
         assertTrue(built > 0, "all test sites used CPU fallback");
-        System.out.println("JavaToGpu complete surface: seed=" + seed + " chunks=" + built);
+        // the main queue records device times by default: the minute's batches have their queue wait and kernel time
+        var minutes = dev.denismasterherobrine.generatoraccelerator2.gpu.surface.SurfaceTimeline.RUN.lines(System.currentTimeMillis(), java.time.ZoneId.systemDefault());
+        assertTrue(minutes.stream().anyMatch(l -> l.contains("queued on the device")), "no device times: " + minutes);
+        System.out.println("JavaToGpu complete surface: seed=" + seed + " chunks=" + built + "\n" + String.join("\n", minutes));
     }
 }

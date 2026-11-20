@@ -12,6 +12,7 @@ import dev.denismasterherobrine.generatoraccelerator2.gpu.runtime.GpuRuntime;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.runtime.GpuWorldgen;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.runtime.SelfTest;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.surface.SurfaceBatches;
+import dev.denismasterherobrine.generatoraccelerator2.gpu.surface.SurfaceTimeline;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.gpu.GeneratorPickerAccessor;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.scheduling.ChunkAccessAccessor;
 import dev.denismasterherobrine.generatoraccelerator2.platform.Names;
@@ -425,6 +426,11 @@ public final class Gpu {
             ? String.format(Locale.ROOT, "  done by the CPU while the GPU was behind: biomes %,d, blocks %,d, surfaces %,d",
                 GpuWorldgen.SHARED_BIOMES.sum(), GpuWorldgen.SHARED_BLOCKS.sum(), GpuWorldgen.SHARED_SURFACES.sum())
             : "  sharing with the CPU: off (-Dgeneratoraccelerator2.gpu.share=false)");
+        List<String> minutes = SurfaceTimeline.RUN.lines(System.currentTimeMillis(), java.time.ZoneId.systemDefault());
+        if (!minutes.isEmpty()) {
+            out.add("  surface batches by minute (" + (GpuDevice.DEVICE_TIME ? "device times on" : "device times off: -Dgeneratoraccelerator2.gpu.deviceTime=false") + "):");
+            out.addAll(minutes);
+        }
         // Surface kernel device time, collected with -Dgeneratoraccelerator2.gpu.profile=true.
         LongAdder[] surfaceNanos = SurfaceBatches.DEVICE_NANOS;
         if (surfaceNanos[1].sum() > 0) {

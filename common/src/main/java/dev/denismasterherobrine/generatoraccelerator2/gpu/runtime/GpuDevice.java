@@ -26,6 +26,23 @@ public final class GpuDevice {
         long pump(long now);
     }
 
+    /**
+     * {@code -Dgeneratoraccelerator2.gpu.deviceTime=false} turns off the device timestamps of the main {@link #queue} (on by default).
+     * With them, {@code /ga2 gpu} splits each minute's surface batches into time queued on the device and time in the kernels: whether
+     * answers got slower because the device itself did.
+     */
+    public static final boolean DEVICE_TIME = Boolean.parseBoolean(System.getProperty("generatoraccelerator2.gpu.deviceTime", "true"));
+
+    /** Logs once that the driver gave no device times; the batches then go on without them. */
+    public static void deviceTimesRefused(RuntimeException e) {
+        if (!deviceTimesRefused) {
+            deviceTimesRefused = true;
+            LOGGER.warn("GPU device times unavailable ({}), /ga2 gpu shows surface batches without them", e.toString());
+        }
+    }
+
+    private static volatile boolean deviceTimesRefused;
+
     public final ClApi cl;
     public final ClDeviceInfo info;
     public final long context;
@@ -64,7 +81,7 @@ public final class GpuDevice {
         this.info = info;
         this.binding = binding;
         this.context = cl.createContext(info.platform(), info.device());
-        this.queue = cl.createQueue(context, info.device(), Boolean.getBoolean("generatoraccelerator2.gpu.profile"));
+        this.queue = cl.createQueue(context, info.device(), DEVICE_TIME || Boolean.getBoolean("generatoraccelerator2.gpu.profile"));
         // -Dgeneratoraccelerator2.gpu.sideQueue=false uses one queue for everything (for comparisons).
         this.sideQueue = Boolean.parseBoolean(System.getProperty("generatoraccelerator2.gpu.sideQueue", "true"))
             ? cl.createQueue(context, info.device(), Boolean.getBoolean("generatoraccelerator2.gpu.profile")) : queue;

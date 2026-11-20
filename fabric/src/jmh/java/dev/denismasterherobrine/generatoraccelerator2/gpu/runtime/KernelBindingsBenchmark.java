@@ -115,6 +115,8 @@ public class KernelBindingsBenchmark {
         /** Unused by argument-dispatch benchmarks. */
         public long eventNanos(long event) { return 0; }
         /** Unused by argument-dispatch benchmarks. */
+        public long eventTime(long event, int what) { return 0; }
+        /** Unused by argument-dispatch benchmarks. */
         public void flush(long queue) {}
         /** Unused by argument-dispatch benchmarks. */
         public void finish(long queue) {}
