@@ -38,6 +38,13 @@ public final class GpuSurfaceEmitter {
      * @return five library entries and their generated rule helpers
      */
     public static AsmJit.Unit lower(SurfaceJavaPlan plan) {
+        return unit(rules(plan), plan.config[16]);
+    }
+
+    /** @param plan resolved dimension plan
+     * @return the generated class of the dimension's rules and conditions, entry {@code apply}
+     */
+    public static ClassNode rules(SurfaceJavaPlan plan) {
         var emitter = new GpuSurfaceEmitter(plan);
         emitter.node.visit(V21, ACC_PUBLIC | ACC_FINAL | ACC_SUPER, OWNER, null, "java/lang/Object", null);
         emitter.node.visitSource("ga2/surface/java-to-gpu", null);
@@ -45,13 +52,24 @@ public final class GpuSurfaceEmitter {
         MethodVisitor mv = emitter.method("apply", RULE);
         call(mv, root, RULE); mv.visitInsn(IRETURN); emitter.end(mv);
         emitter.node.visitEnd();
-        return new AsmJit.Unit(ClassSource.of(SurfaceBuildKernel.class.getClassLoader()), Map.of(OWNER, emitter.node), List.of(
+        return emitter.node;
+    }
+
+    /**
+     * The five library entries over a generated rules class: what {@link #lower} compiles. A captured class
+     * ({@code SurfaceCapture}) replays through it without the dimension's mods.
+     * @param rules generated class from {@link #rules}
+     * @param slots the dimension's condition-noise slots ({@code config[16]})
+     * @return compilable unit
+     */
+    public static AsmJit.Unit unit(ClassNode rules, int slots) {
+        return new AsmJit.Unit(ClassSource.of(SurfaceBuildKernel.class.getClassLoader()), Map.of(OWNER, rules), List.of(
             AsmJit.Entry.of(BUILD, "build", "([B[D[I[D[I[B[C[I[C[I[I[D[II)V"),
             AsmJit.Entry.of(SECTION, "unpack", "([J[I[C[CII)V"),
             AsmJit.Entry.of(SECTION, "pack", "([C[C[I[B[J[I[JII)V"),
             AsmJit.Entry.of(SECTION, "heights", "([C[B[IIII)V"),
             AsmJit.Entry.of(BUILD, "noise", "([B[D[I[D[I[I[C[I[I[DI)V")),
-            Bindings.none().constant(BUILD, "SLOTS", plan.config[16]),
+            Bindings.none().constant(BUILD, "SLOTS", slots),
             Links.none().redirect(BUILD, "apply", RULE, OWNER, "apply", RULE));
     }
 

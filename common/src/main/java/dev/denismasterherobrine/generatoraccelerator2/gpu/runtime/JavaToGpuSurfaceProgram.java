@@ -5,8 +5,11 @@ import dev.denismasterherobrine.generatoraccelerator2.gpu.codegen.GpuSurfaceEmit
 import dev.denismasterherobrine.generatoraccelerator2.gpu.codegen.JavaToGpuCompiler;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.kernel.SurfaceBuildKernel;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.kernel.SurfaceSectionKernel;
+import dev.denismasterherobrine.generatoraccelerator2.gpu.surface.SurfaceCapture;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.surface.SurfaceJavaPlan;
 import java.nio.ByteBuffer;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.tree.ClassNode;
 
 /** Owns five compiled surface entries and their immutable tables. All batch buffers and queues are borrowed. */
 public final class JavaToGpuSurfaceProgram implements AutoCloseable {
@@ -35,28 +38,68 @@ public final class JavaToGpuSurfaceProgram implements AutoCloseable {
      * @throws RuntimeException for invalid layout or compiler/driver failure
      */
     public JavaToGpuSurfaceProgram(GpuDevice device, SurfaceJavaPlan plan) {
+        this(device, GpuSurfaceEmitter.rules(plan), Tables.of(plan));
+    }
+
+    /**
+     * The program's primitive tables, as uploaded: noise permutations and octaves, layout, factors, the seed-dependent surface
+     * table, state kinds and heightmap/fluid flags.
+     */
+    public record Tables(byte[] perm, double[] oct, int[] config, double[] factors, int[] table, byte[] kinds, byte[] flags,
+                         boolean parallel) {
+        /** @param plan resolved dimension plan
+         * @return its tables
+         */
+        public static Tables of(SurfaceJavaPlan plan) {
+            return new Tables(plan.noises.permutations(), plan.noises.octaves(), plan.config, plan.factors, plan.table, plan.kinds,
+                plan.flags, plan.parallel);
+        }
+    }
+
+    /** The generated rules class as class-file bytes, kept for {@code SurfaceCapture} only while one is armed, else null. */
+    private final byte[] rulesClass;
+    /** The uploaded tables. */
+    private final Tables data;
+
+    /**
+     * Compiles a generated rules class over the tables. The plan's constructor goes through here, and so does a replay of a
+     * captured program.
+     * @param device existing GA2 OpenCL device
+     * @param rules generated class ({@link GpuSurfaceEmitter#rules})
+     * @param t tables
+     * @throws RuntimeException for invalid layout or compiler/driver failure
+     */
+    public JavaToGpuSurfaceProgram(GpuDevice device, ClassNode rules, Tables t) {
         this.cl = device.cl;
-        this.height = plan.config[0]; this.minY = plan.config[1]; this.window = plan.config[3]; this.sections = height / 16;
-        this.columnSlots = plan.config[16] + SurfaceBuildKernel.EXTRA_SLOTS;
+        this.data = t;
+        this.height = t.config[0]; this.minY = t.config[1]; this.window = t.config[3]; this.sections = height / 16;
+        this.columnSlots = t.config[16] + SurfaceBuildKernel.EXTRA_SLOTS;
+        if (SurfaceCapture.ARMED) {
+            // before the compiler sees the tree
+            ClassWriter writer = new ClassWriter(0);
+            rules.accept(writer);
+            rulesClass = writer.toByteArray();
+        } else {
+            rulesClass = null;
+        }
         var limits = cl.limits(device.info.device());
-        var artifact = JavaToGpuCompiler.compileForDevice(GpuSurfaceEmitter.lower(plan), device.info, limits);
+        var artifact = JavaToGpuCompiler.compileForDevice(GpuSurfaceEmitter.unit(rules, t.config[16]), device.info, limits);
         program = new JavaToGpuProgram(device, artifact, "", limits);
         try {
             unpack = program.kernel("unpack"); build = program.kernel("build"); pack = program.kernel("pack"); heights = program.kernel("heights");
             noise = program.kernel("noise");
-            int marks = Math.multiplyExact(Math.max(1, plan.config[17]), columnSlots);
+            int marks = Math.multiplyExact(Math.max(1, t.config[17]), columnSlots);
             seen = cl.createBuffer(device.context, ClApi.MEM_READ_WRITE, GpuWorldgen.ints(new int[marks]));
             noise.buffer(8, seen, marks); build.buffer(12, seen, marks);
-            byte[] perm = plan.noises.permutations(); double[] oct = plan.noises.octaves();
-            upload(device.context, 0, GpuWorldgen.bytes(perm), perm.length);
-            upload(device.context, 1, GpuWorldgen.doubles(oct), oct.length);
-            upload(device.context, 2, GpuWorldgen.ints(plan.config), plan.config.length);
-            upload(device.context, 3, GpuWorldgen.doubles(plan.factors), plan.factors.length);
-            upload(device.context, 4, GpuWorldgen.ints(plan.table), plan.table.length);
-            upload(device.context, 5, GpuWorldgen.bytes(plan.kinds), plan.kinds.length);
-            tables[6] = cl.createBuffer(device.context, ClApi.MEM_READ_ONLY, GpuWorldgen.bytes(plan.flags));
-            pack.buffer(3, tables[6], plan.flags.length); heights.buffer(1, tables[6], plan.flags.length);
-            pack.i32(7, height); pack.i32(8, plan.parallel ? 1 : 0);
+            upload(device.context, 0, GpuWorldgen.bytes(t.perm), t.perm.length);
+            upload(device.context, 1, GpuWorldgen.doubles(t.oct), t.oct.length);
+            upload(device.context, 2, GpuWorldgen.ints(t.config), t.config.length);
+            upload(device.context, 3, GpuWorldgen.doubles(t.factors), t.factors.length);
+            upload(device.context, 4, GpuWorldgen.ints(t.table), t.table.length);
+            upload(device.context, 5, GpuWorldgen.bytes(t.kinds), t.kinds.length);
+            tables[6] = cl.createBuffer(device.context, ClApi.MEM_READ_ONLY, GpuWorldgen.bytes(t.flags));
+            pack.buffer(3, tables[6], t.flags.length); heights.buffer(1, tables[6], t.flags.length);
+            pack.i32(7, height); pack.i32(8, t.parallel ? 1 : 0);
             unpack.i32(5, height); heights.i32(4, height); heights.i32(5, minY);
         } catch (RuntimeException | Error failure) {
             close();
@@ -79,6 +122,12 @@ public final class JavaToGpuSurfaceProgram implements AutoCloseable {
      * @return bytes of the column-sample buffer {@link #noise} fills and {@link #build} reads
      */
     public long columnNoiseBytes(int chunks) { return (long) chunks * 256 * columnSlots * 8; }
+
+    /** @return the generated rules class bytes while a capture is armed, else null */
+    public byte[] rulesClass() { return rulesClass; }
+
+    /** @return the uploaded tables */
+    public Tables data() { return data; }
 
     /**
      * Samples every column noise of the batch; launch before {@link #build} on the same in-order queue.

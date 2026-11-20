@@ -66,6 +66,12 @@ public final class SurfaceBatches {
     private final long perm, od, oi, of, table;
     /** Owned JavaToGpu program, or null for the legacy kernel handles below. */
     private final JavaToGpuSurfaceProgram javaProgram;
+    /**
+     * The armed capture of this dimension's batches ({@link SurfaceCapture}), or null. Opened at the first batch launched, so a
+     * dispatcher that never launches one does not take the game's only capture.
+     */
+    private SurfaceCapture capture;
+    private boolean captureTried;
     private final Runnable wake;
     private final ConcurrentLinkedQueue<Request> incoming = new ConcurrentLinkedQueue<>();
     private final ArrayDeque<Request> pending = new ArrayDeque<>();
@@ -257,6 +263,13 @@ public final class SurfaceBatches {
         long launched = System.nanoTime();
         int n = reqs.size();
         pack(s, reqs);
+        if (!captureTried && javaProgram != null && SurfaceCapture.ARMED) {
+            captureTried = true;
+            capture = SurfaceCapture.open(javaProgram);
+        }
+        if (capture != null) {
+            capture.batch(n, s.hStore, s.hMeta, s.hTops, s.hWin, s.hCpar);
+        }
         if (spin != null) {
             spin.accept(n);
         }
@@ -504,6 +517,9 @@ public final class SurfaceBatches {
     /** GPU thread: releases every buffer and kernel. */
     public void close() {
         failAll(new IllegalStateException("GPU generation closed"));
+        if (capture != null) {
+            capture.close();
+        }
         for (Slot s : all) {
             s.release();
         }

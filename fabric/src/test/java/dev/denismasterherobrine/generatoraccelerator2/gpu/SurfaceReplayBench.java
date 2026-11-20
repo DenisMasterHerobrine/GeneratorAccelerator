@@ -1,0 +1,147 @@
+package dev.denismasterherobrine.generatoraccelerator2.gpu;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import dev.denismasterherobrine.generatoraccelerator2.gpu.cl.ClApi;
+import dev.denismasterherobrine.generatoraccelerator2.gpu.runtime.GpuDevice;
+import dev.denismasterherobrine.generatoraccelerator2.gpu.runtime.JavaToGpuSurfaceProgram;
+import dev.denismasterherobrine.generatoraccelerator2.gpu.surface.SurfaceCapture;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.tree.ClassNode;
+
+/**
+ * Replays a game's surface batches ({@link SurfaceCapture}) on the device: the game's own generated rules and tables, so the
+ * mods that made them (BWG, Tectonic) need not be loaded. Each batch runs the JavaToGpu path's {@code unpack}, column
+ * {@code noise} and {@code build} as {@code SurfaceBatches} launches them, timed by OpenCL profiling. The column-noise marks
+ * ({@code seen}) carry over from batch to batch and pass to pass as in the game, so the first pass is cold and the last is the
+ * steady state to compare. The last pass also lists the costliest batches with their first chunk, to find the biomes.
+ *
+ * <pre>{@code
+ * gradlew :fabric:testGpuBench --tests "*SurfaceReplayBench*" --no-configuration-cache
+ *     -Dga2.bench.surfaceReplay=<capture file> [-Dga2.bench.passes=4] [-Dga2.bench.top=12]
+ * }</pre>
+ * The game writes a capture with {@code -Dgeneratoraccelerator2.gpu.surfaceCapture=<file>}.
+ */
+@Tag("gpu-performance")
+@EnabledIfSystemProperty(named = "ga2.bench.surfaceReplay", matches = ".+")
+@Timeout(value = 30, unit = TimeUnit.MINUTES)
+class SurfaceReplayBench {
+    /** {@code SurfaceBatches}' batch capacity in chunks. */
+    private static final int CAP = 32;
+
+    private static void log(String fmt, Object... args) {
+        System.out.println("[SurfaceReplay] " + String.format(Locale.ROOT, fmt, args));
+    }
+
+    @Test
+    void replay() throws Exception {
+        assertTrue(Boolean.getBoolean("generatoraccelerator2.gpu.profile"), "needs -Dgeneratoraccelerator2.gpu.profile=true (testGpuBench sets it)");
+        Path file = Path.of(System.getProperty("ga2.bench.surfaceReplay"));
+        int passes = Integer.getInteger("ga2.bench.passes", 4), top = Integer.getInteger("ga2.bench.top", 12);
+        var capture = SurfaceCapture.read(file);
+        assertFalse(capture.batches().isEmpty(), "no batches in " + file);
+        int chunks = capture.batches().stream().mapToInt(SurfaceCapture.Batch::chunks).sum();
+        log("%s: %d batches, %d chunks (%.1f a batch), %d rule slots", file, capture.batches().size(), chunks,
+            (double) chunks / capture.batches().size(), capture.tables().config()[16]);
+        ClassNode rules = new ClassNode();
+        new ClassReader(capture.rulesClass()).accept(rules, 0);
+        GpuDevice device = GpuComparisonSupport.device();
+        try (var program = new JavaToGpuSurfaceProgram(device, rules, capture.tables())) {
+            log("device %s", device.describe());
+            run(device, program, capture, passes, top);
+        } finally {
+            GpuComparisonSupport.closeDevice(device);
+        }
+    }
+
+    /** One batch's timing: index in the capture, chunk count, device ns of unpack, noise and build, and its first chunk. */
+    private record Timed(int index, int chunks, long unpack, long noise, long build, int x, int z) {}
+
+    private static void run(GpuDevice device, JavaToGpuSurfaceProgram program, SurfaceCapture.Capture capture, int passes, int top) {
+        ClApi cl = device.cl;
+        long q = device.queue;
+        int height = capture.tables().config()[0];
+        var first = capture.batches().get(0);
+        // per-chunk bytes of each host buffer, from the first batch: storage, metadata, heightmap, windows, chunk parameters
+        long[] perChunk = new long[first.buffers().length];
+        for (int i = 0; i < perChunk.length; i++) {
+            perChunk[i] = first.buffers()[i].length / first.chunks();
+        }
+        long rw = ClApi.MEM_READ_WRITE;
+        long[] in = new long[perChunk.length];
+        for (int i = 0; i < in.length; i++) {
+            in[i] = cl.createBuffer(device.context, rw, Math.max(16, perChunk[i] * CAP));
+        }
+        long blocks = (long) CAP * 256 * height * 2;
+        long blk = cl.createBuffer(device.context, rw, blocks), blk0 = cl.createBuffer(device.context, rw, blocks);
+        long flag = cl.createBuffer(device.context, rw, CAP * 4L);
+        long samples = cl.createBuffer(device.context, rw, program.columnNoiseBytes(CAP));
+        ByteBuffer zeros = ByteBuffer.allocateDirect(CAP * 4).order(ByteOrder.nativeOrder());
+        try {
+            List<Timed> last = null;
+            for (int pass = 1; pass <= passes; pass++) {
+                List<Timed> timed = new ArrayList<>();
+                long start = System.nanoTime();
+                for (int b = 0; b < capture.batches().size(); b++) {
+                    var batch = capture.batches().get(b);
+                    int n = batch.chunks();
+                    for (int i = 0; i < in.length; i++) {
+                        ByteBuffer data = ByteBuffer.allocateDirect(Math.max(1, batch.buffers()[i].length)).order(ByteOrder.nativeOrder());
+                        data.put(batch.buffers()[i]).flip();
+                        if (data.remaining() > 0) cl.releaseEvent(cl.write(q, in[i], true, 0, data));
+                    }
+                    zeros.clear().limit(n * 4);
+                    cl.releaseEvent(cl.write(q, flag, true, 0, zeros));
+                    long eu = program.unpack(q, n, in[0], in[1], blk, blk0);
+                    long en = program.noise(q, n, in[2], in[3], in[4], samples);
+                    long eb = program.build(q, n, blk, in[2], in[3], in[4], flag, samples);
+                    cl.finish(q);
+                    ByteBuffer cpar = ByteBuffer.wrap(batch.buffers()[4]).order(ByteOrder.nativeOrder());
+                    timed.add(new Timed(b, n, cl.eventNanos(eu), cl.eventNanos(en), cl.eventNanos(eb), cpar.getInt(0), cpar.getInt(4)));
+                    cl.releaseEvent(eu);
+                    cl.releaseEvent(en);
+                    cl.releaseEvent(eb);
+                }
+                long chunks = timed.stream().mapToLong(Timed::chunks).sum();
+                log("pass %d: sbuild %.1f, snoise %.1f, sunpack %.1f us/chunk; wall %.0f ms", pass,
+                    timed.stream().mapToLong(Timed::build).sum() / 1e3 / chunks, timed.stream().mapToLong(Timed::noise).sum() / 1e3 / chunks,
+                    timed.stream().mapToLong(Timed::unpack).sum() / 1e3 / chunks, (System.nanoTime() - start) / 1e6);
+                last = timed;
+            }
+            report(last, top);
+        } finally {
+            cl.finish(q);
+            for (long m : in) cl.releaseMem(m);
+            for (long m : new long[] { blk, blk0, flag, samples }) cl.releaseMem(m);
+        }
+    }
+
+    /** The last pass's spread of build time per chunk over batches, and its costliest batches. */
+    private static void report(List<Timed> timed, int top) {
+        double[] us = timed.stream().mapToDouble(t -> t.build() / 1e3 / t.chunks()).sorted().toArray();
+        log("sbuild us/chunk over batches: p10 %.1f, median %.1f, p90 %.1f, max %.1f", us[us.length / 10], us[us.length / 2],
+            us[us.length * 9 / 10], us[us.length - 1]);
+        long total = timed.stream().mapToLong(Timed::build).sum();
+        var costly = timed.stream().sorted(Comparator.comparingLong(Timed::build).reversed()).limit(top).toList();
+        long share = costly.stream().mapToLong(Timed::build).sum();
+        log("the %d costliest batches hold %.0f%% of sbuild:", costly.size(), 100.0 * share / total);
+        for (Timed t : costly) {
+            log("  batch %d: %d chunks from chunk %d,%d (block %d,%d): sbuild %.2f ms (%.0f us/chunk), snoise %.2f ms", t.index(), t.chunks(),
+                t.x(), t.z(), t.x() * 16, t.z() * 16, t.build() / 1e6, t.build() / 1e3 / t.chunks(), t.noise() / 1e6);
+        }
+        log("batch sizes: %s", Arrays.toString(timed.stream().mapToInt(Timed::chunks).sorted().distinct().toArray()));
+    }
+}

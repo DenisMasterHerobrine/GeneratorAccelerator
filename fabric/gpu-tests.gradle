@@ -2,14 +2,14 @@
 def gpuPackage = 'dev/denismasterherobrine/generatoraccelerator2/gpu'
 def groups = [
     testCpu: ['CPU correctness, excluding GPU migration suites and opt-in benchmarks.', ['**/*Test.class'], ["${gpuPackage}/**"]],
-    testGpuCompiler: ['JavaToGpu lowering, IR interpreter, ABI, planner and host runtime policies; no GPU required.', ["${gpuPackage}/codegen/**Test.class", "${gpuPackage}/GpuGraphPlannerTest.class", "${gpuPackage}/GpuComparisonConfigurationTest.class", "${gpuPackage}/runtime/*Test.class"], ["${gpuPackage}/runtime/*DeviceTest.class"]],
+    testGpuCompiler: ['JavaToGpu lowering, IR interpreter, ABI, planner and host runtime policies; no GPU required.', ["${gpuPackage}/codegen/**Test.class", "${gpuPackage}/GpuGraphPlannerTest.class", "${gpuPackage}/GpuComparisonConfigurationTest.class", "${gpuPackage}/runtime/*Test.class", "${gpuPackage}/surface/*Test.class"], ["${gpuPackage}/runtime/*DeviceTest.class"]],
     testGpuDevice: ['Native DFC kernels, atomics, resources, rollback, the existing probe and CPU/manual parity.', ["${gpuPackage}/runtime/JavaToGpuDeviceTest.class", "${gpuPackage}/runtime/JavaToGpuExternDeviceTest.class", "${gpuPackage}/GpuProbe.class"], []],
     testGpuSurface: ['Surface math, lowering, packing and complete native surface parity.', ["${gpuPackage}/codegen/Surface*Test.class", "${gpuPackage}/runtime/JavaToGpuSurfaceDeviceTest.class"], []],
     testGpuWorldgen: ['Production worldgen correctness, both backends and individual comparison scenarios.', ["${gpuPackage}/GpuRuntimeTest.class", "${gpuPackage}/GpuBackendComparisonTest.class"], []],
     testGpuLifecycle: ['Repeated world/device closure and VRAM release.', ["${gpuPackage}/GpuReleaseTest.class"], []],
     testGpuPerf: ['Alternating manual/JavaToGpu throughput and stage timings; opt-in, no correctness tolerances.', ["${gpuPackage}/GpuBackendPerformanceTest.class"], []],
     testGpuBuildPerf: ['Warm preparation and forced-source serial driver builds, measured separately.', ["${gpuPackage}/GpuBackendBuildPerformanceTest.class"], []],
-    testGpuBench: ['Single-kernel capture/replay bench and the surface build bench; opt-in via ga2.bench.capture, ga2.bench.replay or ga2.bench.surface.', ["${gpuPackage}/KernelBench*.class", "${gpuPackage}/SurfaceBuildBench*.class"], []]
+    testGpuBench: ['Single-kernel capture/replay bench, the surface build bench and the replay of a game surface capture; opt-in via ga2.bench.capture, ga2.bench.replay, ga2.bench.surface or ga2.bench.surfaceReplay.', ["${gpuPackage}/KernelBench*.class", "${gpuPackage}/SurfaceBuildBench*.class", "${gpuPackage}/SurfaceReplayBench*.class"], []]
 ]
 def previous = tasks.named('test')
 tasks.named('test') {
