@@ -32,7 +32,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * unload would then find nothing to save.</li>
  * <li>The loop asks for the time left once per holder. In singleplayer that is a JNI call into GLFW. It now asks every eighth
  * holder, and after every save.</li>
- * <li>While chunk tasks wait for the server thread, it saves at most one chunk per {@code GA2_YIELD_NS}.</li>
+ * <li>On request, while chunk tasks wait for the server thread, it saves at most one chunk per {@code GA2_YIELD_NS}.</li>
  * </ul>
  * Only this per-tick loop changes. Autosaves, {@code /save-all} and shutdown go through {@code saveAllChunks} and still save
  * every chunk.
@@ -51,14 +51,13 @@ public abstract class ChunkMapKeptSaveMixin {
     private static final int GA2_CLOCK_EVERY = Math.max(1, Integer.getInteger("generatoraccelerator2.earlySaves.clockEvery", 8));
 
     /**
-     * While chunk tasks wait for the server thread, early saves run at most one per this many ms
-     * ({@code -Dgeneratoraccelerator2.earlySaves.yieldMs}, 0 saves as vanilla does). Those tasks promote generated chunks to full chunks.
-     * Each early save encodes a chunk on the server thread, so during generation the saves of freshly generated chunks held back the next
-     * chunks' promotion: in a 4096-chunk game test the promotion waited 330 ms per chunk and the last second only promoted chunks. The
-     * saves still go on, more slowly, and every chunk is saved at its unload, autosave and shutdown as before.
+     * {@code -Dgeneratoraccelerator2.earlySaves.yieldMs=N} (default 0, off): while chunk tasks wait for the server thread, early saves
+     * run at most one per N ms. On the game test server, which ticks back to back, the early saves of freshly generated chunks held
+     * back their promotion to full chunks (330 ms per chunk). With a server's 50 ms ticks the promotion waited 10-15 ms either way and
+     * generation was no faster with the limit, so it is off unless asked for.
      */
     @Unique
-    private static final long GA2_YIELD_NS = Long.getLong("generatoraccelerator2.earlySaves.yieldMs", 50L) * 1_000_000L;
+    private static final long GA2_YIELD_NS = Long.getLong("generatoraccelerator2.earlySaves.yieldMs", 0L) * 1_000_000L;
     @Unique private long ga2$nextSaveWhileBusy;
     /** Chunk tasks wait for the server thread (read once per {@code processUnloads}). */
     @Unique private boolean ga2$chunkTasksWait;
