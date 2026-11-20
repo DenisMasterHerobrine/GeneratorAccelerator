@@ -273,8 +273,46 @@ public class GpuBuildBench {
         return out;
     }
 
+    /**
+     * One surface round. {@code biomes} and {@code chunks} cover the (side+2)² chunks around the square (x-major); the surface chunks'
+     * positions, noise answers and surface answers line up in the other three lists.
+     */
+    record SurfaceRound(int ox, int oz, int side, List<GpuWorldgen.BiomeResult> biomes, ProtoChunk[] chunks, List<ChunkPos> positions,
+                        List<GpuWorldgen.NoiseResult> noise, List<SurfaceBatches.Result> results) {
+        /** The chunk with its biomes at (cx, cz), inside the round's (side+2)² chunks. */
+        ProtoChunk chunk(int cx, int cz) {
+            return chunks[(cx - ox + 1) * (side + 2) + cz - oz + 1];
+        }
+
+        /** The biome answer at (cx, cz). */
+        GpuWorldgen.BiomeResult biome(int cx, int cz) {
+            return biomes.get((cx - ox + 1) * (side + 2) + cz - oz + 1);
+        }
+    }
+
     /** Noise, biomes and the surface of side² chunks at (ox, oz), as GpuSteps and GpuSurfaceJob ask for them. */
     static List<SurfaceBatches.Result> surfaceRound(GpuProbe.Setup s, GpuWorldgen wg, int ox, int oz, int side) throws Exception {
+        return surfaceRound(s, wg, ox, oz, side, Integer.MAX_VALUE, null).results();
+    }
+
+    /** A fresh chunk at (cx, cz) with the GPU's biomes, ties broken by vanilla's cached climate sampler. */
+    static ProtoChunk biomeChunk(GpuProbe.Setup s, GpuWorldgen wg, int cx, int cz, GpuWorldgen.BiomeResult b) {
+        var c = s.world.emptyChunk(cx, cz);
+        var structures = Structures.none(cx, cz, 1, 1).beardifierFor(cx, cz);
+        Apply.biomes(wg, c, b, () -> ((NoiseChunkSamplerInvoker) c
+            .getOrCreateNoiseChunk(x -> NoiseChunk.forChunk(x, s.world.randomState, structures, s.world.settings, s.world.fluidPicker,
+                Blender.empty()))).ga2$cachedClimateSampler(s.world.randomState.router(), s.world.settings.spawnTarget()));
+        c.setPersistedStatus(ChunkStatus.BIOMES);
+        return c;
+    }
+
+    /**
+     * {@link #surfaceRound(GpuProbe.Setup, GpuWorldgen, int, int, int)} with the surface asked for {@code wave} chunks at a time, each
+     * wave waiting for the last: batches as small as the game's (a SURFACE step waits for its own chunk) instead of full ones. With
+     * {@code own} (batches no GPU thread pumps) the caller's thread pumps, so each wave is exactly one batch; with null the world's
+     * batches take the waves as their GPU thread finds them.
+     */
+    static SurfaceRound surfaceRound(GpuProbe.Setup s, GpuWorldgen wg, int ox, int oz, int side, int wave, SurfaceBatches own) throws Exception {
         int n = side + 2;
         List<CompletableFuture<GpuWorldgen.BiomeResult>> bf = new ArrayList<>();
         List<CompletableFuture<GpuWorldgen.NoiseResult>> nf = new ArrayList<>();
@@ -287,22 +325,20 @@ public class GpuBuildBench {
             }
         }
         ProtoChunk[] chunks = new ProtoChunk[n * n];
+        List<GpuWorldgen.BiomeResult> biomes = new ArrayList<>();
         for (int i = 0; i < n; i++) {
             for (int j = 0; j < n; j++) {
-                int cx = ox - 1 + i, cz = oz - 1 + j;
-                var c = s.world.emptyChunk(cx, cz);
                 var b = bf.get(i * n + j).get(120, TimeUnit.SECONDS);
-                var structures = Structures.none(cx, cz, 1, 1).beardifierFor(cx, cz);
-                Apply.biomes(wg, c, b, () -> ((NoiseChunkSamplerInvoker) c
-                    .getOrCreateNoiseChunk(x -> NoiseChunk.forChunk(x, s.world.randomState, structures, s.world.settings, s.world.fluidPicker,
-                        Blender.empty()))).ga2$cachedClimateSampler(s.world.randomState.router(), s.world.settings.spawnTarget()));
-                c.setPersistedStatus(ChunkStatus.BIOMES);
-                chunks[i * n + j] = c;
+                biomes.add(b);
+                chunks[i * n + j] = biomeChunk(s, wg, ox - 1 + i, oz - 1 + j, b);
             }
         }
         var spec = wg.surfaceSpec;
         GpuTerrain.Spec tspec = wg.terrainSpec(() -> s.world.fluidPicker);
         List<CompletableFuture<SurfaceBatches.Result>> sf = new ArrayList<>();
+        List<ChunkPos> positions = new ArrayList<>();
+        List<GpuWorldgen.NoiseResult> noise = new ArrayList<>();
+        List<java.util.function.Function<SurfaceBatches, CompletableFuture<SurfaceBatches.Result>>> asks = new ArrayList<>();
         for (int i = 1; i <= side; i++) {
             for (int j = 1; j <= side; j++) {
                 int cx = ox - 1 + i, cz = oz - 1 + j;
@@ -330,11 +366,28 @@ public class GpuBuildBench {
                 int bx = cx * 16, bz = cz * 16;
                 int[] cpar = { cx, cz, terrain.preliminarySurfaceLevel(bx, bz), terrain.preliminarySurfaceLevel(bx + 16, bz), terrain.preliminarySurfaceLevel(bx, bz + 16),
                     terrain.preliminarySurfaceLevel(bx + 16, bz + 16), 0, 0 };
-                sf.add(wg.surfaces.submit(new ChunkPos(cx, cz), res.storage(), res.meta(), tops, win, cpar));
+                positions.add(new ChunkPos(cx, cz));
+                noise.add(res);
+                asks.add(to -> to.submit(new ChunkPos(cx, cz), res.storage(), res.meta(), tops, win, cpar));
             }
         }
-        CompletableFuture.allOf(sf.toArray(CompletableFuture[]::new)).get(300, TimeUnit.SECONDS);
-        return sf.stream().map(CompletableFuture::join).toList();
+        SurfaceBatches to = own != null ? own : wg.surfaces;
+        for (int at = 0; at < asks.size(); at += wave) {
+            List<CompletableFuture<SurfaceBatches.Result>> group = new ArrayList<>();
+            for (int k = at; k < Math.min(asks.size(), at + wave); k++) {
+                group.add(asks.get(k).apply(to));
+            }
+            if (own != null) {
+                // nothing else pumps these batches: the whole wave goes out as one batch (up to SurfaceBatches' 32 chunks)
+                while (!group.stream().allMatch(CompletableFuture::isDone)) {
+                    own.pump(System.nanoTime());
+                    Thread.onSpinWait();
+                }
+            }
+            CompletableFuture.allOf(group.toArray(CompletableFuture[]::new)).get(300, TimeUnit.SECONDS);
+            sf.addAll(group);
+        }
+        return new SurfaceRound(ox, oz, side, biomes, chunks, positions, noise, sf.stream().map(CompletableFuture::join).toList());
     }
 
     /**

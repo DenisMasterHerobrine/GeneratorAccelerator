@@ -9,7 +9,7 @@ def groups = [
     testGpuLifecycle: ['Repeated world/device closure and VRAM release.', ["${gpuPackage}/GpuReleaseTest.class"], []],
     testGpuPerf: ['Alternating manual/JavaToGpu throughput and stage timings; opt-in, no correctness tolerances.', ["${gpuPackage}/GpuBackendPerformanceTest.class"], []],
     testGpuBuildPerf: ['Warm preparation and forced-source serial driver builds, measured separately.', ["${gpuPackage}/GpuBackendBuildPerformanceTest.class"], []],
-    testGpuBench: ['Single-kernel capture/replay bench; opt-in via ga2.bench.capture or ga2.bench.replay.', ["${gpuPackage}/KernelBench*.class"], []]
+    testGpuBench: ['Single-kernel capture/replay bench and the surface build bench; opt-in via ga2.bench.capture, ga2.bench.replay or ga2.bench.surface.', ["${gpuPackage}/KernelBench*.class", "${gpuPackage}/SurfaceBuildBench*.class"], []]
 ]
 def previous = tasks.named('test')
 tasks.named('test') {

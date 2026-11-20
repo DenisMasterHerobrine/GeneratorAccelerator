@@ -4,9 +4,12 @@ import dev.denismasterherobrine.generatoraccelerator2.features.HarnessWorld;
 import dev.denismasterherobrine.generatoraccelerator2.testutil.TerrainHarness;
 import java.net.URI;
 import java.net.URL;
+import java.nio.file.FileSystem;
 import java.nio.file.FileSystemNotFoundException;
 import java.nio.file.FileSystems;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -37,7 +40,7 @@ import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 /**
  * Worlds on a datapack's worldgen (e.g. Terralith's data folder, extracted from its jar). The game's own registry loader loads
  * vanilla's data and the datapack's data together. The overworld's noise settings and biome parameter list are taken from the
- * result. {@code -Dga2.gpu.datapack=<folder holding data/>} switches the GPU tests to the datapack.
+ * result. {@code -Dga2.gpu.datapack=<folder holding data/, or a mod jar>} switches the GPU tests to the datapack.
  */
 public final class GpuDatapack {
     private GpuDatapack() {}
@@ -48,7 +51,39 @@ public final class GpuDatapack {
         if (dir == null || dir.isBlank()) {
             return new GpuProbe.Setup(seed);
         }
-        return new GpuProbe.Setup(world(Path.of(dir), seed));
+        return new GpuProbe.Setup(world(root(Path.of(dir)), seed));
+    }
+
+    /**
+     * The folder holding the pack's {@code data/}. A mod jar (Terralith's) is unpacked once into {@code build/datapacks/<jar name>}:
+     * only its {@code data/} entries, the jar's own classes and assets stay out.
+     */
+    static Path root(Path given) throws Exception {
+        String name = given.getFileName().toString();
+        if (!name.endsWith(".jar")) {
+            return given;
+        }
+        Path out = Path.of("build", "datapacks", name.substring(0, name.length() - 4)).toAbsolutePath();
+        Path done = out.resolve(".unpacked");
+        if (Files.exists(done)) {
+            return out;
+        }
+        try (FileSystem jar = FileSystems.newFileSystem(given)) {
+            Path data = jar.getPath("/data");
+            try (Stream<Path> files = Files.walk(data)) {
+                for (Path file : (Iterable<Path>) files::iterator) {
+                    Path target = out.resolve(jar.getPath("/").relativize(file).toString());
+                    if (Files.isDirectory(file)) {
+                        Files.createDirectories(target);
+                    } else {
+                        Files.copy(file, target, StandardCopyOption.REPLACE_EXISTING);
+                    }
+                }
+            }
+        }
+        Files.writeString(done, given.toString());
+        GpuProbe.log("datapack: unpacked %s into %s", given, out);
+        return out;
     }
 
     public static TerrainHarness.World world(Path dataRoot, long seed) throws Exception {
