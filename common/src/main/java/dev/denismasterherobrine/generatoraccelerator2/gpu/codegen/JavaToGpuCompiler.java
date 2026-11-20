@@ -55,14 +55,21 @@ public final class JavaToGpuCompiler {
     }
 
     /**
-     * Compiles with synthesized LVT and the standard shared frontend/optimizer time budget.
+     * Frontend options for GA2: synthesized LVT and no time budget. Programs are built off the game threads once per world, and
+     * JavaToGpu's default 2 s wall-clock budget is measured on a machine still busy loading the game: a slow start pushed the
+     * optimizer to opt=0, which it reports as a failure, and the whole GPU program was turned off.
+     */
+    private static final AsmJit.Options FRONTEND = AsmJit.Options.DEFAULT.synthesizeLvt(true).withBudget(null);
+
+    /**
+     * Compiles with synthesized LVT and no compilation time budget.
      * @param unit generated classes, library, entries and bindings
      * @param target device capabilities used by code generation
      * @return compiled program with mapped entry names
      * @throws IllegalArgumentException on compilation diagnostics or ambiguous entry names
      */
     public static Artifact compile(AsmJit.Unit unit, Target target) {
-        return compile(unit, target, AsmJit.Options.DEFAULT.synthesizeLvt(true), OptimizeOptions.DEFAULT);
+        return compile(unit, target, FRONTEND, OptimizeOptions.DEFAULT);
     }
 
     /**
@@ -73,7 +80,7 @@ public final class JavaToGpuCompiler {
      * @return compiled artifact with device-appropriate optimizer settings
      */
     public static Artifact compileForDevice(AsmJit.Unit unit, ClDeviceInfo info, ClDeviceLimits limits) {
-        return compile(unit, target(info, limits), AsmJit.Options.DEFAULT.synthesizeLvt(true),
+        return compile(unit, target(info, limits), FRONTEND,
             OptimizeOptions.DEFAULT.withHardwareFma(limits.fmaF32(), limits.fmaF64()));
     }
 
