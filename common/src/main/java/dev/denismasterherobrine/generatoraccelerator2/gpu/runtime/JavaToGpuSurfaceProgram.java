@@ -3,7 +3,6 @@ package dev.denismasterherobrine.generatoraccelerator2.gpu.runtime;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.cl.ClApi;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.codegen.GpuSurfaceEmitter;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.codegen.JavaToGpuCompiler;
-import dev.denismasterherobrine.generatoraccelerator2.gpu.kernel.SurfaceBuildKernel;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.kernel.SurfaceSectionKernel;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.surface.SurfaceJavaPlan;
 import java.nio.ByteBuffer;
@@ -79,20 +78,18 @@ public final class JavaToGpuSurfaceProgram implements AutoCloseable {
 
     /** @param queue batch queue
      * @param chunks active chunk count
-     * @param blocks live ids, written
-     * @param before ids before the surface, read
+     * @param blocks live ids
      * @param tops input heightmap
      * @param win biome windows
      * @param cpar chunk coordinates and preliminary heights
      * @param fallback chunk status
      * @return owned completion event
      */
-    public long build(long queue, int chunks, long blocks, long before, long tops, long win, long cpar, long fallback) {
+    public long build(long queue, int chunks, long blocks, long tops, long win, long cpar, long fallback) {
         int entries = entries(chunks);
-        build.buffer(6, blocks, entries); build.buffer(7, before, entries); build.buffer(8, tops, chunks * 256);
-        build.buffer(9, win, chunks * window); build.buffer(10, cpar, chunks * 8); build.buffer(11, fallback, chunks); build.i32(12, chunks);
-        // one work-group per column
-        return build.launch(queue, (long) chunks * 256 * SurfaceBuildKernel.LANES, SurfaceBuildKernel.LANES);
+        build.buffer(6, blocks, entries); build.buffer(7, tops, chunks * 256); build.buffer(8, win, chunks * window);
+        build.buffer(9, cpar, chunks * 8); build.buffer(10, fallback, chunks); build.i32(11, chunks);
+        return build.launch(queue, chunks * 256, 64);
     }
 
     /** @param queue batch queue
