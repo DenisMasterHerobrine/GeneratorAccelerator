@@ -860,13 +860,18 @@ public final class GpuWorldgen implements GpuDevice.Pump {
             javaSurfacePending = false;
             if (closed()) return;
             try {
+                long started = System.nanoTime();
                 var program = new JavaToGpuSurfaceProgram(device, surfaceSpec.javaPlan());
                 var s = new SurfaceBatches(cl, device.context, device.queue, device.hostQueue, program, surfaceSpec, height, device::wake);
                 s.spin = debugSpin();
                 CompletableFuture<Void> published = new CompletableFuture<>();
                 device.submit(() -> {
                     if (state == State.FAILED || closed()) s.close();
-                    else { surfaces = s; surfaceOff = null; }
+                    else {
+                        surfaces = s; surfaceOff = null;
+                        GpuDevice.LOGGER.info("{}: JavaToGpu surface program ready in {} s -> surface on GPU", name,
+                            String.format(Locale.ROOT, "%.1f", (System.nanoTime() - started) / 1e9));
+                    }
                     published.complete(null);
                 });
                 published.join();
