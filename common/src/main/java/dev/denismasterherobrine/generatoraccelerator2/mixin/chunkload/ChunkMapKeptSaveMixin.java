@@ -32,6 +32,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * unload would then find nothing to save.</li>
  * <li>The loop asks for the time left once per holder. In singleplayer that is a JNI call into GLFW. It now asks every eighth
  * holder, and after every save.</li>
+ * <li>While chunk tasks wait for the server thread, it saves at most one chunk per {@code GA2_YIELD_NS}.</li>
  * </ul>
  * Only this per-tick loop changes. Autosaves, {@code /save-all} and shutdown go through {@code saveAllChunks} and still save
  * every chunk.
@@ -41,6 +42,7 @@ public abstract class ChunkMapKeptSaveMixin {
     @Shadow @Final ServerLevel level;
     @Shadow @Final private Long2ObjectLinkedOpenHashMap<ChunkHolder> pendingUnloads;
     @Shadow @Final private Queue<Runnable> unloadQueue;
+    @Shadow @Final private net.minecraft.util.thread.BlockableEventLoop<Runnable> mainThreadExecutor;
 
     @Unique
     private static final boolean GA2_LEAVE_UNLOADING = !"false".equals(System.getProperty("generatoraccelerator2.earlySaves.leaveUnloading"));
@@ -48,12 +50,26 @@ public abstract class ChunkMapKeptSaveMixin {
     @Unique
     private static final int GA2_CLOCK_EVERY = Math.max(1, Integer.getInteger("generatoraccelerator2.earlySaves.clockEvery", 8));
 
+    /**
+     * While chunk tasks wait for the server thread, early saves run at most one per this many ms
+     * ({@code -Dgeneratoraccelerator2.earlySaves.yieldMs}, 0 saves as vanilla does). Those tasks promote generated chunks to full chunks.
+     * Each early save encodes a chunk on the server thread, so during generation the saves of freshly generated chunks held back the next
+     * chunks' promotion: in a 4096-chunk game test the promotion waited 330 ms per chunk and the last second only promoted chunks. The
+     * saves still go on, more slowly, and every chunk is saved at its unload, autosave and shutdown as before.
+     */
+    @Unique
+    private static final long GA2_YIELD_NS = Long.getLong("generatoraccelerator2.earlySaves.yieldMs", 50L) * 1_000_000L;
+    @Unique private long ga2$nextSaveWhileBusy;
+    /** Chunk tasks wait for the server thread (read once per {@code processUnloads}). */
+    @Unique private boolean ga2$chunkTasksWait;
+
     @Unique private int ga2$sinceClock;
     @Unique private boolean ga2$hadTime;
 
     @Inject(method = "processUnloads", at = @At("HEAD"))
     private void ga2$askClockFirst(BooleanSupplier hasMoreTime, CallbackInfo ci) {
         this.ga2$sinceClock = GA2_CLOCK_EVERY;
+        this.ga2$chunkTasksWait = GA2_YIELD_NS > 0 && !((BlockableEventLoopAccessor) this.mainThreadExecutor).ga2$pendingRunnables().isEmpty();
     }
 
     @Inject(method = "processUnloads", at = @At("TAIL"))
@@ -80,6 +96,9 @@ public abstract class ChunkMapKeptSaveMixin {
         if (saved) {
             // a save takes time. The next holder asks the clock
             this.ga2$sinceClock = GA2_CLOCK_EVERY;
+            if (this.ga2$chunkTasksWait) {
+                this.ga2$nextSaveWhileBusy = System.nanoTime() + GA2_YIELD_NS;
+            }
         }
         return saved;
     }
@@ -88,6 +107,11 @@ public abstract class ChunkMapKeptSaveMixin {
     @WrapOperation(method = "processUnloads", at = @At(value = "INVOKE", target = "Ljava/util/function/BooleanSupplier;getAsBoolean()Z", ordinal = 2),
         require = 0)
     private boolean ga2$fewerClockReads(BooleanSupplier hasMoreTime, Operation<Boolean> original) {
+        if (this.ga2$chunkTasksWait && System.nanoTime() < this.ga2$nextSaveWhileBusy) {
+            // chunk tasks wait, and a save ran less than GA2_YIELD_NS ago
+            ChunkLoadStats.EARLY_SAVES_YIELDED.increment();
+            return false;
+        }
         if (++this.ga2$sinceClock >= GA2_CLOCK_EVERY || !this.ga2$hadTime) {
             this.ga2$sinceClock = 0;
             this.ga2$hadTime = original.call(hasMoreTime);

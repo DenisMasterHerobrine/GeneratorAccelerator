@@ -249,6 +249,7 @@
     "chunkload.ChunkMapUpdatingInvoker",
     "chunkload.ServerChunkCacheHoldsMixin",
     "chunkload.ChunkMapKeptSaveMixin",
+    "chunkload.BlockableEventLoopAccessor",
     "chunkload.ServerChunkCachePresentMixin",
     "chunkload.ChunkMapTickingMixin",
     "chunkload.ChunkHolderTickingMixin",
