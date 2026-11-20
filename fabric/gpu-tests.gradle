@@ -8,7 +8,8 @@ def groups = [
     testGpuWorldgen: ['Production worldgen correctness, both backends and individual comparison scenarios.', ["${gpuPackage}/GpuRuntimeTest.class", "${gpuPackage}/GpuBackendComparisonTest.class"], []],
     testGpuLifecycle: ['Repeated world/device closure and VRAM release.', ["${gpuPackage}/GpuReleaseTest.class"], []],
     testGpuPerf: ['Alternating manual/JavaToGpu throughput and stage timings; opt-in, no correctness tolerances.', ["${gpuPackage}/GpuBackendPerformanceTest.class"], []],
-    testGpuBuildPerf: ['Warm preparation and forced-source serial driver builds, measured separately.', ["${gpuPackage}/GpuBackendBuildPerformanceTest.class"], []]
+    testGpuBuildPerf: ['Warm preparation and forced-source serial driver builds, measured separately.', ["${gpuPackage}/GpuBackendBuildPerformanceTest.class"], []],
+    testGpuBench: ['Single-kernel capture/replay bench; opt-in via ga2.bench.capture or ga2.bench.replay.', ["${gpuPackage}/KernelBench*.class"], []]
 ]
 def previous = tasks.named('test')
 tasks.named('test') {
@@ -24,7 +25,7 @@ groups.each { taskName, spec ->
         spec[1].each { include it }
         spec[2].each { exclude it }
         systemProperty 'ga2.gpu', (!(taskName in ['testCpu', 'testGpuCompiler'])).toString()
-        if (taskName in ['testGpuPerf', 'testGpuBuildPerf']) {
+        if (taskName in ['testGpuPerf', 'testGpuBuildPerf', 'testGpuBench']) {
             systemProperty 'ga2.compare.performance', 'true'
             systemProperty 'generatoraccelerator2.gpu.profile', 'true'
             timeout = java.time.Duration.ofMinutes(30)
