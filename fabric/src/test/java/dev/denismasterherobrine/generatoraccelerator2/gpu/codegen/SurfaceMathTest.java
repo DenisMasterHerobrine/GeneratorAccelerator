@@ -25,6 +25,20 @@ class SurfaceMathTest {
         }
     }
 
+    /** The integer pick of the zoom's quart agrees with vanilla's fp64 distances, ties included, at random seeds and blocks. */
+    @Test void nearest_randomSeedsAndBlocks_matchesFp64Zoom() {
+        Random random = new Random(90210);
+        for (int s = 0; s < 64; s++) {
+            long zs = random.nextLong();
+            for (int n = 0; n < 40000; n++) {
+                int i = random.nextInt(60_000_000) - 30_000_000, j = random.nextInt(4096) - 2048, k = random.nextInt(60_000_000) - 30_000_000;
+                if (n % 4 == 0) { i = random.nextInt(64) - 32; k = random.nextInt(64) - 32; }
+                assertEquals(SurfaceBuildKernel.zoomTie(zs, i, j, k), SurfaceBuildKernel.nearest(zs, i, j, k),
+                    "seed " + zs + " at " + i + "," + j + "," + k);
+            }
+        }
+    }
+
     /** Exact operation order is required: compare raw double bits, including signed zero. */
     @Test void simplex_negativeAndBorderCoordinates_matchesVanillaBits() {
         SimplexNoise simplex = new SimplexNoise(new LegacyRandomSource(4783992));

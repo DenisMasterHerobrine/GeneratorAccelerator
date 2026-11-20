@@ -231,10 +231,64 @@ public final class SurfaceBuildKernel {
             && win[base + (y1 * 6 + z0 + 1) * 6 + x0 + 1] == first) {
             return first;
         }
+        int winner = nearest(seed(sp, cfg[10]), i, j, k);
+        int yy = qy + ((winner >> 1) & 1);
+        yy = Math.max(lo, Math.min(yy, hi));
+        int xx = qx + ((winner >> 2) & 1) - ctx[12], zz = qz + (winner & 1) - ctx[13];
+        return win[ctx[5] * cfg[3] + ((yy - lo) * 6 + zz) * 6 + xx];
+    }
+
+    /**
+     * The quart around a block that vanilla's zoom picks, as {@link #zoomTie} computes it, without fp64 in all but rare cases.
+     * @param zs zoom seed
+     * @param i block X minus 2
+     * @param j block Y minus 2
+     * @param k block Z minus 2
+     * @return winning corner, bit 2 X, bit 1 Y, bit 0 Z
+     */
+    @DeviceFunction
+    public static int nearest(long zs, int i, int j, int k) {
+        int qx = i >> 2, qy = j >> 2, qz = k >> 2;
+        // Exact distances in integers. An offset is fiddle = 0.9 * (f - 512) / 1024 for f = (h >> 24) & 1023, and an axis term
+        // is u / 4 + fiddle for u = 4 * (d - corner) in [-4, 3], so 10240 times it is the integer 2560 * u + 9 * (f - 512), at
+        // most 14,848 in size, and the sum of three squares stays below 2^31. vanilla's fp64 distance is that real number within
+        // about 1e-14, while two distinct integer distances differ by at least 1 / 10240^2, about 1e-8: so whenever the least
+        // integer distance is unique, vanilla picks the same quart. Only a tie of integer distances, rare, needs vanilla's fp64
+        // rounding (which may break it either way) and asks {@link #zoomTie}. On GeForce cards fp64 runs at 1/64 of the
+        // fp32 rate, and these blocks were about a third of sbuild on a modded overworld.
+        int ux = i & 3, uy = j & 3, uz = k & 3, least = Integer.MAX_VALUE, pick = 0;
+        boolean tie = false;
+        for (int n = 0; n < 8; n++) {
+            int xx = qx + ((n >> 2) & 1), yy = qy + ((n >> 1) & 1), zz = qz + (n & 1);
+            long h = lcg(zs, xx); h = lcg(h, yy); h = lcg(h, zz);
+            h = lcg(h, xx); h = lcg(h, yy); h = lcg(h, zz);
+            int fx = (int) ((h >> 24) & 1023L); h = lcg(h, zs); int fy = (int) ((h >> 24) & 1023L); h = lcg(h, zs);
+            int fz = (int) ((h >> 24) & 1023L);
+            int a = 2560 * (uz - 4 * (n & 1)) + 9 * (fz - 512);
+            int b = 2560 * (uy - 4 * ((n >> 1) & 1)) + 9 * (fy - 512);
+            int c = 2560 * (ux - 4 * ((n >> 2) & 1)) + 9 * (fx - 512);
+            int distance = a * a + b * b + c * c;
+            if (distance < least) { least = distance; pick = n; tie = false; }
+            else if (distance == least) tie = true;
+        }
+        if (tie) return zoomTie(zs, i, j, k);
+        return pick;
+    }
+
+    /**
+     * Vanilla's fp64 choice among the eight quarts, for {@link #zoom}'s rare ties of exact distances.
+     * @param zs zoom seed
+     * @param i block X minus 2
+     * @param j block Y minus 2
+     * @param k block Z minus 2
+     * @return winning corner, bit 2 X, bit 1 Y, bit 0 Z
+     */
+    @DeviceFunction(inline = InlinePolicy.NEVER)
+    public static int zoomTie(long zs, int i, int j, int k) {
+        int qx = i >> 2, qy = j >> 2, qz = k >> 2;
         double dx = (double) (i & 3) / 4.0, dy = (double) (j & 3) / 4.0, dz = (double) (k & 3) / 4.0;
         double best = Double.POSITIVE_INFINITY;
         int winner = 0;
-        long zs = seed(sp, cfg[10]);
         for (int n = 0; n < 8; n++) {
             int xx = qx + ((n >> 2) & 1), yy = qy + ((n >> 1) & 1), zz = qz + (n & 1);
             long h = lcg(zs, xx); h = lcg(h, yy); h = lcg(h, zz);
@@ -246,10 +300,7 @@ public final class SurfaceBuildKernel {
             double distance = a * a + b * b + c * c;
             if (best > distance) { best = distance; winner = n; }
         }
-        int yy = qy + ((winner >> 1) & 1);
-        yy = Math.max(lo, Math.min(yy, hi));
-        int xx = qx + ((winner >> 2) & 1) - ctx[12], zz = qz + (winner & 1) - ctx[13];
-        return win[ctx[5] * cfg[3] + ((yy - lo) * 6 + zz) * 6 + xx];
+        return winner;
     }
 
     /** @param perm packed noise permutations
