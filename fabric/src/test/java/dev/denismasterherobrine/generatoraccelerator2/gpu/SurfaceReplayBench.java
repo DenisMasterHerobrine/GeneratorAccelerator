@@ -34,7 +34,8 @@ import org.objectweb.asm.tree.ClassNode;
  * gradlew :fabric:testGpuBench --tests "*SurfaceReplayBench*" --no-configuration-cache
  *     -Dga2.bench.surfaceReplay=<capture file> [-Dga2.bench.passes=4] [-Dga2.bench.top=12]
  * }</pre>
- * The game writes a capture with {@code -Dgeneratoraccelerator2.gpu.surfaceCapture=<file>}.
+ * The game writes a capture with {@code -Dgeneratoraccelerator2.gpu.surfaceCapture=<file>}. {@code -Dga2.bench.dumpRules=<file>} writes
+ * the captured rules class as bytecode text, {@code -Dga2.bench.probe=true} adds a run with the walk's work counters.
  */
 @Tag("gpu-performance")
 @EnabledIfSystemProperty(named = "ga2.bench.surfaceReplay", matches = ".+")
@@ -59,6 +60,14 @@ class SurfaceReplayBench {
             (double) chunks / capture.batches().size(), capture.tables().config()[16]);
         ClassNode rules = new ClassNode();
         new ClassReader(capture.rulesClass()).accept(rules, 0);
+        String dump = System.getProperty("ga2.bench.dumpRules");
+        if (dump != null) {
+            // the generated rules as bytecode text, to read the shape the emitter gave the game's tree
+            try (var out = new java.io.PrintWriter(java.nio.file.Files.newBufferedWriter(Path.of(dump)))) {
+                new ClassReader(capture.rulesClass()).accept(new org.objectweb.asm.util.TraceClassVisitor(out), 0);
+            }
+            log("rules class written to %s", dump);
+        }
         GpuDevice device = GpuComparisonSupport.device();
         try {
             List<Timed> last;
