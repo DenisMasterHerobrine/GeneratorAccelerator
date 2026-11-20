@@ -28,9 +28,11 @@ import javax.annotation.Nullable;
  *
  * <p>Here the files are opened without {@code DSYNC}. The IO thread writes the same bytes to the same places, and the file
  * is forced to the disk once per batch: when {@link #MAX_BATCH} chunks were written since the last force, or
- * {@link #delayMs} after the first of them (a thread of its own forces files whose time is up). Vanilla's own flush points
+ * {@link #delayMs} after the first of them. A thread of its own forces both, so the IO thread, which also reads the chunks
+ * worldgen waits for, does not stand in the disk's queue; only when that thread is {@link #MAX_INLINE} writes behind does the
+ * IO thread force the file itself. Vanilla's own flush points
  * stay: {@code RegionFile.flush} (a {@code /save-all flush}, the shutdown) and {@code close} force the file as before. So
- * what reaches the disk is the same, and a crash loses at most the last batch, the way vanilla's {@code sync-chunk-writes=false}
+ * what reaches the disk is the same, and a crash loses at most the last few batches, the way vanilla's {@code sync-chunk-writes=false}
  * loses the last writes. {@code syncDelayMs = 0} in the storage config keeps vanilla's write-through, as does any other mod's
  * change to the region file's writes ({@link HookTargets#STORAGE_REGION_SYNC}).
  */
@@ -40,11 +42,18 @@ public final class RegionSync {
     private static final Logger LOGGER = Ga2Log.get("Storage");
     /** Writes to a file before it is forced ahead of its time. */
     static final int MAX_BATCH = 64;
+    /**
+     * Writes after which the IO thread forces the file itself: the sync thread is that far behind (a disk busy with other
+     * writes), and a crash would otherwise lose more than a few batches.
+     */
+    static final int MAX_INLINE = 4 * MAX_BATCH;
     public static final LongAdder WRITES = new LongAdder();
     public static final LongAdder FORCES = new LongAdder();
     /** Forces because a batch was full, because its time was up, and by vanilla's own flush. */
     public static final LongAdder FORCES_FULL = new LongAdder();
     public static final LongAdder FORCES_DUE = new LongAdder();
+    /** Forces on the IO thread because the sync thread was {@link #MAX_INLINE} writes behind. */
+    public static final LongAdder FORCES_INLINE = new LongAdder();
     public static final LongAdder FLUSHES = new LongAdder();
 
     /** What the region file mixin gives this class. */
@@ -70,8 +79,10 @@ public final class RegionSync {
     /** Set between {@code RegionFileStorage}'s decision and the constructor it then runs on the same thread. */
     private static final ThreadLocal<boolean[]> CLAIM = ThreadLocal.withInitial(() -> new boolean[1]);
     private static final Set<Batched> DIRTY = ConcurrentHashMap.newKeySet();
+    /** Files whose batch is full, handed to the sync thread so the IO thread does not wait for the disk. */
+    private static final Set<Batched> FULL = ConcurrentHashMap.newKeySet();
     private static final Object TIMER_LOCK = new Object();
-    private static Thread timer;
+    private static volatile Thread timer;
 
     /** The sync delay, or 0 for vanilla's write-through. {@code -Dgeneratoraccelerator2.syncDelayMs} overrides the config. */
     public static int delayMs() {
@@ -206,9 +217,34 @@ public final class RegionSync {
             DIRTY.add(file);
             ensureTimer();
         }
-        if (writes >= MAX_BATCH) {
-            force(file, FORCES_FULL);
+        if (writes >= MAX_INLINE) {
+            // the sync thread is behind: the writes a crash could lose stop growing here, and this thread waits for the disk
+            force(file, FORCES_INLINE);
+        } else if (writes >= MAX_BATCH && FULL.add(file)) {
+            // A force takes hundreds of ms on a busy disk, and the IO thread also reads the chunks worldgen waits for.
+            // The sync thread forces the file instead.
+            Thread t = timer;
+            if (t != null) {
+                LockSupport.unpark(t);
+            }
         }
+    }
+
+    /** Forces the files whose batch is full. For the timer and the tests. */
+    static int forceFull() {
+        int forced = 0;
+        for (Batched file : FULL) {
+            if (FULL.remove(file)) {
+                force(file, FORCES_FULL);
+                forced++;
+            }
+        }
+        return forced;
+    }
+
+    /** Whether {@code file}'s full batch waits for the sync thread. */
+    static boolean waitsForSync(Batched file) {
+        return FULL.contains(file);
     }
 
     /** Vanilla forced the file itself ({@code flush}). */
@@ -230,6 +266,7 @@ public final class RegionSync {
         file.ga2$setDirtySince(0L);
         file.ga2$setDirtyWrites(0);
         DIRTY.remove(file);
+        FULL.remove(file);
     }
 
     /**
@@ -285,7 +322,7 @@ public final class RegionSync {
         }
     }
 
-    /** Forces files whose time is up, every half delay. Ends after 30 s without a dirty file. */
+    /** Forces full batches as soon as they are handed over, and files whose time is up every half delay. Ends after 30 s without a dirty file. */
     private static void run() {
         long idleSince = 0L;
         while (true) {
@@ -306,13 +343,14 @@ public final class RegionSync {
                 continue;
             }
             idleSince = 0L;
+            forceFull();
             forceDue(now, (long) delay * 1_000_000L);
         }
     }
 
     public static String stats() {
         return "region writes synced in batches: " + WRITES.sum() + " writes, " + FORCES.sum() + " forces (batch full " + FORCES_FULL.sum()
-            + ", time up " + FORCES_DUE.sum() + "), vanilla flushes " + FLUSHES.sum() + ", files waiting " + dirty()
+            + ", time up " + FORCES_DUE.sum() + ", on the IO thread " + FORCES_INLINE.sum() + "), vanilla flushes " + FLUSHES.sum() + ", files waiting " + dirty()
             + (enabled() ? ", delay " + delayMs() + " ms" : ", off")
             + (Double.isNaN(probedMs) ? "" : "; write-through probe " + String.format(Locale.ROOT, "%.2f", probedMs) + " ms per write -> "
             + (Boolean.TRUE.equals(worthIt) ? "batching" : "vanilla's write-through"));

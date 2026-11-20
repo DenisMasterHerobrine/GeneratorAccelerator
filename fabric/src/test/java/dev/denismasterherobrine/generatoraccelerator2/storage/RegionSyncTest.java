@@ -24,7 +24,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * A region file opened for batched syncing ({@link RegionSync}) is forced once its batch is full or its time is up, is clean
+ * A region file opened for batched syncing ({@link RegionSync}) is forced once its batch is full (by the sync thread, not the
+ * writing one) or its time is up, is clean
  * after vanilla's own flush and close, and holds the same bytes as a file synced on every write.
  */
 public class RegionSyncTest {
@@ -73,8 +74,22 @@ public class RegionSyncTest {
                 write(file, reference, tags, written++);
             }
             assertEquals(RegionSync.MAX_BATCH - 1, b.ga2$dirtyWrites());
+            long inline = RegionSync.FORCES_INLINE.sum();
+            long full = RegionSync.FORCES_FULL.sum();
             write(file, reference, tags, written++);
+            // the full batch goes to the sync thread, which is woken at once (its own period here is 300 s)
+            long deadline = System.nanoTime() + 10_000_000_000L;
+            while ((b.ga2$dirtyWrites() != 0 || RegionSync.waitsForSync(b)) && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
             assertEquals(0, b.ga2$dirtyWrites(), "forced when the batch was full");
+            assertFalse(RegionSync.waitsForSync(b));
+            assertEquals(inline, RegionSync.FORCES_INLINE.sum(), "the writing thread did not force the file");
+            deadline = System.nanoTime() + 10_000_000_000L;
+            while (RegionSync.FORCES_FULL.sum() == full && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            assertEquals(full + 1, RegionSync.FORCES_FULL.sum(), "the sync thread forced the full batch");
             write(file, reference, tags, written++);
             assertEquals(1, b.ga2$dirtyWrites());
             file.flush();
