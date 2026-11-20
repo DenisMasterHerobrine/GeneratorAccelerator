@@ -83,6 +83,18 @@ public final class GpuDevice {
         this.thread.start();
     }
 
+    /**
+     * {@code -Dgeneratoraccelerator2.gpu.pollUs=N}: while work is on the device, the GPU thread looks at its events at least every N µs
+     * (0 waits for completion callbacks only). The driver's callbacks alone can come late: on NVIDIA about 10 ms after the work ended,
+     * which in a live world made each batch wait 11 ms for 0.3 ms of kernels and halved the chunks generated per second.
+     */
+    public static final long POLL_NS = Long.getLong("generatoraccelerator2.gpu.pollUs", 500L) * 1_000L;
+
+    /** @return {@code wait}, capped at {@link #POLL_NS} when the caller has work on the device */
+    public static long pollWhile(boolean onDevice, long wait) {
+        return onDevice && POLL_NS > 0 ? Math.min(wait, POLL_NS) : wait;
+    }
+
     public void wake() {
         LockSupport.unpark(thread);
     }

@@ -2202,7 +2202,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
             idleSince = 0;
             trimmed = false;
         }
-        return wait;
+        return GpuDevice.pollWhile(!inflight.isEmpty() || !reading.isEmpty() || !busy.isEmpty(), wait);
     }
 
     /**

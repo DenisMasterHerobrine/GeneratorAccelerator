@@ -224,7 +224,7 @@ public final class SurfaceBatches {
             cl.flush(queue);
         }
         waiting = pending.size();
-        return wait;
+        return dev.denismasterherobrine.generatoraccelerator2.gpu.runtime.GpuDevice.pollWhile(!inflight.isEmpty(), wait);
     }
 
     /** Published by the GPU thread: the requests waiting for a batch slot. */
