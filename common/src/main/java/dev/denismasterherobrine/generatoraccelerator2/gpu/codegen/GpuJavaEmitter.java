@@ -190,6 +190,7 @@ public final class GpuJavaEmitter implements Opcodes {
             .constant(library, "QUART_PARAMETERS", plan.quartParameters()).constant(library, "REGIONS", plan.regions ? 1 : 0)
             .constant(library, "TARGETS", plan.targets ? 1 : 0).constant(library, "HAND", plan.hand ? 1 : 0).table(library, "COLUMNS", plan.columns());
         var entries = List.of("climate", "biome").stream().map(name -> AsmJit.Entry.of(library, name, climateDescriptor(name))).toList();
+        relaxInlining(generated);
         var unit = new AsmJit.Unit(ClassSource.of(ClimateKernel.class.getClassLoader()), Map.of(owner, generated), entries, bindings,
             Links.none().redirect(library, "value", callback, owner, "value", callback));
         return new Input(unit, noise, lowering.splineTable, List.of("climate", "biome"));
@@ -249,6 +250,7 @@ public final class GpuJavaEmitter implements Opcodes {
             .table(APOINT_KERNEL, "OZ", new int[]{0, -1, -1, -1, -1, 0, 0, 0, 0, 1, 1, 1, 1});
         var entries = List.of("surface", "surfaceIn", "status").stream()
             .map(name -> AsmJit.Entry.of(APOINT_KERNEL, name, pointDescriptor(name))).toList();
+        relaxInlining(generated);
         var unit = new AsmJit.Unit(ClassSource.of(APointKernel.class.getClassLoader()), Map.of(owner, generated), entries,
             bindings, Links.none().redirect(APOINT_KERNEL, "value", callback, owner, "value", callback));
         return new Input(unit, noise, lowering.splineTable, List.of("surface", "surfaceIn", "status"));
@@ -366,6 +368,7 @@ public final class GpuJavaEmitter implements Opcodes {
         bindings = bindings.table(BLOCK_KERNEL, "PICKER", plan.picker()).table(BLOCK_KERNEL, "CANONICAL", plan.canonical());
         Links links = Links.none().redirect(BLOCK_KERNEL, "value", callback, linkOwner, "value", callback);
         AsmJit.Entry entry = AsmJit.Entry.of(BLOCK_KERNEL, "block", blockDescriptor());
+        relaxInlining(blockClass, veinClass, linkClass);
         var unit = new AsmJit.Unit(ClassSource.of(BlockKernel.class.getClassLoader()),
             Map.of(blockOwner, blockClass, veinOwner, veinClass, linkOwner, linkClass), List.of(entry), bindings, links);
         return new Input(unit, noise, splines, List.of("block"));
@@ -641,6 +644,7 @@ public final class GpuJavaEmitter implements Opcodes {
         String entryDescriptor = switch (mode) { case POINT -> KERNEL_DESC; case FLAT -> FLAT_DESC; case HOIST, BHOIST -> HOIST_DESC; case CORNER -> CORNER_DESC; case CORNER_PC -> CHUNK_CORNER_DESC; case RECHECK_CORNER -> RECHECK_CORNER_DESC; default -> throw new IllegalArgumentException("Block context"); };
         AsmJit.Entry entry = new AsmJit.Entry(owner, entryName, entryDescriptor,
             Map.of("compilationProperties", "exact=true;opt=2"), null);
+        relaxInlining(generated);
         AsmJit.Unit unit = new AsmJit.Unit(ClassSource.of(NoiseKernel.class.getClassLoader()),
             Map.of(owner, generated), List.of(entry), Bindings.none(), Links.none());
         return new Input(unit, noiseTables, lowering.splineTable(), List.copyOf(orderedRoots.keySet()));
@@ -1132,6 +1136,10 @@ public final class GpuJavaEmitter implements Opcodes {
                         && pointPlan.cache2d == GpuGraphPlan.Cache2d.WALK) {
                         Object key = n.vanilla() != null ? n.vanilla() : n;
                         memoIds.put(n, walkMemo.computeIfAbsent(key, ignored -> memoIds.size()));
+                    } else if (n.type() == Node.MarkerType.CACHE_2D && pointDependencies.of(n.child()).isXzOrConst()
+                        && !(n.child() instanceof Node.Const) && !memoIds.containsKey(n)) {
+                        // An XZ column value: its slot is kept across the column's Y steps (KEEP), like vanilla's cache_2d.
+                        memoIds.put(n, memoIds.size());
                     }
                 } else if (isBlock() && n.type() == Node.MarkerType.INTERPOLATED) {
                     blockPlan.interpolationIndex(n);
@@ -1363,6 +1371,11 @@ public final class GpuJavaEmitter implements Opcodes {
             } else if (node instanceof Node.StaticCall n) {
                 emitCall(mv, owner, n.owner(), n.name(), n.desc(), n.args());
             } else if (node instanceof Node.Spline n) {
+                // Shared coordinates first, outside the interval switches: lanes in different intervals then read memos
+                // instead of evaluating the same noise in divergent branches.
+                for (Node coordinate : prefetchedCoordinates(n.spline())) {
+                    callNode(mv, owner, coordinate); mv.visitInsn(POP2);
+                }
                 callSpline(mv, owner, n.spline());
                 mv.visitInsn(F2D);
             } else if (node instanceof Node.Marker n) {
@@ -1848,6 +1861,47 @@ public final class GpuJavaEmitter implements Opcodes {
             mv.visitInsn(FALOAD);
         }
 
+        /** Whether evaluating a node only computes its value and memos, without reserved flags (beard, FLOODED capture). */
+        private final IdentityHashMap<Node, Boolean> sideEffectFree = new IdentityHashMap<>();
+
+        /**
+         * @param spline top-level spline
+         * @return distinct memoized coordinates of the whole spline tree in first-use order, each free of side effects;
+         *     evaluating them early only fills memos the switches would fill lazily
+         */
+        private List<Node> prefetchedCoordinates(Node.SplineSpec spline) {
+            List<Node> out = new ArrayList<>();
+            java.util.Set<Object> seen = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+            java.util.ArrayDeque<Node.SplineSpec> work = new java.util.ArrayDeque<>();
+            work.push(spline);
+            while (!work.isEmpty()) {
+                if (!(work.pop() instanceof Node.SplineMulti multi) || !seen.add(multi)) continue;
+                Node coordinate = multi.coordinate();
+                if (memoIds.containsKey(coordinate) && seen.add(coordinate) && sideEffectFree(coordinate)) out.add(coordinate);
+                for (int i = multi.values().size() - 1; i >= 0; i--) work.push(multi.values().get(i));
+            }
+            return out;
+        }
+
+        /** @param root expression @return true if no reachable node writes a reserved flag or capture slot */
+        private boolean sideEffectFree(Node root) {
+            Boolean known = sideEffectFree.get(root);
+            if (known != null) return known;
+            boolean free = true;
+            java.util.Set<Node> seen = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+            java.util.ArrayDeque<Node> work = new java.util.ArrayDeque<>(List.of(root));
+            while (free && !work.isEmpty()) {
+                Node node = work.pop();
+                if (!seen.add(node)) continue;
+                if (node instanceof Node.Beardifier) free = false;
+                else if (node instanceof Node.Marker m && mode == Mode.APOINT && m.type() == Node.MarkerType.CACHE_2D
+                    && !pointDependencies.of(m.child()).isXzOrConst() && pointPlan.cache2d == GpuGraphPlan.Cache2d.FLOODED) free = false;
+                else for (Node child : RefCount.children(node)) work.push(child);
+            }
+            sideEffectFree.put(root, free);
+            return free;
+        }
+
         /**
          * @param mv method body
          * @param owner generated name
@@ -1888,7 +1942,8 @@ public final class GpuJavaEmitter implements Opcodes {
      * @param owner destination class
      * @param name stable method name
      * @param descriptor scalar return signature
-     * @return noinline method with private scratch parameters
+     * @return noinline method with private scratch parameters; {@link #relaxInlining} later frees helpers whose
+     *     inlining cannot duplicate code
      */
     private static MethodVisitor deviceMethod(ClassNode owner, String name, String descriptor) {
         MethodVisitor mv = owner.visitMethod(ACC_PUBLIC | ACC_STATIC, name, descriptor, null, null);
@@ -1899,6 +1954,48 @@ public final class GpuJavaEmitter implements Opcodes {
         annotation.visitEnum("inline", "Lcom/sixik/gpu/api/enums/InlinePolicy;", "NEVER");
         annotation.visitEnd();
         return mv;
+    }
+
+    /** Largest helper body, in real JVM instructions, that may be inlined at several call sites. */
+    private static final int TINY_HELPER = 40;
+
+    /**
+     * Lets the device compiler inline helpers whose inlining cannot duplicate code: a helper with one call site, or a
+     * tiny leaf helper that calls no other generated helper. Shared helpers with real bodies (memoized nodes, nested
+     * spline values) stay {@code noinline}, so code size stays linear in the graph. Call sites are counted across all
+     * classes of one compilation unit.
+     * @param classes every generated class of the unit, complete with its kernels and dispatchers
+     */
+    private static void relaxInlining(ClassNode... classes) {
+        Map<String, org.objectweb.asm.tree.MethodNode> helpers = new LinkedHashMap<>();
+        for (ClassNode c : classes) for (var m : c.methods) helpers.put(c.name + '.' + m.name + m.desc, m);
+        Map<String, Integer> sites = new java.util.HashMap<>();
+        Map<org.objectweb.asm.tree.MethodNode, Boolean> leaf = new IdentityHashMap<>();
+        for (var m : helpers.values()) {
+            boolean calls = false;
+            for (var insn : m.instructions) {
+                if (insn instanceof org.objectweb.asm.tree.MethodInsnNode call) {
+                    String key = call.owner + '.' + call.name + call.desc;
+                    if (helpers.containsKey(key)) { sites.merge(key, 1, Integer::sum); calls = true; }
+                }
+            }
+            leaf.put(m, !calls);
+        }
+        for (var e : helpers.entrySet()) {
+            var m = e.getValue();
+            int count = sites.getOrDefault(e.getKey(), 0), size = 0;
+            for (var insn : m.instructions) if (insn.getOpcode() >= 0) size++;
+            if (count > 1 && !(leaf.get(m) && size <= TINY_HELPER)) continue;
+            if (m.invisibleAnnotations == null) continue;
+            for (var annotation : m.invisibleAnnotations) {
+                if (!annotation.desc.equals(DEVICE_FUNCTION) || annotation.values == null) continue;
+                for (int i = 0; i + 1 < annotation.values.size(); i += 2) {
+                    if ("inline".equals(annotation.values.get(i))) {
+                        annotation.values.set(i + 1, new String[]{"Lcom/sixik/gpu/api/enums/InlinePolicy;", "DEFAULT"});
+                    }
+                }
+            }
+        }
     }
 
     /**
