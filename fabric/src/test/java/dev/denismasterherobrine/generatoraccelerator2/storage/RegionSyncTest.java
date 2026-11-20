@@ -77,7 +77,7 @@ public class RegionSyncTest {
             long inline = RegionSync.FORCES_INLINE.sum();
             long full = RegionSync.FORCES_FULL.sum();
             write(file, reference, tags, written++);
-            // the full batch goes to the sync thread, which is woken at once (its own period here is 300 s)
+            // the full batch goes to a sync thread at once (the timer's own period here is 300 s)
             long deadline = System.nanoTime() + 10_000_000_000L;
             while ((b.ga2$dirtyWrites() != 0 || RegionSync.waitsForSync(b)) && System.nanoTime() < deadline) {
                 Thread.onSpinWait();
