@@ -1,6 +1,7 @@
 package dev.denismasterherobrine.generatoraccelerator2.fabric.gametest;
 
 import dev.denismasterherobrine.generatoraccelerator2.gpu.Gpu;
+import dev.denismasterherobrine.generatoraccelerator2.scheduling.StepTrace;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.management.ManagementFactory;
@@ -12,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import net.fabricmc.fabric.api.gametest.v1.FabricGameTest;
@@ -43,6 +45,10 @@ public final class WorldgenBenchmark implements FabricGameTest {
     private static final TicketType<ChunkPos> TICKET = TicketType.create("ga2_worldgen_bench", Comparator.comparingLong(ChunkPos::toLong));
     /** Chunks between region centres: rounds never share a chunk, nor the lower-status ring around them. */
     private static final int SPACING = 96;
+    /** The thread that hands chunk requests to the server thread without blocking it. */
+    private static final java.util.concurrent.ExecutorService REQUESTS = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "GA2 bench requests"); t.setDaemon(true); return t;
+    });
     /** Ticks between rounds for the previous region's tickets to drop and its chunks to start unloading. */
     private static final int PAUSE_TICKS = 60;
 
@@ -81,6 +87,9 @@ public final class WorldgenBenchmark implements FabricGameTest {
         private final AtomicLong lastDone = new AtomicLong();
         private long start, cpuStart;
         private boolean finished;
+        /** {@code ga2.gametest.inFlight}: 0 requests a region at once; N keeps at most N chunks pending, like a pregenerator. */
+        private static final int IN_FLIGHT = Integer.getInteger("ga2.gametest.inFlight", 0);
+        private int issued;
 
         Run(ServerLevel level, List<Region> regions) { this.level = level; this.regions = regions; }
 
@@ -88,14 +97,19 @@ public final class WorldgenBenchmark implements FabricGameTest {
 
         String describe() { return current == null ? "nothing yet" : current.label() + " " + done.get() + "/" + chunks.size(); }
 
+        /** Server tick starts and chunk completion times of the round, for {@link #tickPacing}. */
+        private final java.util.List<Long> ticks = java.util.Collections.synchronizedList(new ArrayList<>()),
+            completions = java.util.Collections.synchronizedList(new ArrayList<>());
+
         void tick() {
+            ticks.add(System.nanoTime());
             if (finished) return;
             if (current != null) {
                 if (done.get() < chunks.size()) return;
                 if (failed.get() > 0) throw new IllegalStateException(failed.get() + " chunks of " + current.label() + " failed to generate");
                 report();
                 ServerChunkCache cache = level.getChunkSource();
-                for (ChunkPos pos : chunks) cache.removeRegionTicket(TICKET, pos, 0, pos);
+                if (IN_FLIGHT <= 0) for (ChunkPos pos : chunks) cache.removeRegionTicket(TICKET, pos, 0, pos);
                 current = null; pause = PAUSE_TICKS;
             }
             if (pause-- > 0) return;
@@ -110,14 +124,31 @@ public final class WorldgenBenchmark implements FabricGameTest {
         private void begin(Region region) {
             current = region; chunks = region.chunks(); done.set(0); failed.set(0);
             ServerChunkCache cache = level.getChunkSource();
+            if (StepTrace.ENABLED) StepTrace.reset();
+            ticks.clear(); completions.clear();
             threadCpu = threadCpu();
             start = System.nanoTime(); cpuStart = cpuNanos(); lastDone.set(start);
-            for (ChunkPos pos : chunks) {
+            issued = 0;
+            topUp();
+        }
+
+        /** Requests chunks in row order: all at once, or as a pregenerator does, at most {@link #IN_FLIGHT} not yet FULL (server thread). */
+        private void topUp() {
+            ServerChunkCache cache = level.getChunkSource();
+            while (issued < chunks.size() && (IN_FLIGHT <= 0 || issued - done.get() < IN_FLIGHT)) {
+                ChunkPos pos = chunks.get(issued++);
                 cache.addRegionTicket(TICKET, pos, 0, pos);
-                cache.getChunkFuture(pos.x, pos.z, ChunkStatus.FULL, true).whenComplete((result, error) -> {
+                // on the server thread getChunkFuture waits for the chunk (managedBlock); from another thread it only queues the request
+                CompletableFuture.supplyAsync(() -> cache.getChunkFuture(pos.x, pos.z, ChunkStatus.FULL, true), REQUESTS)
+                    .thenCompose(future -> future).whenComplete((result, error) -> {
                     if (error != null || result == null || !result.isSuccess()) failed.incrementAndGet();
                     lastDone.accumulateAndGet(System.nanoTime(), Math::max);
+                    completions.add(System.nanoTime());
                     done.incrementAndGet();
+                    if (IN_FLIGHT > 0) {
+                        // a pregenerator lets a finished chunk go and asks for the next one
+                        level.getServer().execute(() -> { cache.removeRegionTicket(TICKET, pos, 0, pos); topUp(); });
+                    }
                 });
             }
         }
@@ -129,11 +160,15 @@ public final class WorldgenBenchmark implements FabricGameTest {
             }
             double seconds = (lastDone.get() - start) / 1e9, cpuSeconds = (cpuNanos() - cpuStart) / 1e9;
             int count = chunks.size();
-            String mode = mode();
+            String mode = mode() + (IN_FLIGHT > 0 ? "-stream" + IN_FLIGHT : "");
             String line = String.format(Locale.ROOT, "%s %s: %d chunks to FULL in %.2f s = %.1f chunks/s; CPU %.2f ms/chunk, %.1f cores busy",
                 mode, current.label(), count, seconds, count / seconds, cpuSeconds * 1e3 / count, cpuSeconds / seconds);
             LOG.info("[WorldgenBench] {}", line);
             LOG.info("[WorldgenBench]   busy threads (cores): {}", threadLoad(seconds));
+            LOG.info("[WorldgenBench]   {}", tickPacing());
+            if (StepTrace.ENABLED) {
+                for (String step : StepTrace.report().split("\n")) LOG.info("[WorldgenBench]   steps: {}", step);
+            }
             String json = String.format(Locale.ROOT, "{\"mode\":\"%s\",\"round\":\"%s\",\"chunks\":%d,\"seconds\":%.4f,\"chunksPerSecond\":%.2f,"
                 + "\"cpuMsPerChunk\":%.3f,\"coresBusy\":%.2f,\"threads\":%d}%n", mode, current.label(), count, seconds, count / seconds,
                 cpuSeconds * 1e3 / count, cpuSeconds / seconds, Runtime.getRuntime().availableProcessors());
@@ -154,6 +189,28 @@ public final class WorldgenBenchmark implements FabricGameTest {
             if (!Boolean.parseBoolean(System.getProperty("generatoraccelerator2.gpu", "true"))) return "cpu";
             return "gpu-" + System.getProperty("generatoraccelerator2.gpu.codegen", "manual") + "-"
                 + System.getProperty("generatoraccelerator2.gpu.precision", "auto");
+        }
+
+        /**
+         * @return how chunk completions fall within server ticks: a generation paced by ticks finishes its chunks right after
+         *     each tick starts, a free-running one spreads them over the tick
+         */
+        private String tickPacing() {
+            long[] t, c;
+            synchronized (ticks) { t = ticks.stream().mapToLong(Long::longValue).toArray(); }
+            synchronized (completions) { c = completions.stream().mapToLong(Long::longValue).sorted().toArray(); }
+            if (t.length < 2 || c.length == 0) return "tick pacing: too few ticks";
+            int[] phase = new int[10]; int counted = 0;
+            for (long at : c) {
+                int i = java.util.Arrays.binarySearch(t, at); i = i >= 0 ? i : -i - 2;
+                if (i < 0 || i + 1 >= t.length) continue;
+                double f = (double) (at - t[i]) / (t[i + 1] - t[i]);
+                phase[Math.min(9, (int) (f * 10))]++; counted++;
+            }
+            double tickMs = (t[t.length - 1] - t[0]) / 1e6 / (t.length - 1);
+            StringBuilder out = new StringBuilder(String.format(Locale.ROOT, "tick pacing: %d ticks of avg %.1f ms; completions per tenth of a tick:", t.length - 1, tickMs));
+            for (int p : phase) out.append(' ').append(counted == 0 ? 0 : Math.round(100.0 * p / counted)).append('%');
+            return out.toString();
         }
 
         /** CPU time per live thread id at the round's start. */
