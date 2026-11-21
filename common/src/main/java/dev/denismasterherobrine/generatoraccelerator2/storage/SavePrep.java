@@ -294,6 +294,9 @@ public final class SavePrep {
             prepareTicks(ticks.blocks(), SavePrep::blockId, gameTime);
             prepareTicks(ticks.fluids(), SavePrep::fluidId, gameTime);
         }
+        if (PostProcessingTags.enabled() && !job.isDone()) {
+            PostProcessingTags.prepare(chunk, job);
+        }
     }
 
     /**
@@ -360,11 +363,13 @@ public final class SavePrep {
         if (ticks.fluids() instanceof TickSlot fluids) {
             fluids.ga2$setPreparedTicks(null);
         }
+        PostProcessingTags.discard(chunk);
     }
 
     /** For a server that stopped with unload tasks still queued (they never run). */
     public static void onServerStopped() {
         QUEUED.set(0);
+        PostProcessingTags.clear();
     }
 
     /** Copies {@code container}'s data and leaves the copy and its encoding on it. */
@@ -476,7 +481,8 @@ public final class SavePrep {
     /** For {@code /ga2 steps stats}. */
     public static String stats() {
         return String.format(Locale.ROOT, "sections encoded ahead of saves: %d chunks, %d tags taken, %d changed since (encoded again), %d unloads waited a tick,"
-            + " %d not ready in time, %d left to the save (busy); tick lists taken %d, changed since %d", CHUNKS.sum(), TAKEN.sum(), CHANGED.sum(), WAITED.sum(), LATE.sum(),
-            BUSY.sum(), TICKS_TAKEN.sum(), TICKS_CHANGED.sum());
+            + " %d not ready in time, %d left to the save (busy); tick lists taken %d, changed since %d; post-processing lists taken %d, changed since %d",
+            CHUNKS.sum(), TAKEN.sum(), CHANGED.sum(), WAITED.sum(), LATE.sum(), BUSY.sum(), TICKS_TAKEN.sum(), TICKS_CHANGED.sum(),
+            PostProcessingTags.TAKEN.sum(), PostProcessingTags.CHANGED.sum());
     }
 }
