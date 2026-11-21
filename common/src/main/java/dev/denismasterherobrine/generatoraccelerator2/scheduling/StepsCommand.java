@@ -32,7 +32,6 @@ import dev.denismasterherobrine.generatoraccelerator2.storage.RegionScan;
 import dev.denismasterherobrine.generatoraccelerator2.storage.RegionSync;
 import dev.denismasterherobrine.generatoraccelerator2.storage.SavePrep;
 import dev.denismasterherobrine.generatoraccelerator2.structure.HeightProbes;
-import dev.denismasterherobrine.generatoraccelerator2.structure.PieceLocks;
 import dev.denismasterherobrine.generatoraccelerator2.structure.TemplatePlacement;
 import dev.denismasterherobrine.generatoraccelerator2.surface.NoiseBiomeMemo;
 import dev.denismasterherobrine.generatoraccelerator2.surface.SurfaceBuilder;
@@ -177,11 +176,6 @@ public final class StepsCommand {
             send(source, "structure height probes: " + probes + " asked, " + HeightProbes.REMEMBERED.sum()
                 + " answered from earlier probes of the same column; surface levels by the compiled walk "
                 + SurfaceLevels.COLUMNS.sum());
-        }
-        long placedFree = PieceLocks.FREE.sum(), placedLocked = PieceLocks.LOCKED.sum();
-        if (placedFree + placedLocked > 0) {
-            send(source, "structure starts placed in a chunk: " + placedFree + " without the start's lock (pieces that change nothing shared), "
-                + placedLocked + " one chunk at a time");
         }
         long outsideAsked = BiomeAnswers.ASKED.sum();
         if (outsideAsked > 0) {

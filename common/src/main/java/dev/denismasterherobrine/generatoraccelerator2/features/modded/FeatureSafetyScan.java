@@ -75,47 +75,13 @@ public final class FeatureSafetyScan {
     @Nullable
     public static String sharedState(Class<?> type, boolean followInstantiated, int maxMethods, boolean capIsShared, Set<String> ignored) {
         if (CLASSES.get() != null) {
-            return scan(type, followInstantiated, maxMethods, capIsShared, ignored, null, Set.of(), Set.of());
+            return scan(type, followInstantiated, maxMethods, capIsShared, ignored, null);
         }
         CLASSES.set(new HashMap<>());
         try {
-            return scan(type, followInstantiated, maxMethods, capIsShared, ignored, null, Set.of(), Set.of());
+            return scan(type, followInstantiated, maxMethods, capIsShared, ignored, null);
         } finally {
             CLASSES.remove();
-        }
-    }
-
-    private static final String STRUCTURE_PIECE = "net/minecraft/world/level/levelgen/structure/StructurePiece";
-    private static final String BOUNDING_BOX = "net/minecraft/world/level/levelgen/structure/BoundingBox";
-    /**
-     * Calls that change a piece after it was laid out: {@code StructurePiece}'s setters ({@code <own>} stands for the piece's
-     * classes and {@code StructurePiece}, whatever type the call names), and {@code BoundingBox}'s mutators on any box.
-     */
-    private static final Set<String> PIECE_MUTATORS = Set.of("<own>.move", "<own>.setOrientation", "<own>.setGenDepth",
-        BOUNDING_BOX + ".move", BOUNDING_BOX + ".encapsulate");
-
-    /**
-     * Why two chunks placing a structure piece of this type at the same time could disturb each other, or null when the scan found
-     * nothing. The piece is one object for every chunk it overlaps. A piece counts as shared when its code writes a field of the
-     * piece outside constructors (its modded classes' fields and {@code StructurePiece}'s), calls {@code StructurePiece}'s setters,
-     * changes a {@code BoundingBox} in place, writes a static field or changes a static collection. Calls into modded classes are
-     * followed, at most {@link #MAX_METHODS} methods, and larger code counts as shared. Only for a piece whose classes up to
-     * {@code StructurePiece} are all modded: vanilla's piece classes are not read.
-     *
-     * @param ignored static fields ({@code owner.name}) reviewed as no part of a placement
-     */
-    @Nullable
-    public static String pieceState(Class<?> piece, Set<String> ignored) {
-        boolean outer = CLASSES.get() == null;
-        if (outer) {
-            CLASSES.set(new HashMap<>());
-        }
-        try {
-            return scan(piece, false, MAX_METHODS, true, ignored, null, Set.of(STRUCTURE_PIECE), PIECE_MUTATORS);
-        } finally {
-            if (outer) {
-                CLASSES.remove();
-            }
         }
     }
 
@@ -141,7 +107,7 @@ public final class FeatureSafetyScan {
         }
         try {
             OwnFields ownFields = new OwnFields();
-            if (scan(type, false, MAX_METHODS, true, Set.of(), ownFields, Set.of(), Set.of()) != null) {
+            if (scan(type, false, MAX_METHODS, true, Set.of(), ownFields) != null) {
                 return false;
             }
             Set<String> needed = new HashSet<>(ownFields.written);
@@ -210,13 +176,10 @@ public final class FeatureSafetyScan {
     /**
      * @param ownFields where the writes of the shared object's own fields and the reads of its own collections go, instead of
      *                  counting as shared state; null to count them
-     * @param vanillaOwn vanilla superclasses (Mojang internal names) whose fields count as the shared object's own too
-     * @param mutators  calls ({@code owner.name} in Mojang names, with {@code <own>} for the object's own classes) that count as
-     *                  shared state
      */
     @Nullable
     private static String scan(Class<?> type, boolean followInstantiated, int maxMethods, boolean capIsShared, Set<String> ignored,
-                               @Nullable OwnFields ownFields, Set<String> vanillaOwn, Set<String> mutators) {
+                               @Nullable OwnFields ownFields) {
         ClassLoader loader = type.getClassLoader();
         ArrayDeque<String[]> work = new ArrayDeque<>();
         Set<String> seen = new HashSet<>();
@@ -232,9 +195,6 @@ public final class FeatureSafetyScan {
             for (MethodNode m : node.methods) {
                 work.add(new String[] { node.name, m.name, m.desc });
             }
-        }
-        for (String vanilla : vanillaOwn) {
-            own.add(Names.runtimeClass(vanilla));
         }
         int scanned = 0;
         while (!work.isEmpty()) {
@@ -275,10 +235,6 @@ public final class FeatureSafetyScan {
                         }
                     }
                 } else if (insn instanceof MethodInsnNode call) {
-                    if (!mutators.isEmpty()
-                        && mutators.contains((own.contains(call.owner) ? "<own>" : Names.mojangClass(call.owner)) + "." + Names.mojangMethod(call.name))) {
-                        return "calls " + simple(call.owner) + "." + call.name + " (in " + simple(declaring[0].name) + "." + method.name + ")";
-                    }
                     if (!isVanillaOrLibrary(call.owner.replace('/', '.'))) {
                         work.add(new String[] { call.owner, call.name, call.desc });
                     }
