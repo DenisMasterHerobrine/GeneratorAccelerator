@@ -303,19 +303,13 @@ public final class LwjglCl implements ClApi {
 
     @Override
     public long launch(long queue, long kernel, long global, long local, long after) {
-        return launch(queue, kernel, 0L, global, local, after);
-    }
-
-    @Override
-    public long launch(long queue, long kernel, long offset, long global, long local, long after) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             long l = local <= 0 ? 1 : local;
-            PointerBuffer o = offset == 0L ? null : stack.mallocPointer(1).put(0, offset);
             PointerBuffer g = stack.mallocPointer(1).put(0, (global + l - 1) / l * l);
             PointerBuffer lo = local <= 0 ? null : stack.mallocPointer(1).put(0, local);
             PointerBuffer wait = after == 0L ? null : stack.mallocPointer(1).put(0, after);
             PointerBuffer event = stack.mallocPointer(1);
-            check(clEnqueueNDRangeKernel(queue, kernel, 1, o, g, lo, wait, event), "clEnqueueNDRangeKernel");
+            check(clEnqueueNDRangeKernel(queue, kernel, 1, null, g, lo, wait, event), "clEnqueueNDRangeKernel");
             return event.get(0);
         }
     }

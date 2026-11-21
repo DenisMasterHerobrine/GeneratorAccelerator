@@ -98,24 +98,6 @@ public interface ClApi {
     long launch(long queue, long kernel, long global, long local, long after);
 
     /**
-     * {@link #launch(long, long, long, long, long)} of the work-items {@code offset} to {@code offset + global - 1}: the kernel's
-     * {@code get_global_id} counts from {@code offset}. {@code offset} is a multiple of {@code local} when it is positive.
-     * @param queue command queue
-     * @param kernel kernel
-     * @param offset first work-item
-     * @param global work-items, rounded up to the local size
-     * @param local local size, or &lt;= 0 for the driver's choice
-     * @param after event to wait for, or 0
-     * @return the launch event
-     */
-    default long launch(long queue, long kernel, long offset, long global, long local, long after) {
-        if (offset != 0) {
-            throw new UnsupportedOperationException("global offsets are not supported by " + getClass().getSimpleName());
-        }
-        return after == 0 ? launch(queue, kernel, global, local) : launch(queue, kernel, global, local, after);
-    }
-
-    /**
      * Makes later commands on {@code queue} wait for {@code after}, a flushed event of any queue of the context. Returns the
      * barrier's event. With {@code after} = 0, the barrier is a marker. Its event completes once everything enqueued before it
      * has completed.
