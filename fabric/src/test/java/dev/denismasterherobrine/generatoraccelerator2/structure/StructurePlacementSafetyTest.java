@@ -41,7 +41,14 @@ import net.minecraft.world.level.levelgen.structure.pieces.StructurePieceType;
 import net.minecraft.world.level.levelgen.structure.pools.SinglePoolElement;
 import net.minecraft.world.level.levelgen.structure.pools.StructurePoolElement;
 import net.minecraft.world.level.levelgen.structure.pools.StructureTemplatePool;
+import net.minecraft.core.Direction;
+import net.minecraft.world.level.levelgen.structure.TemplateStructurePiece;
 import net.minecraft.world.level.levelgen.structure.structures.DesertPyramidStructure;
+import net.minecraft.world.level.levelgen.structure.structures.EndCityPieces;
+import net.minecraft.world.level.levelgen.structure.structures.MineshaftPieces;
+import net.minecraft.world.level.levelgen.structure.structures.MineshaftStructure;
+import net.minecraft.world.level.levelgen.structure.structures.NetherFortressPieces;
+import net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces;
 import net.minecraft.world.level.levelgen.structure.structures.JigsawStructure;
 import net.minecraft.world.level.levelgen.structure.structures.WoodlandMansionStructure;
 import net.minecraft.world.level.levelgen.structure.templatesystem.BlockAgeProcessor;
@@ -238,5 +245,41 @@ class StructurePlacementSafetyTest {
         assertFalse(StructurePlacementSafety.startSafe(start(new PlainStructure(), new ModJigsawPiece(safe))), "a jigsaw piece subclass");
         assertFalse(StructurePlacementSafety.startSafe(start(new PlainStructure(), piece(single(new CountingProcessor()), 0))), "a stateful processor");
         assertFalse(StructurePlacementSafety.startSafe(start(new PlainStructure())), "no pieces: not valid");
+    }
+
+    /** Another mod's stronghold corridor: a subclass of a vanilla piece kind that passed, which may change anything. */
+    static class ModStraight extends StrongholdPieces.Straight {
+        ModStraight() {
+            super(0, RandomSource.create(1), new BoundingBox(0, 10, 0, 4, 14, 6), Direction.NORTH);
+        }
+    }
+
+    @Test
+    void vanillasCheckedPieceKindsArePlacedPieceByPiece() {
+        RandomSource random = RandomSource.create(42);
+        BoundingBox box = new BoundingBox(0, 10, 0, 4, 14, 6);
+        StructureStart stronghold = start(new PlainStructure(), new StrongholdPieces.Straight(0, random, box, Direction.NORTH),
+            new StrongholdPieces.FillerCorridor(0, box, Direction.EAST));
+        assertTrue(StructurePlacementSafety.startSafe(stronghold), "stronghold pieces");
+        assertTrue(StructurePlacementSafety.startSafe(start(new PlainStructure(), new NetherFortressPieces.BridgeStraight(0, random, box, Direction.SOUTH))),
+            "fortress pieces");
+        assertTrue(StructurePlacementSafety.startSafe(start(new PlainStructure(), new MineshaftPieces.MineShaftRoom(0, random, 0, 0, MineshaftStructure.Type.NORMAL))),
+            "mineshaft pieces");
+        assertTrue(StructurePlacementSafety.startSafe(start(new PlainStructure(), new StrongholdPieces.Straight(0, random, box, Direction.NORTH), piece(single(), 16))),
+            "mixed with safe jigsaw pieces");
+        assertTrue(StructurePlacementSafety.isPerPieceSafe(stronghold), "and decided so on the start");
+    }
+
+    @Test
+    void uncheckedOrSubclassedPieceKindsKeepTheStartsMonitor() {
+        assertFalse(StructurePlacementSafety.startSafe(start(new PlainStructure(), new ModStraight())), "another mod's subclass of a passed kind");
+        StructureStart withSubclass = start(new PlainStructure(), new StrongholdPieces.FillerCorridor(0, new BoundingBox(0, 10, 0, 4, 14, 6), Direction.EAST),
+            new ModStraight());
+        assertFalse(StructurePlacementSafety.isPerPieceSafe(withSubclass), "one subclass serializes the whole start");
+        // end city pieces assign their bounding box on every placement (TemplateStructurePiece.postProcess)
+        assertFalse(StructurePlacementSafety.VANILLA_PIECES.contains(EndCityPieces.EndCityPiece.class));
+        assertFalse(StructurePlacementSafety.VANILLA_PIECES.contains(TemplateStructurePiece.class));
+        assertFalse(StructurePlacementSafety.VANILLA_PIECES.contains(PoolElementStructurePiece.class), "jigsaw pieces are checked by their elements");
+        assertEquals(32, StructurePlacementSafety.VANILLA_PIECES.size(), "4 mineshaft, 15 fortress and 13 stronghold kinds");
     }
 }

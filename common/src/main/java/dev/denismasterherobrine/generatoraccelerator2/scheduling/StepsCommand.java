@@ -32,6 +32,7 @@ import dev.denismasterherobrine.generatoraccelerator2.storage.RegionScan;
 import dev.denismasterherobrine.generatoraccelerator2.storage.RegionSync;
 import dev.denismasterherobrine.generatoraccelerator2.storage.SavePrep;
 import dev.denismasterherobrine.generatoraccelerator2.structure.HeightProbes;
+import dev.denismasterherobrine.generatoraccelerator2.structure.ModdedStructures;
 import dev.denismasterherobrine.generatoraccelerator2.structure.StructurePlacementSafety;
 import dev.denismasterherobrine.generatoraccelerator2.structure.TemplatePlacement;
 import dev.denismasterherobrine.generatoraccelerator2.surface.NoiseBiomeMemo;
@@ -117,6 +118,13 @@ public final class StepsCommand {
             + StructurePlacementSafety.STARTS_SERIALIZED.sum() + " (per piece " + (StructurePlacementSafety.perPieceEnabled() ? "on" : "off")
             + ", other mods' changes to placeInChunk: " + (HookTargets.allowed(HookTargets.STRUCTURE_PLACE_IN_CHUNK) ? "none"
                 : HookTargets.foreign(HookTargets.STRUCTURE_PLACE_IN_CHUNK)) + ")");
+        long unlocked = ModdedStructures.STARTS_UNLOCKED.sum();
+        long grouped = ModdedStructures.STARTS_GROUP_LOCKED.sum();
+        long global = ModdedStructures.STARTS_GLOBAL_LOCKED.sum();
+        if (unlocked + grouped + global > 0) {
+            send(source, "modded structure starts: without a lock " + unlocked + ", under their mods' group locks " + grouped + ", under the global lock " + global
+                + " (per mod locks " + (ModdedStructures.perModLocks() ? "on" : "off") + ")");
+        }
         int[] locks = AreaLocks.totals();
         send(source, "features: parallel " + ParallelSteps.FEATURES_ASYNC.sum() + " (" + ParallelSteps.FEATURES_WAITED.sum() + " waited for a neighbour, "
             + AreaLocks.PARKED_ON_EXCLUSIVE.sum() + " of them only for a structure another chunk was placing; "

@@ -3,10 +3,13 @@ package dev.denismasterherobrine.generatoraccelerator2.features.modded;
 import dev.denismasterherobrine.generatoraccelerator2.platform.Names;
 import java.io.InputStream;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nullable;
 import org.objectweb.asm.ClassReader;
@@ -83,6 +86,59 @@ public final class FeatureSafetyScan {
         } finally {
             CLASSES.remove();
         }
+    }
+
+    /**
+     * Everything a full scan found. {@code touchedOwners}: the internal names of the classes declaring the shared fields found
+     * (static fields written, static containers changed, the shared object's own fields written or changed). Incomplete when the
+     * code is larger than the limit, a modded class's bytecode cannot be read or the scan failed: then more may be touched.
+     */
+    public record Findings(boolean complete, List<String> reasons, Set<String> touchedOwners) {
+        /** Nothing shared found and nothing left unread. */
+        public boolean clean() {
+            return complete && touchedOwners.isEmpty();
+        }
+    }
+
+    /** What a full scan collects, in place of stopping at the first finding. */
+    private static final class Full {
+        boolean complete = true;
+        final List<String> reasons = new ArrayList<>();
+        final Set<String> owners = new TreeSet<>();
+
+        void add(String reason, String owner) {
+            if (reasons.size() < 20) {
+                reasons.add(reason);
+            }
+            owners.add(owner);
+        }
+
+        void incomplete(String reason) {
+            complete = false;
+            reasons.add(reason);
+        }
+    }
+
+    /**
+     * {@link #sharedState(Class, boolean, int, boolean, Set)} without stopping at the first finding: every shared field the code
+     * reaches, with the classes that declare them, so callers can tell which state a class shares with which others.
+     */
+    public static Findings sharedStateFull(Class<?> type, boolean followInstantiated, int maxMethods, Set<String> ignored) {
+        Full full = new Full();
+        boolean outer = CLASSES.get() == null;
+        if (outer) {
+            CLASSES.set(new HashMap<>());
+        }
+        try {
+            scan(type, followInstantiated, maxMethods, true, ignored, null, full);
+        } catch (Throwable t) {
+            full.incomplete("the scan failed (" + t + ")");
+        } finally {
+            if (outer) {
+                CLASSES.remove();
+            }
+        }
+        return new Findings(full.complete, List.copyOf(full.reasons), Set.copyOf(full.owners));
     }
 
     /** The shared object's own fields a scan met outside constructors: the ones written, and the collections and arrays read. */
@@ -180,6 +236,13 @@ public final class FeatureSafetyScan {
     @Nullable
     private static String scan(Class<?> type, boolean followInstantiated, int maxMethods, boolean capIsShared, Set<String> ignored,
                                @Nullable OwnFields ownFields) {
+        return scan(type, followInstantiated, maxMethods, capIsShared, ignored, ownFields, null);
+    }
+
+    /** @param full where every finding goes, the scan going on after each; null to stop at the first and return it */
+    @Nullable
+    private static String scan(Class<?> type, boolean followInstantiated, int maxMethods, boolean capIsShared, Set<String> ignored,
+                               @Nullable OwnFields ownFields, @Nullable Full full) {
         ClassLoader loader = type.getClassLoader();
         ArrayDeque<String[]> work = new ArrayDeque<>();
         Set<String> seen = new HashSet<>();
@@ -189,6 +252,10 @@ public final class FeatureSafetyScan {
         for (Class<?> c = type; c != null && !isVanillaOrLibrary(c.getName()); c = c.getSuperclass()) {
             ClassNode node = node(c.getName().replace('.', '/'), loader);
             if (node == null) {
+                if (full != null) {
+                    full.incomplete("the bytecode of " + c.getName() + " could not be read");
+                    return null;
+                }
                 return "its bytecode could not be read";
             }
             own.add(node.name);
@@ -203,9 +270,18 @@ public final class FeatureSafetyScan {
                 continue;
             }
             if (++scanned > maxMethods) {
+                if (full != null) {
+                    full.incomplete("has more code than is looked through (" + maxMethods + " methods)");
+                    return null;
+                }
                 return capIsShared ? "has more code than is looked through (" + maxMethods + " methods)" : null;
             }
             ClassNode owner = node(key[0], loader);
+            if (owner == null && full != null) {
+                // a modded class the code calls whose bytecode is not there: what it touches is unknown
+                full.incomplete("the bytecode of " + simple(key[0]) + " could not be read");
+                continue;
+            }
             ClassNode[] declaring = new ClassNode[1];
             MethodNode method = owner == null ? null : find(owner, key[1], key[2], loader, declaring);
             if (method == null || method.instructions == null || method.instructions.size() == 0) {
@@ -216,14 +292,24 @@ public final class FeatureSafetyScan {
             for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; insn = insn.getNext()) {
                 if (insn instanceof FieldInsnNode f) {
                     if (f.getOpcode() == Opcodes.PUTSTATIC && !init && !isJdk(f.owner) && !ignored.contains(f.owner + "." + f.name)) {
-                        return "writes the static field " + simple(f.owner) + "." + f.name + " (in " + simple(declaring[0].name) + "." + method.name + ")";
+                        String reason = "writes the static field " + simple(f.owner) + "." + f.name + " (in " + simple(declaring[0].name) + "." + method.name + ")";
+                        if (full == null) {
+                            return reason;
+                        }
+                        full.add(reason, f.owner);
+                        continue;
                     }
                     if (f.getOpcode() == Opcodes.PUTFIELD && own.contains(f.owner) && !method.name.equals("<init>") && !ignored.contains(f.owner + "." + f.name)) {
                         if (ownFields != null) {
                             ownFields.written.add(f.name);
                             continue;
                         }
-                        return "writes its own field " + simple(f.owner) + "." + f.name + " (in " + simple(declaring[0].name) + "." + method.name + ")";
+                        String reason = "writes its own field " + simple(f.owner) + "." + f.name + " (in " + simple(declaring[0].name) + "." + method.name + ")";
+                        if (full == null) {
+                            return reason;
+                        }
+                        full.add(reason, f.owner);
+                        continue;
                     }
                     if (f.getOpcode() == Opcodes.GETSTATIC && sharedContainer(f)) {
                         readsContainer = true;
@@ -260,11 +346,69 @@ public final class FeatureSafetyScan {
                 }
             }
             if (readsContainer && !init) {
+                if (full != null) {
+                    for (String[] changed : changedContainers(declaring[0].name, method, ignored, own, full)) {
+                        full.add("changes the " + changed[0] + " (in " + simple(declaring[0].name) + "." + method.name + ")", changed[1]);
+                    }
+                    continue;
+                }
                 String changed = changesContainer(declaring[0].name, method, ignored, ownFields != null ? Set.of() : own);
                 if (changed != null) {
                     return "changes the " + changed + " (in " + simple(declaring[0].name) + "." + method.name + ")";
                 }
             }
+        }
+        return null;
+    }
+
+    /**
+     * Every container {@link #changesContainer} would name in the method, each as {description, internal name of the class
+     * declaring the field}. When the values cannot be followed, whose container the method changes is unknown: the scan is then
+     * incomplete, so the caller cannot rely on the classes it found.
+     */
+    private static List<String[]> changedContainers(String owner, MethodNode method, Set<String> ignored, Set<String> own, Full full) {
+        List<String[]> out = new ArrayList<>();
+        Frame<SourceValue>[] frames;
+        try {
+            frames = new Analyzer<>(new SourceInterpreter()).analyze(owner, method);
+        } catch (Exception e) {
+            full.incomplete("could not analyze container mutations in " + simple(owner) + "." + method.name);
+            return out;
+        }
+        AbstractInsnNode[] insns = method.instructions.toArray();
+        for (int i = 0; i < insns.length; i++) {
+            FieldInsnNode field = changedContainer(insns[i], frames[i], frames, method, ignored, own);
+            if (field != null) {
+                boolean isStatic = field.getOpcode() == Opcodes.GETSTATIC;
+                out.add(new String[] { (isStatic ? "static " : "own ") + (field.desc.startsWith("[") ? "array " : "collection ") + simple(field.owner) + "." + field.name,
+                    field.owner });
+            }
+        }
+        return out;
+    }
+
+    /** The shared container field {@code insn} changes in place, as {@link #changesContainer} decides it, or null. */
+    @Nullable
+    private static FieldInsnNode changedContainer(AbstractInsnNode insn, @Nullable Frame<SourceValue> frame, Frame<SourceValue>[] frames, MethodNode method,
+                                                  Set<String> ignored, Set<String> own) {
+        if (frame == null) {
+            return null;
+        }
+        int op = insn.getOpcode();
+        SourceValue target = null;
+        if (op >= Opcodes.IASTORE && op <= Opcodes.SASTORE) {
+            target = frame.getStack(frame.getStackSize() - 3);
+        } else if (insn instanceof MethodInsnNode call && call.getOpcode() != Opcodes.INVOKESTATIC && call.owner.startsWith("java/util/")
+            && !call.owner.startsWith("java/util/concurrent/") && MUTATORS.contains(call.name)) {
+            target = frame.getStack(frame.getStackSize() - 1 - Type.getArgumentTypes(call.desc).length);
+        }
+        if (target == null) {
+            return null;
+        }
+        FieldInsnNode field = containerSource(target, frames, method, 0, own);
+        boolean isStatic = field != null && field.getOpcode() == Opcodes.GETSTATIC;
+        if (field != null && !ignored.contains(field.owner + "." + field.name) && (field.desc.startsWith("[") || !isStatic || !concurrentStatic(field))) {
+            return field;
         }
         return null;
     }

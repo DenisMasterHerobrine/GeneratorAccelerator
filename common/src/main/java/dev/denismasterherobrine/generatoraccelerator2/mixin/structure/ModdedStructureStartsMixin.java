@@ -18,7 +18,7 @@ import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemp
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 
-/** Generates the starts of modded structures that keep layout state in static fields one at a time ({@link ModdedStructures}). */
+/** Generates the starts of modded structures that keep layout state in static fields under their mods' locks ({@link ModdedStructures}). */
 @Mixin(ChunkGenerator.class)
 public abstract class ModdedStructureStartsMixin {
     @WrapOperation(method = "tryGenerateStructure", at = @At(value = "INVOKE",
@@ -30,12 +30,11 @@ public abstract class ModdedStructureStartsMixin {
     private StructureStart ga2$oneAtATime(Structure structure, RegistryAccess access, ChunkGenerator generator, BiomeSource biomes, RandomState random,
                                           StructureTemplateManager templates, long seed, ChunkPos pos, int references, LevelHeightAccessor heights,
                                           Predicate<Holder<Biome>> biomeTest, Operation<StructureStart> original) {
-        Object lock = ModdedStructures.lock(structure);
-        if (lock == null) {
+        if (!ModdedStructures.needsLock(structure)) {
+            // vanilla's and clean modded structures: no lambda per start
             return original.call(structure, access, generator, biomes, random, templates, seed, pos, references, heights, biomeTest);
         }
-        synchronized (lock) {
-            return original.call(structure, access, generator, biomes, random, templates, seed, pos, references, heights, biomeTest);
-        }
+        return ModdedStructures.generate(structure,
+            () -> original.call(structure, access, generator, biomes, random, templates, seed, pos, references, heights, biomeTest));
     }
 }

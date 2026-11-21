@@ -26,6 +26,9 @@ import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructurePiece;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
 import net.minecraft.world.level.levelgen.structure.pieces.PiecesContainer;
+import net.minecraft.world.level.levelgen.structure.structures.MineshaftPieces;
+import net.minecraft.world.level.levelgen.structure.structures.NetherFortressPieces;
+import net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces;
 import net.minecraft.world.level.levelgen.structure.pools.EmptyPoolElement;
 import net.minecraft.world.level.levelgen.structure.pools.FeaturePoolElement;
 import net.minecraft.world.level.levelgen.structure.pools.LegacySinglePoolElement;
@@ -54,7 +57,8 @@ import org.slf4j.Logger;
  * the layout is made, and placing one only reads them, its template and its processors. The pieces of other kinds change
  * themselves while placed (height fixes, chest and spawner flags), and a structure's {@code afterPlace} may look at every
  * piece (desert pyramids, mansions). So a start is placed piece by piece only when every piece is a jigsaw piece whose
- * element is vanilla's and whose processors keep no state ({@link #elementSafe}), its structure does not override
+ * element is vanilla's and whose processors keep no state ({@link #elementSafe}) or one of vanilla's piece kinds read to
+ * change only flags of their own ({@link #VANILLA_PIECES}), its structure does not override
  * {@code afterPlace}, and no other mod changes {@code placeInChunk} ({@link HookTargets#STRUCTURE_PLACE_IN_CHUNK}). Then
  * two chunks placing one piece at once are kept apart by the piece's area locks ({@code ParallelSteps.features}) and by
  * the piece's monitor. Every other start keeps the start's monitor.
@@ -126,6 +130,29 @@ public final class StructurePlacementSafety {
         }
     }
 
+    /**
+     * Vanilla's own piece kinds of mineshafts, nether fortresses and strongholds, read with javap for 1.21.1 from each class's
+     * postProcess through every method of the family, {@code StructurePiece} included, that it reaches. They write only flags of
+     * their own (a mineshaft corridor's {@code hasPlacedSpider}, a fortress corridor's {@code isNeedingChest}, a throne's or
+     * portal room's {@code hasPlacedSpawner}, a chest corridor's {@code hasPlacedChest}), which the piece's monitor and its area
+     * keys guard. None moves itself or writes its bounding box, another piece, the start or a static field. Stronghold pieces
+     * share static block selectors, used only inside {@code generateBox}, which holds the selector ({@code StructurePieceMixin}).
+     * End city pieces are left out: {@code TemplateStructurePiece.postProcess} assigns its bounding box anew on every placement.
+     * Matched by exact class, so another mod's subclass keeps the start's monitor.
+     */
+    static final Set<Class<?>> VANILLA_PIECES = Set.of(
+        MineshaftPieces.MineShaftCorridor.class, MineshaftPieces.MineShaftCrossing.class, MineshaftPieces.MineShaftRoom.class,
+        MineshaftPieces.MineShaftStairs.class,
+        NetherFortressPieces.BridgeCrossing.class, NetherFortressPieces.BridgeEndFiller.class, NetherFortressPieces.BridgeStraight.class,
+        NetherFortressPieces.CastleCorridorStairsPiece.class, NetherFortressPieces.CastleCorridorTBalconyPiece.class, NetherFortressPieces.CastleEntrance.class,
+        NetherFortressPieces.CastleSmallCorridorCrossingPiece.class, NetherFortressPieces.CastleSmallCorridorLeftTurnPiece.class,
+        NetherFortressPieces.CastleSmallCorridorPiece.class, NetherFortressPieces.CastleSmallCorridorRightTurnPiece.class, NetherFortressPieces.CastleStalkRoom.class,
+        NetherFortressPieces.MonsterThrone.class, NetherFortressPieces.RoomCrossing.class, NetherFortressPieces.StairsRoom.class, NetherFortressPieces.StartPiece.class,
+        StrongholdPieces.ChestCorridor.class, StrongholdPieces.FillerCorridor.class, StrongholdPieces.FiveCrossing.class, StrongholdPieces.LeftTurn.class,
+        StrongholdPieces.Library.class, StrongholdPieces.PortalRoom.class, StrongholdPieces.PrisonHall.class, StrongholdPieces.RightTurn.class,
+        StrongholdPieces.RoomCrossing.class, StrongholdPieces.StairsDown.class, StrongholdPieces.StartPiece.class, StrongholdPieces.Straight.class,
+        StrongholdPieces.StraightStairsDown.class);
+
     /** Every condition but the switch and the hook (tests ask this directly). */
     static boolean startSafe(StructureStart start) {
         if (start.getClass() != StructureStart.class || !start.isValid()) {
@@ -136,7 +163,11 @@ public final class StructurePlacementSafety {
             return false;
         }
         for (StructurePiece piece : pieces) {
-            if (piece.getClass() != PoolElementStructurePiece.class || !elementSafe(((PoolElementStructurePiece) piece).getElement())) {
+            Class<?> type = piece.getClass();
+            if (VANILLA_PIECES.contains(type)) {
+                continue;
+            }
+            if (type != PoolElementStructurePiece.class || !elementSafe(((PoolElementStructurePiece) piece).getElement())) {
                 return false;
             }
         }

@@ -7,6 +7,7 @@ import dev.denismasterherobrine.generatoraccelerator2.gpu.light.GpuLight;
 import dev.denismasterherobrine.generatoraccelerator2.light.LightLayers;
 import dev.denismasterherobrine.generatoraccelerator2.light.LightTasks;
 import dev.denismasterherobrine.generatoraccelerator2.parallellight.ParallelLightStats;
+import dev.denismasterherobrine.generatoraccelerator2.structure.ModdedStructures;
 import dev.denismasterherobrine.generatoraccelerator2.structure.StructurePlacementSafety;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
@@ -377,7 +378,7 @@ public final class PregenBench {
             if (StepTrace.ENABLED) {
                 send(source, "bench: " + StepTrace.report());
             }
-            send(source, "bench: " + host.report());
+            send(source, "bench: " + host.report(cpu / seconds));
             if (inFlight == 0) {
                 removeAllTickets();
             }
@@ -473,11 +474,14 @@ public final class PregenBench {
             }
             double system = os.getCpuLoad();
             double process = os.getProcessCpuLoad();
-            if (system >= 0 && process >= 0) {
+            if (system >= 0) {
                 systemSum += system;
-                processSum += process;
                 systemPeak = Math.max(systemPeak, system);
                 samples++;
+            }
+            if (process >= 0) {
+                processSum += process;
+                processSamples++;
             }
             long free = os.getFreeMemorySize();
             long all = os.getTotalMemorySize();
@@ -489,20 +493,28 @@ public final class PregenBench {
             }
         }
 
-        String report() {
+        private int processSamples;
+
+        /**
+         * @param processCores this process's CPU time over the run divided by its length. Stands in for the OS's process load where
+         *                     the JDK gives none (localized Windows: its load counters answer -1)
+         */
+        String report(double processCores) {
+            int cores = Runtime.getRuntime().availableProcessors();
+            double process = processSamples > 0 ? 100 * processSum / processSamples : 100 * processCores / cores;
+            String source = processSamples > 0 ? "" : " from process CPU time";
             String cpu;
             if (samples == 0) {
-                cpu = "system CPU not sampled";
+                cpu = String.format(Locale.ROOT, "minecraft CPU %.0f%%%s, system CPU not given by the OS", process, source);
             } else {
                 double system = 100 * systemSum / samples;
-                double process = 100 * processSum / samples;
-                cpu = String.format(Locale.ROOT, "system CPU avg %.0f%% (minecraft %.0f%%, other %.0f%%), peak system %.0f%% over %d samples", system, process,
-                    Math.max(0, system - process), 100 * systemPeak, samples);
+                cpu = String.format(Locale.ROOT, "system CPU avg %.0f%% (minecraft %.0f%%%s, other %.0f%%), peak system %.0f%% over %d samples", system, process,
+                    source, Math.max(0, system - process), 100 * systemPeak, samples);
             }
             String ram = freeMin == Long.MAX_VALUE || total <= 0 ? "free RAM not sampled"
                 : String.format(Locale.ROOT, "free RAM min %.1f / %.1f GB", freeMin / 1e9, total / 1e9);
-            return String.format(Locale.ROOT, "host load: %s; %s; cores %d; locks.structures=%s, structures.perPiece=%s", cpu, ram,
-                Runtime.getRuntime().availableProcessors(), ParallelSteps.structureAreaLocks(), StructurePlacementSafety.perPieceEnabled());
+            return String.format(Locale.ROOT, "host load: %s; %s; cores %d; locks.structures=%s, structures.perPiece=%s, structures.perModLocks=%s", cpu, ram,
+                cores, ParallelSteps.structureAreaLocks(), StructurePlacementSafety.perPieceEnabled(), ModdedStructures.perModLocks());
         }
     }
 
