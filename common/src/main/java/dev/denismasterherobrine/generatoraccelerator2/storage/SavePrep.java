@@ -62,6 +62,10 @@ import org.slf4j.Logger;
  * task runs on the server thread in vanilla's order: the unload event, the rest of the tag, NeoForge's save event, and the
  * light and POI updates.
  *
+ * <p>A task queued while {@link #MAX_QUEUED} encodings are already waiting keeps its place in the queue without one. Its encoding
+ * starts once there is room again, from the head of the queue ({@link #startLate}), so the tasks that run next are the ones
+ * prepared.
+ *
  * <p>{@code -Dgeneratoraccelerator2.savePrep=false} turns it off. {@code -Dgeneratoraccelerator2.verify.savePrep=N} also
  * encodes every N-th taken tag on the server thread and compares the two.
  */
@@ -120,6 +124,13 @@ public final class SavePrep {
     public static final LongAdder WAITED = new LongAdder();
     public static final LongAdder LATE = new LongAdder();
     public static final LongAdder BUSY = new LongAdder();
+    public static final LongAdder STARTED_LATE = new LongAdder();
+    /** Queued tasks whose encoding has not started for lack of room ({@link Deferred} without a job). */
+    private static final AtomicInteger NOT_STARTED = new AtomicInteger();
+    /** At most this many queued tasks are looked at from the head of the queue for a late start, per tick. */
+    static final int LATE_SCAN = 4 * MAX_QUEUED;
+    /** {@link #tryStart}: the chunk has nothing to encode. */
+    private static final CompletableFuture<Void> NOTHING = CompletableFuture.completedFuture(null);
     private static final VerifyCounter VERIFY = new VerifyCounter("savePrep");
     private static volatile boolean failureLogged;
 
@@ -233,24 +244,57 @@ public final class SavePrep {
     }
 
     /**
-     * Starts encoding the sections of the chunk in {@code holder}. That chunk is about to be saved and unloaded. Returns null
-     * when there is nothing to encode or too much is in flight.
+     * The task to queue for the unload {@code task} of the chunk in {@code holder}, which is about to be saved: {@code task}
+     * itself when the chunk has nothing to encode, else a {@link Deferred} with its encoding started, or to be started once
+     * there is room.
+     */
+    public static Runnable queue(ServerLevel level, ChunkHolder holder, Runnable task, Owner owner) {
+        CompletableFuture<Void> job = tryStart(level, holder);
+        if (job == NOTHING) {
+            return task;
+        }
+        if (job == null) {
+            NOT_STARTED.incrementAndGet();
+        }
+        return new Deferred(task, job, owner, holder, level);
+    }
+
+    /**
+     * Starts the encodings of queued tasks that had no room, from the head of {@code queue}, until there is no room again.
+     * Main thread, before the queue runs.
+     */
+    public static void startLate(Iterable<Runnable> queue) {
+        if (NOT_STARTED.get() <= 0) {
+            return;
+        }
+        int seen = 0;
+        for (Runnable task : queue) {
+            if (task instanceof Deferred deferred && !deferred.startLate()) {
+                return;
+            }
+            if (++seen >= LATE_SCAN) {
+                return;
+            }
+        }
+    }
+
+    /**
+     * Starts encoding the sections of the chunk in {@code holder}. That chunk is about to be saved and unloaded. Returns
+     * {@link #NOTHING} when there is nothing to encode, and null when too much is in flight.
      */
     @Nullable
-    public static CompletableFuture<Void> start(ServerLevel level, ChunkHolder holder) {
+    private static CompletableFuture<Void> tryStart(ServerLevel level, ChunkHolder holder) {
         ChunkAccess chunk = holder.getLatestChunk();
         if (chunk == null || !chunk.isUnsaved() || !holder.isReadyForSaving()) {
-            return null;
+            return NOTHING;
         }
         if (QUEUED.incrementAndGet() > (MemoryPressure.high() ? MAX_QUEUED_PRESSURE : MAX_QUEUED)) {
             QUEUED.decrementAndGet();
-            BUSY.increment();
             return null;
         }
         if (IN_FLIGHT.incrementAndGet() > MAX_IN_FLIGHT) {
             IN_FLIGHT.decrementAndGet();
             QUEUED.decrementAndGet();
-            BUSY.increment();
             return null;
         }
         Registry<Biome> biomes = level.registryAccess().registryOrThrow(Registries.BIOME);
@@ -279,7 +323,7 @@ public final class SavePrep {
         } catch (RuntimeException e) {
             IN_FLIGHT.decrementAndGet();
             QUEUED.decrementAndGet();
-            return null;
+            return NOTHING;
         }
         return job;
     }
@@ -369,6 +413,7 @@ public final class SavePrep {
     /** For a server that stopped with unload tasks still queued (they never run). */
     public static void onServerStopped() {
         QUEUED.set(0);
+        NOT_STARTED.set(0);
         PostProcessingTags.clear();
     }
 
@@ -441,20 +486,51 @@ public final class SavePrep {
     /** An unload task that waits a tick while its sections are encoded (main thread). */
     public static final class Deferred implements Runnable {
         private final Runnable task;
-        private final CompletableFuture<Void> job;
+        /** The encoding; null until there was room to start it, {@link #NOTHING} once the chunk had nothing to encode. */
+        @Nullable private CompletableFuture<Void> job;
         private final Owner owner;
         private final ChunkHolder holder;
+        private final ServerLevel level;
         private int deferrals;
 
-        public Deferred(Runnable task, CompletableFuture<Void> job, Owner owner, ChunkHolder holder) {
+        Deferred(Runnable task, @Nullable CompletableFuture<Void> job, Owner owner, ChunkHolder holder, ServerLevel level) {
             this.task = task;
             this.job = job;
             this.owner = owner;
             this.holder = holder;
+            this.level = level;
+        }
+
+        /** Starts the encoding if it has not started. False while there is no room for it. Main thread. */
+        boolean startLate() {
+            if (job != null) {
+                return true;
+            }
+            CompletableFuture<Void> started = tryStart(level, holder);
+            if (started == null) {
+                return false;
+            }
+            NOT_STARTED.decrementAndGet();
+            if (started != NOTHING) {
+                STARTED_LATE.increment();
+            }
+            job = started;
+            return true;
         }
 
         @Override
         public void run() {
+            if (job == null && !(owner.ga2$mayDefer() && deferrals < MAX_DEFERRALS && startLate())) {
+                // still no room, or a save that cannot wait (shutdown, flush): saved as before
+                NOT_STARTED.decrementAndGet();
+                BUSY.increment();
+                task.run();
+                return;
+            }
+            if (job == NOTHING) {
+                task.run();
+                return;
+            }
             if (!job.isDone()) {
                 if (deferrals < MAX_DEFERRALS && owner.ga2$mayDefer()) {
                     deferrals++;
@@ -481,8 +557,8 @@ public final class SavePrep {
     /** For {@code /ga2 steps stats}. */
     public static String stats() {
         return String.format(Locale.ROOT, "sections encoded ahead of saves: %d chunks, %d tags taken, %d changed since (encoded again), %d unloads waited a tick,"
-            + " %d not ready in time, %d left to the save (busy); tick lists taken %d, changed since %d; post-processing lists taken %d, changed since %d",
-            CHUNKS.sum(), TAKEN.sum(), CHANGED.sum(), WAITED.sum(), LATE.sum(), BUSY.sum(), TICKS_TAKEN.sum(), TICKS_CHANGED.sum(),
+            + " %d not ready in time, %d started near the head of the queue, %d left to the save (busy); tick lists taken %d, changed since %d; post-processing lists taken %d, changed since %d",
+            CHUNKS.sum(), TAKEN.sum(), CHANGED.sum(), WAITED.sum(), LATE.sum(), STARTED_LATE.sum(), BUSY.sum(), TICKS_TAKEN.sum(), TICKS_CHANGED.sum(),
             PostProcessingTags.TAKEN.sum(), PostProcessingTags.CHANGED.sum());
     }
 }

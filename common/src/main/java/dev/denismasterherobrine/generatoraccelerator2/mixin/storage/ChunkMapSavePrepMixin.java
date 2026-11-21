@@ -27,7 +27,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  *
  * <p>{@code scheduleUnload} queues the unload task on the main-thread unload queue once the work on the chunk is done. This
  * mixin starts the encoding at that moment and queues a wrapped task. While the encoding runs, the wrapped task waits for
- * the next tick. It waits at most {@link SavePrep#MAX_DEFERRALS} times, and only inside the chunk map's tick. The saves of
+ * the next tick. A task queued while too many encodings wait gets its encoding started from the head of the queue once
+ * there is room, before the queue runs. It waits at most {@link SavePrep#MAX_DEFERRALS} times, and only inside the chunk map's tick. The saves of
  * {@code saveAllChunks}, at shutdown and on {@code /save-all flush}, never wait. Waiting tasks go back on the unload queue
  * at the start of the next {@code processUnloads}, including the one at shutdown. The save either finds the prepared tags
  * or encodes them itself. Either way it saves the same chunk with the same tags. Only the tick the save runs in can change.
@@ -58,6 +59,9 @@ public abstract class ChunkMapSavePrepMixin implements SavePrep.Owner {
             this.unloadQueue.addAll(this.ga2$waiting);
             this.ga2$waiting.clear();
         }
+        if (this.ga2$ticking) {
+            SavePrep.startLate(this.unloadQueue);
+        }
     }
 
     @WrapOperation(method = "scheduleUnload", at = @At(value = "INVOKE",
@@ -75,10 +79,7 @@ public abstract class ChunkMapSavePrepMixin implements SavePrep.Owner {
         }
         ServerLevel level = this.level;
         // Runs on the thread that completes the work on the chunk, as vanilla's queueing does.
-        Executor queue = r -> {
-            CompletableFuture<Void> job = SavePrep.start(level, holder);
-            executor.execute(job == null ? r : new SavePrep.Deferred(r, job, this, holder));
-        };
+        Executor queue = r -> executor.execute(SavePrep.queue(level, holder, r, this));
         return original.call(saveSync, task, queue);
     }
 
