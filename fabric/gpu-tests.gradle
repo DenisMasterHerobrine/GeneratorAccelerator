@@ -31,8 +31,9 @@ groups.each { taskName, spec ->
             timeout = java.time.Duration.ofMinutes(30)
             outputs.upToDateWhen { false }
         } else useJUnitPlatform { excludeTags 'gpu-performance' }
-        // -PcudaNoCache forces cold NVIDIA driver builds (the daemon's own environment does not reach test JVMs reliably)
-        if (project.hasProperty('cudaNoCache')) environment 'CUDA_CACHE_DISABLE', '1'
+        // -PcudaCache=<empty dir> gives cold NVIDIA driver builds that still cache as in the game; CUDA_CACHE_DISABLE=1 made
+        // every build several times slower than a cold one. The daemon's own environment does not reach test JVMs reliably.
+        if (project.hasProperty('cudaCache')) environment 'CUDA_CACHE_PATH', project.property('cudaCache')
         if (project.hasProperty('gpuScenario')) systemProperty 'ga2.compare.scenario', project.property('gpuScenario')
         if (project.hasProperty('gpuPrecision')) systemProperty 'ga2.compare.precision', project.property('gpuPrecision')
         // World fixtures and counters use process globals; even --parallel must not overlap these suites.

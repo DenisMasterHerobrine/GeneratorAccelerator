@@ -73,8 +73,8 @@ class SurfaceReplayBench {
             List<Timed> last;
             long built = System.nanoTime();
             try (var program = new JavaToGpuSurfaceProgram(device, rules, capture.tables())) {
-                log("device %s; program built in %.1f s (CUDA_CACHE_DISABLE=%s)", device.describe(), (System.nanoTime() - built) / 1e9,
-                    System.getenv("CUDA_CACHE_DISABLE"));
+                log("device %s; program built in %.1f s (CUDA_CACHE_PATH=%s)", device.describe(), (System.nanoTime() - built) / 1e9,
+                    System.getenv("CUDA_CACHE_PATH"));
                 last = run(device, program, capture, passes, null);
             }
             report(last, top);
