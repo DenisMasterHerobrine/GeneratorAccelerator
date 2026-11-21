@@ -28,7 +28,8 @@ public class PostProcessingTagsTest {
                 ShortArrayList list = new ShortArrayList();
                 int n = kind == 1 ? 0 : random.nextInt(kind == 2 ? 8 : 700);
                 for (int k = 0; k < n; k++) {
-                    list.add((short) random.nextInt(4096));
+                    // packed positions, and now and then any short (the tags kept for positions must not change others)
+                    list.add((short) (random.nextInt(16) == 0 ? random.nextInt(65536) - 32768 : random.nextInt(4096)));
                 }
                 lists[i] = list;
             }

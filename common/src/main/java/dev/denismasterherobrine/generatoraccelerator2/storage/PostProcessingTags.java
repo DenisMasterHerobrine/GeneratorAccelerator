@@ -30,6 +30,24 @@ public final class PostProcessingTags {
         return ENABLED && HOOK.allowed();
     }
 
+    /**
+     * The short tags of every packed position ({@code ProtoChunk.packOffsetCoordinates}: 0 to 4095). {@code ShortTag.valueOf} keeps
+     * tags only up to 1023 and makes a new one for every other position. A short tag cannot change ({@code copy} returns it), so
+     * lists may share them, as they share vanilla's own.
+     */
+    private static final ShortTag[] POSITIONS = new ShortTag[4096];
+
+    static {
+        for (int i = 0; i < POSITIONS.length; i++) {
+            POSITIONS[i] = ShortTag.valueOf((short) i);
+        }
+    }
+
+    /** {@code ShortTag.valueOf(value)}, from {@link #POSITIONS} for a packed position. */
+    static ShortTag tag(short value) {
+        return value >= 0 && value < POSITIONS.length ? POSITIONS[value] : ShortTag.valueOf(value);
+    }
+
     /** {@code packOffsets(lists)}. */
     public static ListTag pack(ShortList[] lists) {
         ListTag out = new ListTag();
@@ -47,7 +65,7 @@ public final class PostProcessingTags {
         int n = list.size();
         List<Tag> shorts = new ArrayList<>(n);
         for (int i = 0; i < n; i++) {
-            shorts.add(ShortTag.valueOf(list.getShort(i)));
+            shorts.add(tag(list.getShort(i)));
         }
         return ListTagInvoker.ga2$of(shorts, Tag.TAG_SHORT);
     }
