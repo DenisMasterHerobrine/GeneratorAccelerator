@@ -58,7 +58,8 @@ import org.slf4j.Logger;
  * themselves while placed (height fixes, chest and spawner flags), and a structure's {@code afterPlace} may look at every
  * piece (desert pyramids, mansions). So a start is placed piece by piece only when every piece is a jigsaw piece whose
  * element is vanilla's and whose processors keep no state ({@link #elementSafe}) or one of vanilla's piece kinds read to
- * change only flags of their own ({@link #VANILLA_PIECES}), its structure does not override
+ * change only flags of their own ({@link #VANILLA_PIECES}) or another mod's piece whose code changes nothing shared
+ * ({@link #moddedPieceSafe}), its structure does not override
  * {@code afterPlace}, and no other mod changes {@code placeInChunk} ({@link HookTargets#STRUCTURE_PLACE_IN_CHUNK}). Then
  * two chunks placing one piece at once are kept apart by the piece's area locks ({@code ParallelSteps.features}) and by
  * the piece's monitor. Every other start keeps the start's monitor.
@@ -164,14 +165,53 @@ public final class StructurePlacementSafety {
         }
         for (StructurePiece piece : pieces) {
             Class<?> type = piece.getClass();
-            if (VANILLA_PIECES.contains(type)) {
-                continue;
-            }
-            if (type != PoolElementStructurePiece.class || !elementSafe(((PoolElementStructurePiece) piece).getElement())) {
+            boolean safe = type == PoolElementStructurePiece.class ? elementSafe(((PoolElementStructurePiece) piece).getElement())
+                : VANILLA_PIECES.contains(type) || moddedPieceSafe(type);
+            if (!safe) {
                 return false;
             }
         }
         return true;
+    }
+
+    /**
+     * Another mod's piece kinds that change nothing while placed ({@link FeatureSafetyScan#pieceState}): BWG's arches and rocks only
+     * compute their blocks and write them in the chunk. The piece's classes up to {@link StructurePiece} must all be modded, so a
+     * subclass of a vanilla piece kind (whose code the scan does not read) keeps the start's monitor.
+     */
+    private static final ClassValue<Boolean> MODDED_PIECES = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            String shared = moddedPieceState(type);
+            if (!type.getName().startsWith("net.minecraft.") && LOGGED.add(type.getName())) {
+                if (shared == null) {
+                    LOGGER.info("structure piece {}: changes nothing shared -> placed piece by piece", type.getName());
+                } else {
+                    LOGGER.info("structure piece {}: {} -> its starts placed one chunk at a time", type.getName(), shared);
+                }
+            }
+            return shared == null;
+        }
+    };
+
+    static boolean moddedPieceSafe(Class<?> type) {
+        return MODDED_PIECES.get(type);
+    }
+
+    /** Why a piece of this kind must not be placed by two chunks at once, or null. */
+    static String moddedPieceState(Class<?> type) {
+        Class<?> c = type;
+        while (c != null && !c.getName().startsWith("net.minecraft.")) {
+            c = c.getSuperclass();
+        }
+        if (c != StructurePiece.class) {
+            return "a vanilla piece class (" + (c == null ? "none" : c.getName()) + ")";
+        }
+        try {
+            return FeatureSafetyScan.pieceState(type, ModdedStructures.REVIEWED);
+        } catch (Throwable t) {
+            return "its code could not be checked (" + t + ")";
+        }
     }
 
     /** {@code Structure.afterPlace}'s parameters. Overrides are found by them: the method's name differs between runtimes. */

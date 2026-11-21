@@ -46,7 +46,7 @@ public final class ModdedStructures {
      * them. A start only reads it. Lithostitched 1.8.1: the alternate jigsaw's {@code config} is replaced only by its pool alias
      * modifiers, which run when the registries load. A start only reads it.
      */
-    private static final Set<String> REVIEWED = Set.of(
+    static final Set<String> REVIEWED = Set.of(
         "com/github/alexmodguy/alexscaves/server/level/biome/ACBiomeRarity.biomeSize",
         "com/github/alexmodguy/alexscaves/server/level/biome/ACBiomeRarity.seperationDistance",
         "com/github/alexmodguy/alexscaves/server/level/biome/ACBiomeRarity.initialized",
