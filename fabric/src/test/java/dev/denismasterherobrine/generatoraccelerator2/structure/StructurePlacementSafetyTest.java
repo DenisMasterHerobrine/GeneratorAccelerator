@@ -1,0 +1,242 @@
+package dev.denismasterherobrine.generatoraccelerator2.structure;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.mojang.datafixers.util.Either;
+import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderSet;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.util.RandomSource;
+import net.minecraft.util.valueproviders.ConstantInt;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.LevelReader;
+import net.minecraft.world.level.StructureManager;
+import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.Rotation;
+import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.levelgen.GenerationStep;
+import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
+import net.minecraft.world.level.levelgen.feature.Feature;
+import net.minecraft.world.level.levelgen.feature.configurations.NoneFeatureConfiguration;
+import net.minecraft.world.level.levelgen.placement.PlacedFeature;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.minecraft.world.level.levelgen.structure.PoolElementStructurePiece;
+import net.minecraft.world.level.levelgen.structure.Structure;
+import net.minecraft.world.level.levelgen.structure.StructurePiece;
+import net.minecraft.world.level.levelgen.structure.StructureStart;
+import net.minecraft.world.level.levelgen.structure.StructureType;
+import net.minecraft.world.level.levelgen.structure.TerrainAdjustment;
+import net.minecraft.world.level.levelgen.structure.pieces.PiecesContainer;
+import net.minecraft.world.level.levelgen.structure.pieces.StructurePieceSerializationContext;
+import net.minecraft.world.level.levelgen.structure.pieces.StructurePieceType;
+import net.minecraft.world.level.levelgen.structure.pools.SinglePoolElement;
+import net.minecraft.world.level.levelgen.structure.pools.StructurePoolElement;
+import net.minecraft.world.level.levelgen.structure.pools.StructureTemplatePool;
+import net.minecraft.world.level.levelgen.structure.structures.DesertPyramidStructure;
+import net.minecraft.world.level.levelgen.structure.structures.JigsawStructure;
+import net.minecraft.world.level.levelgen.structure.structures.WoodlandMansionStructure;
+import net.minecraft.world.level.levelgen.structure.templatesystem.BlockAgeProcessor;
+import net.minecraft.world.level.levelgen.structure.templatesystem.BlockIgnoreProcessor;
+import net.minecraft.world.level.levelgen.structure.templatesystem.CappedProcessor;
+import net.minecraft.world.level.levelgen.structure.templatesystem.LiquidSettings;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessor;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessorList;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessorType;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
+import org.junit.jupiter.api.Test;
+
+/** {@link StructurePlacementSafety}: which starts chunks may place piece by piece, and that the answer is kept on the start. */
+class StructurePlacementSafetyTest {
+    /** A structure that keeps vanilla's empty afterPlace, as jigsaw structures do. */
+    static class PlainStructure extends Structure {
+        PlainStructure() {
+            super(new Structure.StructureSettings(HolderSet.<Biome>direct(), Map.of(), GenerationStep.Decoration.SURFACE_STRUCTURES, TerrainAdjustment.NONE));
+        }
+
+        @Override
+        protected Optional<Structure.GenerationStub> findGenerationPoint(Structure.GenerationContext context) {
+            return Optional.empty();
+        }
+
+        @Override
+        public StructureType<?> type() {
+            return StructureType.JIGSAW;
+        }
+    }
+
+    /** Another mod's structure that looks at its pieces after each chunk's placement. */
+    static class AfterPlaceStructure extends PlainStructure {
+        @Override
+        public void afterPlace(WorldGenLevel level, StructureManager structures, ChunkGenerator generator, RandomSource random, BoundingBox box, ChunkPos chunk,
+                               PiecesContainer pieces) {}
+    }
+
+    static class InheritsAfterPlace extends AfterPlaceStructure {}
+
+    /** Another mod's processor that counts its blocks in a static field: shared by every placement. */
+    static class CountingProcessor extends StructureProcessor {
+        static int processed;
+
+        @Override
+        public StructureTemplate.StructureBlockInfo processBlock(LevelReader level, BlockPos offset, BlockPos pos, StructureTemplate.StructureBlockInfo original,
+                                                                 StructureTemplate.StructureBlockInfo current, StructurePlaceSettings settings) {
+            processed++;
+            return current;
+        }
+
+        @Override
+        protected StructureProcessorType<?> getType() {
+            return StructureProcessorType.NOP;
+        }
+    }
+
+    /** Another mod's processor that keeps nothing. */
+    static class PlainModProcessor extends StructureProcessor {
+        @Override
+        public StructureTemplate.StructureBlockInfo processBlock(LevelReader level, BlockPos offset, BlockPos pos, StructureTemplate.StructureBlockInfo original,
+                                                                 StructureTemplate.StructureBlockInfo current, StructurePlaceSettings settings) {
+            return current;
+        }
+
+        @Override
+        protected StructureProcessorType<?> getType() {
+            return StructureProcessorType.NOP;
+        }
+    }
+
+    /** Another mod's piece kind. */
+    static class ModPiece extends StructurePiece {
+        ModPiece() {
+            super(StructurePieceType.JIGSAW, 0, new BoundingBox(0, 60, 0, 8, 70, 8));
+        }
+
+        @Override
+        protected void addAdditionalSaveData(StructurePieceSerializationContext context, CompoundTag tag) {}
+
+        @Override
+        public void postProcess(WorldGenLevel level, StructureManager structures, ChunkGenerator generator, RandomSource random, BoundingBox box, ChunkPos chunk,
+                                BlockPos pos) {}
+    }
+
+    /** Another mod's jigsaw piece subclass. */
+    static class ModJigsawPiece extends PoolElementStructurePiece {
+        ModJigsawPiece(StructurePoolElement element) {
+            super(null, element, new BlockPos(0, 64, 0), 0, Rotation.NONE, new BoundingBox(0, 60, 0, 8, 70, 8), LiquidSettings.IGNORE_WATERLOGGING);
+        }
+    }
+
+    /** Another mod's pool element. */
+    static class ModElement extends SinglePoolElement {
+        ModElement() {
+            super(Either.left(ResourceLocation.withDefaultNamespace("test")), processors(), StructureTemplatePool.Projection.RIGID, Optional.empty());
+        }
+    }
+
+    private static Holder<StructureProcessorList> processors(StructureProcessor... processors) {
+        return Holder.direct(new StructureProcessorList(List.of(processors)));
+    }
+
+    private static StructurePoolElement single(StructureProcessor... processors) {
+        return StructurePoolElement.single("minecraft:test", processors(processors)).apply(StructureTemplatePool.Projection.RIGID);
+    }
+
+    private static StructurePoolElement legacy(StructureProcessor... processors) {
+        return StructurePoolElement.legacy("minecraft:test", processors(processors)).apply(StructureTemplatePool.Projection.RIGID);
+    }
+
+    private static StructurePoolElement feature() {
+        PlacedFeature placed = new PlacedFeature(Holder.direct(new ConfiguredFeature<>(Feature.NO_OP, NoneFeatureConfiguration.INSTANCE)), List.of());
+        return StructurePoolElement.feature(Holder.direct(placed)).apply(StructureTemplatePool.Projection.RIGID);
+    }
+
+    private static StructurePoolElement list(StructurePoolElement... elements) {
+        return StructurePoolElement.list(List.of(elements).stream().<java.util.function.Function<StructureTemplatePool.Projection, ? extends StructurePoolElement>>map(e -> p -> e).toList())
+            .apply(StructureTemplatePool.Projection.RIGID);
+    }
+
+    private static PoolElementStructurePiece piece(StructurePoolElement element, int x) {
+        return new PoolElementStructurePiece(null, element, new BlockPos(x, 64, 0), 0, Rotation.NONE, new BoundingBox(x, 60, 0, x + 8, 70, 8),
+            LiquidSettings.IGNORE_WATERLOGGING);
+    }
+
+    private static StructureStart start(Structure structure, StructurePiece... pieces) {
+        return new StructureStart(structure, new ChunkPos(0, 0), 0, new PiecesContainer(List.of(pieces)));
+    }
+
+    @Test
+    void hookIsInspected() {
+        assertTrue(HookTargets.inspected(HookTargets.STRUCTURE_PLACE_IN_CHUNK), "StructureStartMixin's placeInChunk was not inspected");
+        assertTrue(HookTargets.allowed(HookTargets.STRUCTURE_PLACE_IN_CHUNK), "hook stood down: " + HookTargets.foreign(HookTargets.STRUCTURE_PLACE_IN_CHUNK));
+        assertTrue(StructurePlacementSafety.perPieceEnabled());
+    }
+
+    @Test
+    void afterPlaceOverridesAreFound() {
+        assertFalse(StructurePlacementSafety.afterPlaceOverridden(JigsawStructure.class), "jigsaw structures keep vanilla's empty afterPlace");
+        assertFalse(StructurePlacementSafety.afterPlaceOverridden(PlainStructure.class));
+        assertTrue(StructurePlacementSafety.afterPlaceOverridden(DesertPyramidStructure.class), "desert pyramids place suspicious sand after the pieces");
+        assertTrue(StructurePlacementSafety.afterPlaceOverridden(WoodlandMansionStructure.class));
+        assertTrue(StructurePlacementSafety.afterPlaceOverridden(AfterPlaceStructure.class));
+        assertTrue(StructurePlacementSafety.afterPlaceOverridden(InheritsAfterPlace.class), "an override in a superclass below Structure counts");
+    }
+
+    @Test
+    void theAnswerIsKeptOnTheStart() {
+        StructureStart jigsaw = start(new PlainStructure(), piece(single(BlockIgnoreProcessor.STRUCTURE_BLOCK), 0), piece(StructurePoolElement.empty()
+            .apply(StructureTemplatePool.Projection.RIGID), 8));
+        long perPiece = StructurePlacementSafety.STARTS_PER_PIECE.sum();
+        assertEquals(StructurePlacementSafety.UNKNOWN, ((StructurePlacementSafety.Cache) (Object) jigsaw).ga2$perPiece());
+        assertTrue(StructurePlacementSafety.isPerPieceSafe(jigsaw));
+        assertTrue(StructurePlacementSafety.isPerPieceSafe(jigsaw));
+        assertEquals(StructurePlacementSafety.PER_PIECE_SAFE, ((StructurePlacementSafety.Cache) (Object) jigsaw).ga2$perPiece());
+        assertEquals(perPiece + 1, StructurePlacementSafety.STARTS_PER_PIECE.sum(), "decided and counted once");
+
+        StructureStart modded = start(new PlainStructure(), piece(single(), 0), new ModPiece());
+        long serialized = StructurePlacementSafety.STARTS_SERIALIZED.sum();
+        assertFalse(StructurePlacementSafety.isPerPieceSafe(modded));
+        assertFalse(StructurePlacementSafety.isPerPieceSafe(modded));
+        assertEquals(StructurePlacementSafety.SERIALIZED, ((StructurePlacementSafety.Cache) (Object) modded).ga2$perPiece());
+        assertEquals(serialized + 1, StructurePlacementSafety.STARTS_SERIALIZED.sum());
+    }
+
+    @Test
+    void processorsMustKeepNothing() {
+        assertTrue(StructurePlacementSafety.elementSafe(single(BlockIgnoreProcessor.STRUCTURE_BLOCK, new BlockAgeProcessor(0.5F))), "vanilla's processors");
+        assertTrue(StructurePlacementSafety.elementSafe(single(new PlainModProcessor())), "another mod's processor without state");
+        assertFalse(StructurePlacementSafety.elementSafe(single(new CountingProcessor())), "a static field written by every placement");
+        assertFalse(StructurePlacementSafety.elementSafe(legacy(new CountingProcessor())));
+        assertTrue(StructurePlacementSafety.elementSafe(single(new CappedProcessor(new BlockAgeProcessor(0.5F), ConstantInt.of(2)))));
+        assertFalse(StructurePlacementSafety.elementSafe(single(new CappedProcessor(new CountingProcessor(), ConstantInt.of(2)))),
+            "a vanilla capped processor runs the modded one inside");
+    }
+
+    @Test
+    void listsAndFeaturesAreLookedInto() {
+        assertTrue(StructurePlacementSafety.elementSafe(feature()));
+        assertTrue(StructurePlacementSafety.elementSafe(list(single(), legacy(BlockIgnoreProcessor.STRUCTURE_BLOCK))));
+        assertFalse(StructurePlacementSafety.elementSafe(list(single(), single(new CountingProcessor()))), "one unsafe element in the list");
+        assertFalse(StructurePlacementSafety.elementSafe(list(list(single(new CountingProcessor())))), "nested");
+        assertFalse(StructurePlacementSafety.elementSafe(new ModElement()), "another mod's element kind");
+    }
+
+    @Test
+    void everythingElseKeepsTheStartsMonitor() {
+        StructurePoolElement safe = single();
+        assertTrue(StructurePlacementSafety.startSafe(start(new PlainStructure(), piece(safe, 0))));
+        assertFalse(StructurePlacementSafety.startSafe(start(new AfterPlaceStructure(), piece(safe, 0))), "afterPlace overridden");
+        assertFalse(StructurePlacementSafety.startSafe(start(new PlainStructure(), piece(safe, 0), new ModPiece())), "another piece kind");
+        assertFalse(StructurePlacementSafety.startSafe(start(new PlainStructure(), new ModJigsawPiece(safe))), "a jigsaw piece subclass");
+        assertFalse(StructurePlacementSafety.startSafe(start(new PlainStructure(), piece(single(new CountingProcessor()), 0))), "a stateful processor");
+        assertFalse(StructurePlacementSafety.startSafe(start(new PlainStructure())), "no pieces: not valid");
+    }
+}

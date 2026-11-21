@@ -89,13 +89,18 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
         }
 
         List<MergedMethods.Change> inspectCalls(ClassNode target) {
-            return MergedMethods.foreignCalls(target, methods, passThrough, mode, wrapTypes, OWN_MIXIN_PACKAGE, boundary);
+            return MergedMethods.foreignCalls(target, methods, passThrough, mode, wrapTypes, OWN_MIXIN_PACKAGE, boundary, FOLLOW_WRAPPED.contains(name));
         }
     }
 
     /**
-     * The methods of a vanilla modifier class whose work the placement pipeline does.
+     * Hooks whose inspection also looks into the bodies GA2's own {@code @WrapMethod} moved out of the inspected methods
+     * ({@link MergedMethods#foreignCalls(ClassNode, List, List, MergedMethods.Mode, List, String, String, boolean)}). Other
+     * mods' injectors in a wrapped method end up there. Only the per-piece structure placement asks for it so far.
      */
+    private static final java.util.Set<String> FOLLOW_WRAPPED = java.util.Set.of(HookTargets.STRUCTURE_PLACE_IN_CHUNK);
+
+    /** The methods of a vanilla modifier class whose work the placement pipeline does. */
     private static final List<String> MODIFIER_METHODS = List.of("getPositions", "shouldPlace", "count");
     private static final String CHUNK_STATUS = "Lnet/minecraft/world/level/chunk/status/ChunkStatus;";
     private static final String FEATURE_CTX = "Lnet/minecraft/world/level/levelgen/feature/FeaturePlaceContext;";
@@ -253,6 +258,12 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
             // GA2's placement check reads the spacing through the accessors where Structurify changes its reads (compat.structurify)
             Map.entry("RandomSpreadPlacementMixin", List.of(
                     new FeatureHook(HookTargets.STRUCTURE_PLACEMENT_CHUNK, List.of("getPotentialStructureChunk(JII)Lnet/minecraft/world/level/ChunkPos;"), MergedMethods.Mode.BYPASS))),
+            // the per-piece placement (structure.StructurePlacementSafety). Without the start's monitor, any other mod's code in
+            // placeInChunk, wherever it sits, could see two chunks of one start at once. So every change counts
+            Map.entry("StructureStartMixin", List.of(
+                    new FeatureHook(HookTargets.STRUCTURE_PLACE_IN_CHUNK, List.of("placeInChunk(Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/world/level/StructureManager;"
+                            + "Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/util/RandomSource;Lnet/minecraft/world/level/levelgen/structure/BoundingBox;"
+                            + "Lnet/minecraft/world/level/ChunkPos;)V"), MergedMethods.Mode.BYPASS))),
             Map.entry("PoiSkipMixin", List.of(
                     new FeatureHook(HookTargets.STATE_POI_SKIP, List.of("setBlock(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;II)Z"),
                             List.of(), MergedMethods.Mode.WRAP, List.of("Lnet/minecraft/server/level/ServerLevel;")))),

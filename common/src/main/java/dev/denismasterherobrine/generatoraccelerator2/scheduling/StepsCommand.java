@@ -32,6 +32,7 @@ import dev.denismasterherobrine.generatoraccelerator2.storage.RegionScan;
 import dev.denismasterherobrine.generatoraccelerator2.storage.RegionSync;
 import dev.denismasterherobrine.generatoraccelerator2.storage.SavePrep;
 import dev.denismasterherobrine.generatoraccelerator2.structure.HeightProbes;
+import dev.denismasterherobrine.generatoraccelerator2.structure.StructurePlacementSafety;
 import dev.denismasterherobrine.generatoraccelerator2.structure.TemplatePlacement;
 import dev.denismasterherobrine.generatoraccelerator2.surface.NoiseBiomeMemo;
 import dev.denismasterherobrine.generatoraccelerator2.surface.SurfaceBuilder;
@@ -112,6 +113,10 @@ public final class StepsCommand {
             + " (config " + SchedulingConfig.parallelCarvers() + ")");
         send(source, "structure starts: parallel " + ParallelSteps.STARTS_ASYNC.sum() + " (" + ParallelSteps.STARTS_AFTER_RINGS.sum()
             + " queued behind the ring positions), inline " + ParallelSteps.STARTS_INLINE.sum() + " (config " + SchedulingConfig.parallelStructureStarts() + ")");
+        send(source, "structure placement: starts placed piece by piece " + StructurePlacementSafety.STARTS_PER_PIECE.sum() + ", one chunk at a time "
+            + StructurePlacementSafety.STARTS_SERIALIZED.sum() + " (per piece " + (StructurePlacementSafety.perPieceEnabled() ? "on" : "off")
+            + ", other mods' changes to placeInChunk: " + (HookTargets.allowed(HookTargets.STRUCTURE_PLACE_IN_CHUNK) ? "none"
+                : HookTargets.foreign(HookTargets.STRUCTURE_PLACE_IN_CHUNK)) + ")");
         int[] locks = AreaLocks.totals();
         send(source, "features: parallel " + ParallelSteps.FEATURES_ASYNC.sum() + " (" + ParallelSteps.FEATURES_WAITED.sum() + " waited for a neighbour, "
             + AreaLocks.PARKED_ON_EXCLUSIVE.sum() + " of them only for a structure another chunk was placing; "

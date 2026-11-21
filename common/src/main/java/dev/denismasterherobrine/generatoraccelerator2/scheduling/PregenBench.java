@@ -7,6 +7,7 @@ import dev.denismasterherobrine.generatoraccelerator2.gpu.light.GpuLight;
 import dev.denismasterherobrine.generatoraccelerator2.light.LightLayers;
 import dev.denismasterherobrine.generatoraccelerator2.light.LightTasks;
 import dev.denismasterherobrine.generatoraccelerator2.parallellight.ParallelLightStats;
+import dev.denismasterherobrine.generatoraccelerator2.structure.StructurePlacementSafety;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
@@ -254,6 +255,7 @@ public final class PregenBench {
         final long[] gpuLight0;
         final double[] locks0;
         final ThreadCpu threads = new ThreadCpu();
+        final HostLoad host = new HostLoad();
         int ticks;
 
         Run(CommandSourceStack source, ServerLevel level, int cx, int cz, int radius, boolean ticking, int inFlight) {
@@ -331,6 +333,7 @@ public final class PregenBench {
             }
             if (++ticks % 20 == 0) {
                 threads.sample();
+                host.sample();
             }
             double seconds = (System.nanoTime() - t0) / 1e9;
             if (seconds >= lastReported + 10) {
@@ -374,6 +377,7 @@ public final class PregenBench {
             if (StepTrace.ENABLED) {
                 send(source, "bench: " + StepTrace.report());
             }
+            send(source, "bench: " + host.report());
             if (inFlight == 0) {
                 removeAllTickets();
             }
@@ -446,6 +450,59 @@ public final class PregenBench {
                 return "io";
             }
             return "other";
+        }
+    }
+
+    /**
+     * The machine's load during a run, sampled once a second: system CPU, this process's CPU, free physical memory. Another
+     * program busy on the machine makes a run slower without any change in GA2, so the report says how busy the machine
+     * was, with the switches the run was made with. A sample the OS did not give (negative) is left out.
+     */
+    static final class HostLoad {
+        private final OperatingSystemMXBean os = ManagementFactory.getOperatingSystemMXBean() instanceof OperatingSystemMXBean bean ? bean : null;
+        private double systemSum;
+        private double processSum;
+        private double systemPeak;
+        private int samples;
+        private long freeMin = Long.MAX_VALUE;
+        private long total = -1;
+
+        void sample() {
+            if (os == null) {
+                return;
+            }
+            double system = os.getCpuLoad();
+            double process = os.getProcessCpuLoad();
+            if (system >= 0 && process >= 0) {
+                systemSum += system;
+                processSum += process;
+                systemPeak = Math.max(systemPeak, system);
+                samples++;
+            }
+            long free = os.getFreeMemorySize();
+            long all = os.getTotalMemorySize();
+            if (free >= 0) {
+                freeMin = Math.min(freeMin, free);
+            }
+            if (all > 0) {
+                total = all;
+            }
+        }
+
+        String report() {
+            String cpu;
+            if (samples == 0) {
+                cpu = "system CPU not sampled";
+            } else {
+                double system = 100 * systemSum / samples;
+                double process = 100 * processSum / samples;
+                cpu = String.format(Locale.ROOT, "system CPU avg %.0f%% (minecraft %.0f%%, other %.0f%%), peak system %.0f%% over %d samples", system, process,
+                    Math.max(0, system - process), 100 * systemPeak, samples);
+            }
+            String ram = freeMin == Long.MAX_VALUE || total <= 0 ? "free RAM not sampled"
+                : String.format(Locale.ROOT, "free RAM min %.1f / %.1f GB", freeMin / 1e9, total / 1e9);
+            return String.format(Locale.ROOT, "host load: %s; %s; cores %d; locks.structures=%s, structures.perPiece=%s", cpu, ram,
+                Runtime.getRuntime().availableProcessors(), ParallelSteps.structureAreaLocks(), StructurePlacementSafety.perPieceEnabled());
         }
     }
 

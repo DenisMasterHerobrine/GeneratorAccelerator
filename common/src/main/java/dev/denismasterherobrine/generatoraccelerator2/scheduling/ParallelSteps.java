@@ -8,6 +8,7 @@ import dev.denismasterherobrine.generatoraccelerator2.gpu.runtime.Lat;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.scheduling.ChunkAccessAccessor;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.scheduling.ChunkGeneratorStructureStateAccessor;
 import dev.denismasterherobrine.generatoraccelerator2.structure.RingBounds;
+import dev.denismasterherobrine.generatoraccelerator2.structure.StructurePlacementSafety;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import java.util.ArrayList;
@@ -42,6 +43,7 @@ import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.blending.Blender;
 import javax.annotation.Nullable;
 import net.minecraft.world.level.levelgen.structure.Structure;
+import net.minecraft.world.level.levelgen.structure.StructurePiece;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
 import net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStructurePlacement;
 
@@ -313,7 +315,7 @@ public final class ParallelSteps {
         }
         FEATURES_ASYNC.increment();
         CompletableFuture<ChunkAccess> result = new CompletableFuture<>();
-        Object[] starts = STRUCTURE_AREA_LOCKS ? referencedStarts(cache, chunk) : null;
+        Object[] starts = STRUCTURE_AREA_LOCKS ? structureKeys(cache, chunk) : null;
         if (starts != null) {
             FEATURES_WITH_STRUCTURES.increment();
         }
@@ -347,17 +349,25 @@ public final class ParallelSteps {
     }
 
     /**
-     * The structure starts the FEATURES step of {@code chunk} places: those its references point to, as vanilla's decoration
-     * finds them through the structure manager. Distinct by identity, or null when there are none. Read on the worldgen thread:
-     * the chunk's references and the starts are final once the step may run. A start outside {@code cache} or not there yet is
-     * left out. The start's own monitor ({@code StructureStartMixin}) still keeps its placements one at a time.
+     * What the FEATURES step of {@code chunk} places of the structure starts its references point to, as vanilla's decoration
+     * finds them through the structure manager. A start placed under its monitor is one key. A start placed piece by piece
+     * ({@link StructurePlacementSafety}) gives the pieces that reach into the chunk, the ones vanilla's {@code placeInChunk}
+     * places there, so two chunks of one start wait for each other only when they place a piece in common. Null when there are
+     * none. Read on the worldgen thread: the chunk's references, the starts and their pieces are final once the step may run.
+     * A start outside {@code cache} or not there yet is left out. The monitors ({@code StructureStartMixin}) still keep the
+     * placements apart then. Repeats are dropped by {@link AreaLocks#features}.
      */
     @Nullable
-    private static Object[] referencedStarts(StaticCache2D<GenerationChunkHolder> cache, ChunkAccess chunk) {
+    private static Object[] structureKeys(StaticCache2D<GenerationChunkHolder> cache, ChunkAccess chunk) {
         if (!chunk.hasAnyStructureReferences()) {
             return null;
         }
-        Object[] starts = null;
+        ChunkPos pos = chunk.getPos();
+        int minX = pos.getMinBlockX();
+        int minZ = pos.getMinBlockZ();
+        int maxX = pos.getMaxBlockX();
+        int maxZ = pos.getMaxBlockZ();
+        Object[] keys = null;
         int n = 0;
         for (Map.Entry<Structure, LongSet> e : chunk.getAllReferences().entrySet()) {
             Structure structure = e.getKey();
@@ -376,22 +386,29 @@ public final class ParallelSteps {
                 if (start == null || !start.isValid()) {
                     continue;
                 }
-                boolean seen = false;
-                for (int i = 0; i < n && !seen; i++) {
-                    seen = starts[i] == start;
-                }
-                if (seen) {
+                if (!StructurePlacementSafety.isPerPieceSafe(start)) {
+                    keys = add(keys, n++, start);
                     continue;
                 }
-                if (starts == null) {
-                    starts = new Object[4];
-                } else if (n == starts.length) {
-                    starts = Arrays.copyOf(starts, n * 2);
+                for (StructurePiece piece : start.getPieces()) {
+                    if (piece.getBoundingBox().intersects(minX, minZ, maxX, maxZ)) {
+                        keys = add(keys, n++, piece);
+                    }
                 }
-                starts[n++] = start;
             }
         }
-        return starts == null ? null : n == starts.length ? starts : Arrays.copyOf(starts, n);
+        return keys == null ? null : n == keys.length ? keys : Arrays.copyOf(keys, n);
+    }
+
+    /** {@code keys} with {@code key} at index {@code n}, grown or made as needed. */
+    private static Object[] add(@Nullable Object[] keys, int n, Object key) {
+        if (keys == null) {
+            keys = new Object[8];
+        } else if (n == keys.length) {
+            keys = Arrays.copyOf(keys, n * 2);
+        }
+        keys[n] = key;
+        return keys;
     }
 
     /**

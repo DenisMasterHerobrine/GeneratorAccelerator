@@ -77,6 +77,65 @@ class KnownMixinsTest {
         assertTrue(changes.get(1).method().startsWith(inner.name));
     }
 
+    /** An operation's invokedynamic referring to {@code bridge}, as MixinExtras emits it. */
+    private static InvokeDynamicInsnNode operation(MethodNode bridge) {
+        Handle metafactory = new Handle(Opcodes.H_INVOKESTATIC, "java/lang/invoke/LambdaMetafactory", "metafactory",
+            "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;",
+            false);
+        return new InvokeDynamicInsnNode("call", "()Lcom/llamalad7/mixinextras/injector/wrapoperation/Operation;", metafactory,
+            Type.getType("([Ljava/lang/Object;)Ljava/lang/Object;"), new Handle(Opcodes.H_INVOKESPECIAL, TARGET, bridge.name, bridge.desc, false),
+            Type.getType("([Ljava/lang/Object;)Ljava/lang/Object;"));
+    }
+
+    /** A bridge that calls {@code body}, the way a {@code @WrapMethod}'s operation reaches the moved method. */
+    private static MethodNode bridgeTo(String name, MethodNode body) {
+        MethodNode bridge = new MethodNode(Opcodes.ACC_PRIVATE | Opcodes.ACC_SYNTHETIC, name, "([Ljava/lang/Object;)Ljava/lang/Void;", null, null);
+        bridge.instructions.add(new MethodInsnNode(Opcodes.INVOKESPECIAL, TARGET, body.name, body.desc, false));
+        bridge.instructions.add(new InsnNode(Opcodes.ARETURN));
+        return bridge;
+    }
+
+    /**
+     * The shape of {@code StructureStart} after GA2's {@code @WrapMethod} on placeInChunk (from a mixin export): the method only
+     * calls GA2's wrapper with an operation, and vanilla's body, with every other mod's injector calls in it, sits in
+     * {@code placeInChunk$mixinextras$wrapped$N}. Another mod's whole-method wrapper moves it once more.
+     */
+    @Test
+    void inspectionFollowsBodiesMovedByWrapMethod() {
+        ClassNode target = new ClassNode();
+        target.name = TARGET;
+        String third = "com.example.third.mixin.ThirdMixin";
+        String wrapperMod = "com.example.wrapper.mixin.WrapperMixin";
+        MethodNode ownWrapper = merged("wrapMethod$zmo000$generatoraccelerator2$ga2$onePlacementAtATime", "()V", OWN + "mixin.structure.StructureStartMixin");
+        MethodNode inject = merged("handler$zzd000$other$onPlace", "()V", OTHER);
+        MethodNode foreignWrapper = merged("wrapMethod$zze000$wrapper$around", "()V", wrapperMod);
+        MethodNode deep = merged("handler$zzf000$third$deep", "()V", third);
+        // the innermost body: vanilla's code with the third mod's injection
+        MethodNode inner = new MethodNode(Opcodes.ACC_PRIVATE, "placeInChunk$mixinextras$wrapped$18", "()V", null, null);
+        inner.instructions.add(new MethodInsnNode(Opcodes.INVOKESPECIAL, TARGET, deep.name, deep.desc, false));
+        inner.instructions.add(new InsnNode(Opcodes.RETURN));
+        MethodNode innerBridge = bridgeTo("mixinextras$bridge$placeInChunk$mixinextras$wrapped$18$21", inner);
+        // the other mod's wrapper around it, with another mod's injection
+        MethodNode outer = new MethodNode(Opcodes.ACC_PRIVATE, "placeInChunk$mixinextras$wrapped$19", "()V", null, null);
+        outer.instructions.add(new MethodInsnNode(Opcodes.INVOKESPECIAL, TARGET, inject.name, inject.desc, false));
+        outer.instructions.add(operation(innerBridge));
+        outer.instructions.add(new MethodInsnNode(Opcodes.INVOKESPECIAL, TARGET, foreignWrapper.name, foreignWrapper.desc, false));
+        outer.instructions.add(new InsnNode(Opcodes.RETURN));
+        MethodNode outerBridge = bridgeTo("mixinextras$bridge$placeInChunk$mixinextras$wrapped$19$20", outer);
+        MethodNode place = new MethodNode(Opcodes.ACC_PUBLIC, "placeInChunk", "()V", null, null);
+        place.instructions.add(operation(outerBridge));
+        place.instructions.add(new MethodInsnNode(Opcodes.INVOKESPECIAL, TARGET, ownWrapper.name, ownWrapper.desc, false));
+        place.instructions.add(new InsnNode(Opcodes.RETURN));
+        target.methods = new ArrayList<>(List.of(place, ownWrapper, inject, foreignWrapper, deep, inner, innerBridge, outer, outerBridge));
+
+        // without following, the moved bodies are not seen (the other hooks keep this)
+        assertTrue(MergedMethods.foreignCalls(target, List.of("placeInChunk"), List.of(), MergedMethods.Mode.BYPASS, List.of(), OWN, null, false).isEmpty());
+        List<String> mixins = MergedMethods.mixins(MergedMethods.foreignCalls(target, List.of("placeInChunk"), List.of(), MergedMethods.Mode.BYPASS, List.of(), OWN,
+            null, true));
+        assertEquals(3, mixins.size(), mixins.toString());
+        assertTrue(mixins.containsAll(List.of(OTHER, wrapperMod, third)), mixins.toString());
+    }
+
     private static MethodNode merged(String name, String desc, String mixin) {
         MethodNode m = new MethodNode(Opcodes.ACC_PRIVATE, name, desc, null, null);
         AnnotationNode a = new AnnotationNode("Lorg/spongepowered/asm/mixin/transformer/meta/MixinMerged;");

@@ -233,6 +233,11 @@ public final class HookTargets {
     public static final String STRUCTURE_HEIGHT_PROBE = "structures.heightProbe";
     /** {@code RandomSpreadStructurePlacement.getPotentialStructureChunk}, replaced by GA2's version on the thread's random. */
     public static final String STRUCTURE_PLACEMENT_CHUNK = "structures.placementChunk";
+    /**
+     * {@code StructureStart.placeInChunk}, whose jigsaw starts GA2 places piece by piece without holding the start
+     * ({@code structure.StructurePlacementSafety}). When changed, every start is placed one chunk at a time, as before.
+     */
+    public static final String STRUCTURE_PLACE_IN_CHUNK = "structures.placeInChunk";
     /** {@code NoiseBasedChunkGenerator.createFluidPicker} and its lambda: the picker whose fluids depend on y alone. Whole-cell air relies on that. */
     public static final String NOISE_FLUID_PICKER = "noise.fluidPicker";
     public static final String STORAGE_PACK = "storage.pack";

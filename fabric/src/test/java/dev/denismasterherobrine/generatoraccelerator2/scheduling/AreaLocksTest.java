@@ -210,4 +210,79 @@ class AreaLocksTest {
         locks.release(none);
         assertNothingLeft(locks);
     }
+
+    private record KeyedHeld(AreaLocks.Request request, int x, int z, boolean light, List<Object> keys) {}
+
+    @Test
+    void randomRequestsWithStructureKeysNeverShareAKey() throws Exception {
+        AreaLocks locks = fresh();
+        Random random = new Random(7);
+        // a few starts or pieces, shared by chunks far apart and close together
+        Object[] pool = new Object[6];
+        for (int i = 0; i < pool.length; i++) {
+            pool[i] = new Object();
+        }
+        List<KeyedHeld> holding = new ArrayList<>();
+        List<KeyedHeld> granted = new ArrayList<>();
+        int requests = 0;
+        int parkedWithKeys = 0;
+        for (int round = 0; round < 20000; round++) {
+            if (!holding.isEmpty() && random.nextInt(3) == 0) {
+                KeyedHeld h = holding.remove(random.nextInt(holding.size()));
+                locks.release(h.request());
+            } else {
+                int x = random.nextInt(40);
+                int z = random.nextInt(40);
+                boolean light = random.nextInt(5) == 0;
+                AreaLocks.Request r;
+                List<Object> keys = new ArrayList<>();
+                if (light) {
+                    r = AreaLocks.single(new ChunkPos(x, z), 0);
+                } else {
+                    // up to three keys, repeats and nulls included: the request keeps each key once
+                    Object[] exclusive = new Object[random.nextInt(4)];
+                    for (int i = 0; i < exclusive.length; i++) {
+                        exclusive[i] = random.nextInt(8) == 0 ? null : pool[random.nextInt(pool.length)];
+                        if (exclusive[i] != null && !keys.contains(exclusive[i])) {
+                            keys.add(exclusive[i]);
+                        }
+                    }
+                    r = AreaLocks.features(new ChunkPos(x, z), 2, random.nextInt(3), exclusive);
+                }
+                KeyedHeld h = new KeyedHeld(r, x, z, light, keys);
+                requests++;
+                if (locks.acquireOrPark(r, () -> granted.add(h))) {
+                    granted.add(h);
+                } else if (!keys.isEmpty()) {
+                    parkedWithKeys++;
+                }
+            }
+            holding.addAll(granted);
+            granted.clear();
+            for (int i = 0; i < holding.size(); i++) {
+                KeyedHeld a = holding.get(i);
+                for (int j = i + 1; j < holding.size(); j++) {
+                    KeyedHeld b = holding.get(j);
+                    for (Object key : a.keys()) {
+                        assertFalse(b.keys().contains(key), "two holders share a structure key");
+                    }
+                    int d = Math.max(Math.abs(a.x() - b.x()), Math.abs(a.z() - b.z()));
+                    if (!a.light() && !b.light()) {
+                        assertTrue(d > 3, "decorations " + d + " apart");
+                    } else if (a.light() != b.light()) {
+                        assertTrue(d > 1, "a decoration writes a chunk being lit");
+                    }
+                }
+            }
+        }
+        while (!holding.isEmpty()) {
+            KeyedHeld h = holding.remove(0);
+            locks.release(h.request());
+            holding.addAll(granted);
+            granted.clear();
+        }
+        assertTrue(requests > 1000);
+        assertTrue(parkedWithKeys > 100, "the keys were contended");
+        assertNothingLeft(locks);
+    }
 }

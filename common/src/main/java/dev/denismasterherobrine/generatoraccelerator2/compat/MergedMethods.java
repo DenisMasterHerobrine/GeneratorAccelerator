@@ -113,6 +113,18 @@ public final class MergedMethods {
      */
     public static List<Change> foreignCalls(ClassNode target, List<String> methods, List<String> passThrough, Mode mode, List<String> wrapTypes,
                                             String ownPackage, String boundary) {
+        return foreignCalls(target, methods, passThrough, mode, wrapTypes, ownPackage, boundary, false);
+    }
+
+    /**
+     * @param followWrapped also inspect the bodies a {@code @WrapMethod} moved out of the inspected methods. MixinExtras moves
+     *                      the method's code, with every other mod's injector calls already in it, into a method named
+     *                      {@code <name>$mixinextras$wrapped$<n>} that the wrapper calls through its operation's bridge. Nested
+     *                      wrappers each move it once more. Without this, a change to a method this mod wraps whole is not seen.
+     *                      Opt-in per hook, so the other hooks keep the answers they had
+     */
+    public static List<Change> foreignCalls(ClassNode target, List<String> methods, List<String> passThrough, Mode mode, List<String> wrapTypes,
+                                            String ownPackage, String boundary, boolean followWrapped) {
         Map<String, String> mergedBy = new HashMap<>();
         Set<String> own = new HashSet<>();
         Map<String, MethodNode> byKey = new HashMap<>();
@@ -139,6 +151,19 @@ public final class MergedMethods {
         for (MethodNode m : target.methods) {
             if (listed(methods, m)) {
                 lambdasOf(target, m, byKey, lambdas);
+            }
+        }
+        if (followWrapped) {
+            // the moved bodies are the methods' code too, inspected like their lambdas (with the lambdas they create)
+            Set<String> wrapped = new HashSet<>();
+            for (MethodNode m : target.methods) {
+                if (listed(methods, m) || lambdas.contains(m.name + m.desc)) {
+                    wrappedBodiesOf(target, m, byKey, new HashSet<>(), wrapped);
+                }
+            }
+            for (String key : wrapped) {
+                lambdas.add(key);
+                lambdasOf(target, byKey.get(key), byKey, lambdas);
             }
         }
         for (MethodNode m : target.methods) {
@@ -206,6 +231,34 @@ public final class MergedMethods {
                     MethodNode lambda = byKey.get(key);
                     if (lambda != null && out.add(key)) {
                         lambdasOf(target, lambda, byKey, out);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * The bodies {@code @WrapMethod} moved out of {@code m}: the class's own {@code $mixinextras$wrapped$} methods that {@code m}
+     * calls, directly or inside the bridges its invokedynamics refer to, and the ones those call in turn (nested wrappers).
+     */
+    private static void wrappedBodiesOf(ClassNode target, MethodNode m, Map<String, MethodNode> byKey, Set<String> seen, Set<String> out) {
+        if (!seen.add(m.name + m.desc)) {
+            return;
+        }
+        for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+            if (insn instanceof MethodInsnNode call && call.owner.equals(target.name) && call.name.contains("$mixinextras$wrapped$")) {
+                MethodNode body = byKey.get(call.name + call.desc);
+                if (body != null) {
+                    out.add(call.name + call.desc);
+                    wrappedBodiesOf(target, body, byKey, seen, out);
+                }
+            } else if (insn instanceof InvokeDynamicInsnNode indy) {
+                for (Object arg : indy.bsmArgs) {
+                    if (arg instanceof Handle h && h.getOwner().equals(target.name) && h.getName().contains("mixinextras$bridge")) {
+                        MethodNode bridge = byKey.get(h.getName() + h.getDesc());
+                        if (bridge != null) {
+                            wrappedBodiesOf(target, bridge, byKey, seen, out);
+                        }
                     }
                 }
             }
