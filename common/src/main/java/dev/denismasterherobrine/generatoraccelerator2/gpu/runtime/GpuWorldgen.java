@@ -1528,6 +1528,12 @@ public final class GpuWorldgen implements GpuDevice.Pump {
      * Regions whose work may run or wait at once, at most, per region queue ({@code -Dgeneratoraccelerator2.gpu.regionsPerQueue}).
      * Each queue then has one region running and one ready to follow.
      */
+    /**
+     * Launches of a region's shared corners. In one grid (about 8 ms on an RTX 5070 in a modded overworld) the surface batches
+     * of chunk workers waited for it: the GPU starts another queue's grid only once a grid's last groups have started, and with
+     * the corners in one launch the batches waited about 4 ms each on the device, against 0.05 ms on an idle GPU.
+     */
+    private static final int CORNER_SLICES = Math.max(1, Integer.getInteger("generatoraccelerator2.gpu.cornerSlices", 8));
     private static final int REGIONS_PER_QUEUE = Math.max(1, Integer.getInteger("generatoraccelerator2.gpu.regionsPerQueue", 2));
     /**
      * How long a region's work may take from its launch ({@code -Dgeneratoraccelerator2.gpu.regionWaitMs}, half the answer time). A
@@ -2665,8 +2671,9 @@ public final class GpuWorldgen implements GpuDevice.Pump {
             if (javaCertifiedCorner != null) {
                 prof(lastK, last);
                 lastK = javaCertifiedCorner.handle();
+                long cornerK = lastK;
                 last = javaCertifiedCorner.launch(q, r.flat, r.hz, r.corners32, r.cornersE, qx0, qz0, nqx, nqz,
-                    bx0, bz0, ncx, ncz, ncy, h, 0, r.surf, null, 0);
+                    bx0, bz0, ncx, ncz, ncy, h, 0, r.surf, null, 0, CORNER_SLICES, ev -> prof(cornerK, ev));
             } else {
                 a = common(kCorner32, r, qx0, qz0, nqx, nqz);
                 cl.argMem(kCorner32, a++, r.hz);

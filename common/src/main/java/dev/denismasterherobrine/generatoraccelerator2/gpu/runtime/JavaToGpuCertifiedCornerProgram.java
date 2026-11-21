@@ -60,6 +60,20 @@ public final class JavaToGpuCertifiedCornerProgram implements AutoCloseable {
     public long launch(long queue, long flat, long hoist, long output, long errors, int qx0, int qz0, int nqx, int nqz,
                        int bx0, int bz0, int ncx, int ncz, int ncy, int side, int count, long listed,
                        JavaToGpuChunkCornerProgram.Structures structures, long dependency) {
+        return launch(queue, flat, hoist, output, errors, qx0, qz0, nqx, nqz, bx0, bz0, ncx, ncz, ncy, side, count, listed,
+            structures, dependency, 1, null);
+    }
+
+    /**
+     * {@link #launch(long, long, long, long, long, int, int, int, int, int, int, int, int, int, int, int, long,
+     * JavaToGpuChunkCornerProgram.Structures, long)} in up to {@code slices} launches ({@link KernelBindings#launchSliced}).
+     * @param slices at most this many launches
+     * @param earlier receives every slice's event but the last's, or null with one slice
+     * @return caller-owned completion event of the last slice
+     */
+    public long launch(long queue, long flat, long hoist, long output, long errors, int qx0, int qz0, int nqx, int nqz,
+                       int bx0, int bz0, int ncx, int ncz, int ncy, int side, int count, long listed,
+                       JavaToGpuChunkCornerProgram.Structures structures, long dependency, int slices, java.util.function.LongConsumer earlier) {
         KernelBindings kernel = graph.kernel();
         int columns = JavaToGpuGraphProgram.columns(qx0, qz0, nqx, nqz, bx0, bz0, ncx, ncz, cw);
         if (side <= 0 || ncy <= 0 || (long) minY + (long) (ncy - 1) * ch > Integer.MAX_VALUE
@@ -80,7 +94,7 @@ public final class JavaToGpuCertifiedCornerProgram implements AutoCloseable {
         kernel.buffer(21, perChunk ? structures.index() : listed, perChunk ? Math.multiplyExact(count, 8) : 1);
         kernel.buffer(22, perChunk ? structures.kernel() : listed, perChunk ? structures.kernelFloats() : 1);
         kernel.buffer(23, perChunk ? structures.enhanced() : listed, perChunk ? Math.max(1, structures.enhancedInts()) : 1);
-        return kernel.launch(queue, samples, 64, dependency);
+        return slices <= 1 ? kernel.launch(queue, samples, 64, dependency) : kernel.launchSliced(queue, samples, 64, dependency, slices, earlier);
     }
 
     /** Releases only owned tables, program and kernel after queued work has finished. */

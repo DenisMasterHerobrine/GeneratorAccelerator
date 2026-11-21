@@ -88,6 +88,22 @@ public class KernelBindingsTest {
         assertEquals(List.of("launch[20, 10, 23, 16, 1234]"), calls);
     }
 
+    /** Slices cover the grid once in whole groups; only the first waits for the producer, the earlier events go to the caller. */
+    @Test
+    void launchSliced_partialLastGroup_coversGridInGroupAlignedSlices() {
+        List<String> calls = new ArrayList<>();
+        var abi = new ClProgram.KernelAbi("k0", 0, "logical", new int[]{0, 0, 0}, List.of());
+        var binding = new KernelBindings(recording(calls), 10, abi);
+        List<Long> earlier = new ArrayList<>();
+        assertEquals(77, binding.launchSliced(20, 1000, 64, 1234, 3, earlier::add));
+        assertEquals(List.of("launch[20, 10, 0, 384, 64, 1234]", "launch[20, 10, 384, 384, 64, 0]",
+            "launch[20, 10, 768, 232, 64, 0]"), calls);
+        assertEquals(List.of(77L, 77L), earlier);
+        calls.clear();
+        assertEquals(77, binding.launchSliced(20, 50, 64, 0, 8, e -> fail("one group is one launch")));
+        assertEquals(List.of("launch[20, 10, 50, 64]"), calls);
+    }
+
     /** Device work-group limits are checked before submitting any OpenCL call. */
     @Test
     void launch_groupBeyondDeviceLimit_rejectsBeforeDriver() {

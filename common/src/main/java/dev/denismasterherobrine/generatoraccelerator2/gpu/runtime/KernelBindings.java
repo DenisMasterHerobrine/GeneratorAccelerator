@@ -201,4 +201,41 @@ public final class KernelBindings {
         }
         return dependency == 0 ? cl.launch(queue, handle, global, selectedLocal) : cl.launch(queue, handle, global, selectedLocal, dependency);
     }
+
+    /**
+     * {@link #launch(long, long, long, long)} in up to {@code slices} launches of consecutive work-items, for a kernel that reads
+     * its item only from {@code get_global_id} and checks it against its own total. A grid holds the GPU until its last groups
+     * have started, so a short batch of another queue waited for the whole of a long region grid; between two slices it starts.
+     * @param queue consumer command queue
+     * @param global positive work-item count, divisible by any required group size
+     * @param preferredLocal preferred local size or zero
+     * @param dependency producer event for the first slice, or zero; ownership remains with the caller
+     * @param slices at most this many launches (1 launches once)
+     * @param earlier receives the events of every slice but the last, now owned by it
+     * @return the last slice's event, owned by the caller
+     * @throws IllegalArgumentException for incompatible launch dimensions
+     */
+    public long launchSliced(long queue, long global, long preferredLocal, long dependency, int slices, java.util.function.LongConsumer earlier) {
+        long selectedLocal = requiredLocal > 0 ? requiredLocal : preferredLocal;
+        long group = Math.max(1, selectedLocal);
+        long groups = (global + group - 1) / group;
+        if (slices <= 1 || groups < 2) {
+            return launch(queue, global, preferredLocal, dependency);
+        }
+        if ((selectedLocal > 0 && maxWorkGroup > 0 && selectedLocal > maxWorkGroup)
+            || (requiredLocal > 0 && (global % requiredLocal != 0 || preferredLocal > 0 && preferredLocal != requiredLocal))) {
+            throw new IllegalArgumentException("RT-L01: incompatible JavaToGpu launch size");
+        }
+        int n = (int) Math.min(slices, groups);
+        // whole groups per slice, so every slice's offset is a multiple of the local size; the last slice takes the rest
+        long per = (groups + n - 1) / n * group;
+        long event = 0;
+        for (long offset = 0; offset < global; offset += per) {
+            if (event != 0) {
+                earlier.accept(event);
+            }
+            event = cl.launch(queue, handle, offset, Math.min(per, global - offset), selectedLocal, offset == 0 ? dependency : 0L);
+        }
+        return event;
+    }
 }
