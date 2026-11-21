@@ -336,14 +336,31 @@ public final class SurfaceBuildKernel {
     @DeviceFunction
     public static double columnNoise(byte[] perm, double[] oct, int[] cfg, double[] factors, @Private int[] ctx, double[] noise,
                                      int[] seen, int slot) {
-        int at = slot * ctx[15] + ctx[14];
-        double value = noise[at];
-        if (value == MISSING) {
-            probe(cfg, seen, PROBE_SAMPLE);
-            value = sample(perm, oct, cfg, factors, slotNoise(cfg, slot), ctx[0], 0.0, ctx[2]);
-            noise[at] = value;
-            seen[ctx[16] * (SLOTS + EXTRA_SLOTS) + slot] = 1;
-        }
+        double value = noise[slot * ctx[15] + ctx[14]];
+        if (value == MISSING) value = columnMiss(perm, oct, cfg, factors, ctx, noise, seen, slot);
+        return value;
+    }
+
+    /**
+     * {@link #columnNoise} when {@link #noise} left the slot missing: samples it, keeps it for the column's later blocks and marks
+     * it seen. Rare, and a full NormalNoise sample, so the many places that ask a column noise call it instead of holding it.
+     * @param perm noise permutations
+     * @param oct octave data
+     * @param cfg dimension layout
+     * @param factors normalization factors
+     * @param ctx private column context
+     * @param noise the batch's column samples
+     * @param seen per surface biome and slot, whether a column of the biome read the slot
+     * @param slot column sample slot
+     * @return {@code sample(noise, x, 0, z)}
+     */
+    @DeviceFunction(inline = InlinePolicy.NEVER)
+    public static double columnMiss(byte[] perm, double[] oct, int[] cfg, double[] factors, @Private int[] ctx, double[] noise,
+                                    int[] seen, int slot) {
+        probe(cfg, seen, PROBE_SAMPLE);
+        double value = sample(perm, oct, cfg, factors, slotNoise(cfg, slot), ctx[0], 0.0, ctx[2]);
+        noise[slot * ctx[15] + ctx[14]] = value;
+        seen[ctx[16] * (SLOTS + EXTRA_SLOTS) + slot] = 1;
         return value;
     }
 
@@ -488,6 +505,77 @@ public final class SurfaceBuildKernel {
     }
 
     /**
+     * Whether the generated rules ask {@link #cheap} for a primitive condition instead of {@link #test}: the frequent ones whose
+     * answer is a few ints of the block's context, a bit of a biome set or a column noise already sampled.
+     * @param op predicate opcode
+     * @param c third operand (stone depth: secondary range)
+     * @param d fourth operand (stone depth: ceiling)
+     * @return whether {@link #cheap} answers it
+     */
+    public static boolean isCheap(int op, int c, int d) {
+        return op == 0 || op == 1 || op == 3 || op == 4 || op == 8 || op == 9 || op == 5 && c == 0 && d == 0;
+    }
+
+    /**
+     * {@link #test} for the conditions {@link #isCheap} accepts, written into its caller, where the constant operands fold the
+     * other opcodes' branches away. {@link #test} itself is never written into its callers: a modded overworld calls it about
+     * 1,800 times, and the NVIDIA driver, inlining every copy of its thirteen branches, built the surface program for 150 s.
+     * The cheap conditions are most of the ones asked, so they stay inline.
+     * @param perm noise permutations
+     * @param oct octave records
+     * @param cfg layout
+     * @param factors noise and simplex factors
+     * @param sp surface table
+     * @param kind state kinds
+     * @param blocks live column ids
+     * @param tops original heightmap
+     * @param win biome windows
+     * @param ctx private block context and lazy biome cache
+     * @param noise the batch's column samples
+     * @param seen per surface biome and slot, whether a column of the biome read the slot
+     * @param op predicate opcode
+     * @param a first operand
+     * @param b second operand
+     * @param c third operand
+     * @param d fourth operand
+     * @param lo interval minimum
+     * @param hi interval maximum
+     * @return the same answer as {@link #test}
+     */
+    @DeviceFunction(inline = InlinePolicy.ALWAYS)
+    public static boolean cheap(byte[] perm, double[] oct, int[] cfg, double[] factors, int[] sp, byte[] kind, char[] blocks,
+                                int[] tops, char[] win, @Private int[] ctx, double[] noise, int[] seen,
+                                int op, int a, int b, int c, int d, double lo, double hi) {
+        if (PROBE != 0) {
+            probe(cfg, seen, op);
+            if (op == 0 && ctx[10] < 0) probe(cfg, seen, PROBE_ZOOM);
+        }
+        // plain ifs: the frontend cannot structure javac's branches for || and ?: among early returns
+        int y = ctx[1], depth = ctx[6], add = 0, surface = 0;
+        if (c != 0) add = ctx[8];
+        if (b != 0) surface = depth;
+        boolean result;
+        if (op == 0) {
+            result = ((sp[cfg[5] + biome(sp, cfg, win, ctx) * cfg[6] + (a >> 5)] >>> (a & 31)) & 1) != 0;
+        } else if (op == 1) {
+            double value = columnNoise(perm, oct, cfg, factors, ctx, noise, seen, a);
+            result = value >= lo && value <= hi;
+        } else if (op == 3) {
+            result = y + add >= a + depth * b;
+        } else if (op == 4) {
+            result = true;
+            if (ctx[9] != Integer.MIN_VALUE) result = y + add >= ctx[9] + a + depth * b;
+        } else if (op == 5) {
+            result = ctx[8] <= 1 + a + surface;
+        } else if (op == 8) {
+            result = depth <= 0;
+        } else {
+            result = y >= ctx[7];
+        }
+        return result;
+    }
+
+    /**
      * Evaluates a primitive condition emitted with constant opcode and operands by the rule compiler.
      * @param perm noise permutations
      * @param oct octave records
@@ -510,7 +598,7 @@ public final class SurfaceBuildKernel {
      * @param hi interval maximum
      * @return predicate result in vanilla operation order
      */
-    @DeviceFunction
+    @DeviceFunction(inline = InlinePolicy.NEVER)
     public static boolean test(byte[] perm, double[] oct, int[] cfg, double[] factors, int[] sp, byte[] kind, char[] blocks,
                                int[] tops, char[] win, @Private int[] ctx, double[] noise, int[] seen,
                                int op, int a, int b, int c, int d, double lo, double hi) {

@@ -60,6 +60,7 @@ class SurfaceReplayBench {
             (double) chunks / capture.batches().size(), capture.tables().config()[16]);
         ClassNode rules = new ClassNode();
         new ClassReader(capture.rulesClass()).accept(rules, 0);
+        if (!Boolean.getBoolean("ga2.bench.asCaptured")) cheap(rules);
         String dump = System.getProperty("ga2.bench.dumpRules");
         if (dump != null) {
             // the generated rules as bytecode text, to read the shape the emitter gave the game's tree
@@ -90,6 +91,24 @@ class SurfaceReplayBench {
             }
         } finally {
             GpuComparisonSupport.closeDevice(device);
+        }
+    }
+
+    /**
+     * Points the captured rules' calls of {@code test} for cheap conditions at {@code SurfaceBuildKernel.cheap}, as the emitter
+     * writes them now, so that older captures time today's code ({@code -Dga2.bench.asCaptured=true} keeps the calls).
+     * @param rules captured rules class
+     */
+    private static void cheap(ClassNode rules) {
+        for (var m : rules.methods) {
+            for (var insn : m.instructions) {
+                if (insn instanceof org.objectweb.asm.tree.MethodInsnNode call && call.name.equals("test")) {
+                    var p = call.getPrevious();
+                    Object[] v = new Object[7];
+                    for (int i = 6; i >= 0; i--) { v[i] = ((org.objectweb.asm.tree.LdcInsnNode) p).cst; p = p.getPrevious(); }
+                    if (SurfaceBuildKernel.isCheap((Integer) v[0], (Integer) v[3], (Integer) v[4])) call.name = "cheap";
+                }
+            }
         }
     }
 

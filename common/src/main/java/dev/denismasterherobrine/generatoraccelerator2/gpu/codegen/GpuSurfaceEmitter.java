@@ -603,7 +603,8 @@ public final class GpuSurfaceEmitter {
         arguments(mv);
         mv.visitLdcInsn(k.op()); mv.visitLdcInsn(k.a()); mv.visitLdcInsn(k.b()); mv.visitLdcInsn(k.c()); mv.visitLdcInsn(k.d());
         mv.visitLdcInsn(k.lo()); mv.visitLdcInsn(k.hi());
-        mv.visitMethodInsn(INVOKESTATIC, BUILD, "test", "(" + ARGS + "IIIIIDD)Z", false);
+        String target = SurfaceBuildKernel.isCheap(k.op(), k.c(), k.d()) ? "cheap" : "test";
+        mv.visitMethodInsn(INVOKESTATIC, BUILD, target, "(" + ARGS + "IIIIIDD)Z", false);
     }
 
     /** @param cond primitive condition node
