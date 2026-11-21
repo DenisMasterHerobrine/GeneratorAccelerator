@@ -338,9 +338,13 @@ public final class ParallelSteps {
     /**
      * Decorations hold the structure starts they place as exclusive keys of their {@link AreaLocks} request, so a chunk of a
      * structure another chunk is placing stays parked instead of holding its area and a worker on the start's monitor.
-     * {@code -Dgeneratoraccelerator2.locks.structures=false} leaves the starts to that monitor alone.
+     *
+     * <p>Off by default: a key is held for the chunk's whole FEATURES step, not just {@code placeInChunk}, so every chunk under
+     * one large start (a mineshaft, a BWG arch) ran all its decorations one after another. In a 393k-chunk Chunky run
+     * (NeoForge, Terralith + BWG + Tectonic) the keys doubled the features' lock wait (90 ms against 44 ms) and took 5:40
+     * against 4:35 with the start's monitor alone. {@code -Dgeneratoraccelerator2.locks.structures=true} turns them on.
      */
-    private static final boolean STRUCTURE_AREA_LOCKS = !"false".equals(System.getProperty("generatoraccelerator2.locks.structures"));
+    private static final boolean STRUCTURE_AREA_LOCKS = "true".equals(System.getProperty("generatoraccelerator2.locks.structures"));
     /** Parallel FEATURES steps that held structure starts as exclusive keys. */
     public static final LongAdder FEATURES_WITH_STRUCTURES = new LongAdder();
 
