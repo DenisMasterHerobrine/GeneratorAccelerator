@@ -113,7 +113,10 @@ public final class StepsCommand {
         send(source, "structure starts: parallel " + ParallelSteps.STARTS_ASYNC.sum() + " (" + ParallelSteps.STARTS_AFTER_RINGS.sum()
             + " queued behind the ring positions), inline " + ParallelSteps.STARTS_INLINE.sum() + " (config " + SchedulingConfig.parallelStructureStarts() + ")");
         int[] locks = AreaLocks.totals();
-        send(source, "features: parallel " + ParallelSteps.FEATURES_ASYNC.sum() + " (" + ParallelSteps.FEATURES_WAITED.sum() + " waited for a neighbour), inline "
+        send(source, "features: parallel " + ParallelSteps.FEATURES_ASYNC.sum() + " (" + ParallelSteps.FEATURES_WAITED.sum() + " waited for a neighbour, "
+            + AreaLocks.PARKED_ON_EXCLUSIVE.sum() + " of them only for a structure another chunk was placing; "
+            + (ParallelSteps.structureAreaLocks() ? ParallelSteps.FEATURES_WITH_STRUCTURES.sum() + " held structure keys" : "structure keys off")
+            + "), inline "
             + ParallelSteps.FEATURES_INLINE.sum() + " (config " + SchedulingConfig.parallelFeatures() + ", guard radius " + SchedulingConfig.featuresGuardRadius()
             + "); light initializations that waited: " + ParallelSteps.LIGHT_WAITED.sum() + "; area locks now: " + locks[0] + " held, " + locks[1] + " waiting");
         send(source, "features' locks: waited for " + ParallelSteps.FEATURES_LOCK_WAIT.describe() + "; held while queued on the lane "

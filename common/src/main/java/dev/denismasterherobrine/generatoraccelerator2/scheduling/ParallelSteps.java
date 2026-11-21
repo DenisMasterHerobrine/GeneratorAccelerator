@@ -8,7 +8,10 @@ import dev.denismasterherobrine.generatoraccelerator2.gpu.runtime.Lat;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.scheduling.ChunkAccessAccessor;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.scheduling.ChunkGeneratorStructureStateAccessor;
 import dev.denismasterherobrine.generatoraccelerator2.structure.RingBounds;
+import it.unimi.dsi.fastutil.longs.LongIterator;
+import it.unimi.dsi.fastutil.longs.LongSet;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -38,6 +41,8 @@ import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.blending.Blender;
 import javax.annotation.Nullable;
+import net.minecraft.world.level.levelgen.structure.Structure;
+import net.minecraft.world.level.levelgen.structure.StructureStart;
 import net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStructurePlacement;
 
 /**
@@ -308,7 +313,11 @@ public final class ParallelSteps {
         }
         FEATURES_ASYNC.increment();
         CompletableFuture<ChunkAccess> result = new CompletableFuture<>();
-        AreaLocks.Request request = AreaLocks.features(chunk.getPos(), SchedulingConfig.featuresGuardRadius(), StepLane.level(cache, chunk));
+        Object[] starts = STRUCTURE_AREA_LOCKS ? referencedStarts(cache, chunk) : null;
+        if (starts != null) {
+            FEATURES_WITH_STRUCTURES.increment();
+        }
+        AreaLocks.Request request = AreaLocks.features(chunk.getPos(), SchedulingConfig.featuresGuardRadius(), StepLane.level(cache, chunk), starts);
         MinecraftServer server = ctx.level().getServer();
         Runnable granted = dispatcher("wgen_features", server, locks, request, ctx, step, cache, chunk, result);
         long scheduled = System.nanoTime();
@@ -322,6 +331,67 @@ public final class ParallelSteps {
             FEATURES_WAITED.increment();
         }
         return result;
+    }
+
+    /**
+     * Decorations hold the structure starts they place as exclusive keys of their {@link AreaLocks} request, so a chunk of a
+     * structure another chunk is placing stays parked instead of holding its area and a worker on the start's monitor.
+     * {@code -Dgeneratoraccelerator2.locks.structures=false} leaves the starts to that monitor alone.
+     */
+    private static final boolean STRUCTURE_AREA_LOCKS = !"false".equals(System.getProperty("generatoraccelerator2.locks.structures"));
+    /** Parallel FEATURES steps that held structure starts as exclusive keys. */
+    public static final LongAdder FEATURES_WITH_STRUCTURES = new LongAdder();
+
+    public static boolean structureAreaLocks() {
+        return STRUCTURE_AREA_LOCKS;
+    }
+
+    /**
+     * The structure starts the FEATURES step of {@code chunk} places: those its references point to, as vanilla's decoration
+     * finds them through the structure manager. Distinct by identity, or null when there are none. Read on the worldgen thread:
+     * the chunk's references and the starts are final once the step may run. A start outside {@code cache} or not there yet is
+     * left out. The start's own monitor ({@code StructureStartMixin}) still keeps its placements one at a time.
+     */
+    @Nullable
+    private static Object[] referencedStarts(StaticCache2D<GenerationChunkHolder> cache, ChunkAccess chunk) {
+        if (!chunk.hasAnyStructureReferences()) {
+            return null;
+        }
+        Object[] starts = null;
+        int n = 0;
+        for (Map.Entry<Structure, LongSet> e : chunk.getAllReferences().entrySet()) {
+            Structure structure = e.getKey();
+            for (LongIterator it = e.getValue().iterator(); it.hasNext(); ) {
+                long origin = it.nextLong();
+                int ox = ChunkPos.getX(origin);
+                int oz = ChunkPos.getZ(origin);
+                if (!cache.contains(ox, oz)) {
+                    continue;
+                }
+                ChunkAccess originChunk = cache.get(ox, oz).getChunkIfPresentUnchecked(ChunkStatus.STRUCTURE_STARTS);
+                if (originChunk == null) {
+                    continue;
+                }
+                StructureStart start = originChunk.getStartForStructure(structure);
+                if (start == null || !start.isValid()) {
+                    continue;
+                }
+                boolean seen = false;
+                for (int i = 0; i < n && !seen; i++) {
+                    seen = starts[i] == start;
+                }
+                if (seen) {
+                    continue;
+                }
+                if (starts == null) {
+                    starts = new Object[4];
+                } else if (n == starts.length) {
+                    starts = Arrays.copyOf(starts, n * 2);
+                }
+                starts[n++] = start;
+            }
+        }
+        return starts == null ? null : n == starts.length ? starts : Arrays.copyOf(starts, n);
     }
 
     /**

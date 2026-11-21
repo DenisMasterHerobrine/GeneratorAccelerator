@@ -3,11 +3,16 @@ package dev.denismasterherobrine.generatoraccelerator2.scheduling;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.concurrent.atomic.LongAdder;
+import javax.annotation.Nullable;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 
@@ -33,6 +38,13 @@ import net.minecraft.world.level.ChunkPos;
  * So a release retries only the requests that share a key with the released request. No other parked request can
  * have become grantable by that release. Running two conflicting steps one after the other, in either order, is
  * something vanilla's own scheduling can produce, so the result is a vanilla result.
+ *
+ * <p>A request can also need exclusive keys, compared by identity: the structure starts a decoration places
+ * ({@link ParallelSteps#features}). Two chunks of one big structure are often far enough apart for their areas, but
+ * placing a start is one chunk at a time ({@code StructureStartMixin}). Without the key the second would take its area
+ * and block a worker on the start's monitor. With it, it stays parked, holding nothing, until the first releases the
+ * start. Exclusive keys join the all-or-nothing grant and the index of parked requests like chunk keys, so a release
+ * also retries the requests that wait for one of its exclusive keys.
  */
 public final class AreaLocks {
     private static final Map<ServerLevel, AreaLocks> BY_LEVEL = Collections.synchronizedMap(new WeakHashMap<>());
@@ -46,6 +58,11 @@ public final class AreaLocks {
      */
     private final Long2ObjectOpenHashMap<ArrayList<Request>> waitingRead = new Long2ObjectOpenHashMap<>();
     private final Long2ObjectOpenHashMap<ArrayList<Request>> waitingWrite = new Long2ObjectOpenHashMap<>();
+    /** Exclusive keys held (one holder each), and parked requests by each exclusive key they need. */
+    private final ReferenceOpenHashSet<Object> exclusiveHeld = new ReferenceOpenHashSet<>();
+    private final Reference2ObjectOpenHashMap<Object, ArrayList<Request>> waitingExclusive = new Reference2ObjectOpenHashMap<>();
+    /** Requests parked although their chunks were free, only because another holder had one of their exclusive keys. */
+    public static final LongAdder PARKED_ON_EXCLUSIVE = new LongAdder();
     private int parkedCount;
     private long arrivals;
     /** Marks the candidates of one release (each is retried once). */
@@ -98,29 +115,68 @@ public final class AreaLocks {
         final int level;
         /** The chunk's lattice class, x and z each modulo 4 ({@link #ALIGNED}). */
         final int lattice;
+        /** Keys no other holder may hold at the same time, compared by identity, each once; or null. */
+        @Nullable
+        final Object[] exclusive;
         Runnable onLateGrant;
         /** Arrival order (monitor), whether parked now, and the last release that retried it. */
         long seq;
         boolean parked;
         int visit;
 
-        Request(long[] read, long[] write, boolean decoration, int level, int lattice) {
+        Request(long[] read, long[] write, boolean decoration, int level, int lattice, @Nullable Object[] exclusive) {
             this.read = read;
             this.write = write;
             this.decoration = decoration;
             this.level = level;
             this.lattice = lattice;
+            this.exclusive = exclusive;
         }
     }
 
     /** FEATURES of {@code pos}: reads the square within {@code guardRadius} (at least the 3x3), writes the 3x3. */
     public static Request features(ChunkPos pos, int guardRadius, int level) {
-        return new Request(square(pos, Math.max(1, guardRadius)), square(pos, 1), true, level, lattice(pos));
+        return features(pos, guardRadius, level, null);
+    }
+
+    /**
+     * FEATURES of {@code pos} that also holds {@code exclusive} (compared by identity) while it runs. Duplicates are dropped,
+     * and an empty array is none.
+     */
+    public static Request features(ChunkPos pos, int guardRadius, int level, @Nullable Object[] exclusive) {
+        return new Request(square(pos, Math.max(1, guardRadius)), square(pos, 1), true, level, lattice(pos), distinct(exclusive));
     }
 
     /** INITIALIZE_LIGHT of {@code pos}: reads the chunk itself. */
     public static Request single(ChunkPos pos, int level) {
-        return new Request(new long[] { ChunkPos.asLong(pos.x, pos.z) }, new long[0], false, level, -1);
+        return new Request(new long[] { ChunkPos.asLong(pos.x, pos.z) }, new long[0], false, level, -1, null);
+    }
+
+    /**
+     * {@code keys} without repeats (by identity) and without nulls, or null when nothing is left. A repeated key would be
+     * indexed twice while parked and taken out once. The arrays are a decoration's structure starts, a handful at most. A
+     * copy, so the caller's array can change afterwards.
+     */
+    @Nullable
+    private static Object[] distinct(@Nullable Object[] keys) {
+        if (keys == null || keys.length == 0) {
+            return null;
+        }
+        Object[] out = new Object[keys.length];
+        int n = 0;
+        next:
+        for (Object key : keys) {
+            if (key == null) {
+                continue;
+            }
+            for (int j = 0; j < n; j++) {
+                if (out[j] == key) {
+                    continue next;
+                }
+            }
+            out[n++] = key;
+        }
+        return n == 0 ? null : n == out.length ? out : Arrays.copyOf(out, n);
     }
 
     private static int lattice(ChunkPos pos) {
@@ -168,6 +224,9 @@ public final class AreaLocks {
             if (take(request)) {
                 return true;
             }
+            if (request.exclusive != null && chunksFree(request)) {
+                PARKED_ON_EXCLUSIVE.increment();
+            }
             park(request);
             return false;
         }
@@ -184,6 +243,11 @@ public final class AreaLocks {
         for (long key : request.write) {
             waitingWrite.computeIfAbsent(key, k -> new ArrayList<>(4)).add(request);
         }
+        if (request.exclusive != null) {
+            for (Object key : request.exclusive) {
+                waitingExclusive.computeIfAbsent(key, k -> new ArrayList<>(4)).add(request);
+            }
+        }
     }
 
     /** Takes a granted request out of the index (caller holds the monitor). */
@@ -193,6 +257,27 @@ public final class AreaLocks {
         parkedCount--;
         unindex(waitingRead, request.read, request);
         unindex(waitingWrite, request.write, request);
+        if (request.exclusive != null) {
+            unindexExclusive(request);
+        }
+    }
+
+    /** As {@link #unindex}, for the exclusive keys. An empty list goes, so the index keeps no structure start alive. */
+    private void unindexExclusive(Request request) {
+        for (Object key : request.exclusive) {
+            ArrayList<Request> list = waitingExclusive.get(key);
+            if (list != null) {
+                for (int i = 0; i < list.size(); i++) {
+                    if (list.get(i) == request) {
+                        list.remove(i);
+                        break;
+                    }
+                }
+                if (list.isEmpty()) {
+                    waitingExclusive.remove(key);
+                }
+            }
+        }
     }
 
     private static void unindex(Long2ObjectOpenHashMap<ArrayList<Request>> index, long[] keys, Request request) {
@@ -224,6 +309,11 @@ public final class AreaLocks {
             for (long key : request.write) {
                 writeHeld.remove(key);
             }
+            if (request.exclusive != null) {
+                for (Object key : request.exclusive) {
+                    exclusiveHeld.remove(key);
+                }
+            }
             account();
             holders--;
             if (request.decoration) {
@@ -246,8 +336,8 @@ public final class AreaLocks {
 
     /**
      * The parked requests {@code request}'s release lets through, now holding their chunks, or null. Only requests that read a chunk
-     * this request wrote, or write a chunk it read, can have become grantable. They are retried in order of urgency, then arrival.
-     * Under this object's lock.
+     * this request wrote, write a chunk it read, or need one of its exclusive keys can have become grantable. They are retried in
+     * order of urgency, then arrival. Under this object's lock.
      */
     private List<Request> retryParked(Request request) {
         int stamp = ++visitStamp;
@@ -256,18 +346,12 @@ public final class AreaLocks {
             long[] keys = s == 0 ? request.write : request.read;
             Long2ObjectOpenHashMap<ArrayList<Request>> index = s == 0 ? waitingRead : waitingWrite;
             for (long key : keys) {
-                ArrayList<Request> list = index.get(key);
-                if (list != null) {
-                    for (Request p : list) {
-                        if (p.visit != stamp) {
-                            p.visit = stamp;
-                            if (candidates == null) {
-                                candidates = new ArrayList<>();
-                            }
-                            candidates.add(p);
-                        }
-                    }
-                }
+                candidates = addCandidates(candidates, index.get(key), stamp);
+            }
+        }
+        if (request.exclusive != null) {
+            for (Object key : request.exclusive) {
+                candidates = addCandidates(candidates, waitingExclusive.get(key), stamp);
             }
         }
         if (candidates == null) {
@@ -299,8 +383,25 @@ public final class AreaLocks {
         return granted;
     }
 
-    /** Takes the request's chunks if no holder writes a chunk it reads and none reads a chunk it writes (caller holds the monitor). */
-    private boolean take(Request request) {
+    /** {@code list}'s requests not yet among this release's candidates, added to {@code candidates} (made if needed). */
+    @Nullable
+    private static ArrayList<Request> addCandidates(@Nullable ArrayList<Request> candidates, @Nullable ArrayList<Request> list, int stamp) {
+        if (list != null) {
+            for (Request p : list) {
+                if (p.visit != stamp) {
+                    p.visit = stamp;
+                    if (candidates == null) {
+                        candidates = new ArrayList<>();
+                    }
+                    candidates.add(p);
+                }
+            }
+        }
+        return candidates;
+    }
+
+    /** No holder writes a chunk the request reads, and none reads a chunk it writes (caller holds the monitor). */
+    private boolean chunksFree(Request request) {
         for (long key : request.read) {
             if (writeHeld.contains(key)) {
                 return false;
@@ -311,11 +412,35 @@ public final class AreaLocks {
                 return false;
             }
         }
+        return true;
+    }
+
+    /**
+     * Takes the request's chunks and exclusive keys if all are free, else takes nothing (caller holds the monitor). Every check
+     * comes before the first change, so a parked request's failed retry leaves the locks as they were.
+     */
+    private boolean take(Request request) {
+        if (!chunksFree(request)) {
+            return false;
+        }
+        Object[] exclusive = request.exclusive;
+        if (exclusive != null) {
+            for (Object key : exclusive) {
+                if (exclusiveHeld.contains(key)) {
+                    return false;
+                }
+            }
+        }
         for (long key : request.read) {
             readHeld.addTo(key, 1);
         }
         for (long key : request.write) {
             writeHeld.add(key);
+        }
+        if (exclusive != null) {
+            for (Object key : exclusive) {
+                exclusiveHeld.add(key);
+            }
         }
         account();
         holders++;
@@ -344,6 +469,11 @@ public final class AreaLocks {
     /** Requests holding locks and parked, for {@code /ga2 steps stats}. */
     public synchronized int[] counts() {
         return new int[] { holders, parkedCount };
+    }
+
+    /** Exclusive keys held and exclusive keys parked requests wait for (tests: nothing is left behind). */
+    synchronized int[] exclusiveCounts() {
+        return new int[] { exclusiveHeld.size(), waitingExclusive.size() };
     }
 
     public static int[] totals() {
