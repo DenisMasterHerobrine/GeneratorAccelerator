@@ -725,7 +725,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         bk = cl.createBuffer(device.context, ro, floats(beardKernel));
         if (javaBackend) checkJavaExterns(g); else checkExterns(legacy);
         if (surfaceSpec != null && surfacePart < 0 && !javaSurfacePending && surfaces == null) {
-            surfaces = new SurfaceBatches(cl, device.context, device.queue, device.hostQueue,
+            surfaces = new SurfaceBatches(cl, device.context, device.surfaceQueue, device.hostQueue,
                 programs[kernelPart.get("k_sbuild")], surfaceSpec, height, perm, od, oi, of, device::wake);
             surfaces.spin = debugSpin();
         }
@@ -862,7 +862,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
             try {
                 long started = System.nanoTime();
                 var program = new JavaToGpuSurfaceProgram(device, surfaceSpec.javaPlan());
-                var s = new SurfaceBatches(cl, device.context, device.queue, device.hostQueue, program, surfaceSpec, height, device::wake);
+                var s = new SurfaceBatches(cl, device.context, device.surfaceQueue, device.hostQueue, program, surfaceSpec, height, device::wake);
                 s.spin = debugSpin();
                 CompletableFuture<Void> published = new CompletableFuture<>();
                 device.submit(() -> {
@@ -888,7 +888,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         try {
             long prog = b.take(surfacePart, new StringBuilder());
             surfaceReadyMs = b.readyMs[surfacePart];
-            var s = new SurfaceBatches(cl, device.context, device.queue, device.hostQueue, prog, surfaceSpec,
+            var s = new SurfaceBatches(cl, device.context, device.surfaceQueue, device.hostQueue, prog, surfaceSpec,
                 height, perm, od, oi, of, device::wake);
             s.spin = debugSpin();
             CompletableFuture<Void> published = new CompletableFuture<>();

@@ -517,6 +517,12 @@ public final class SurfaceBatches {
     /** GPU thread: releases every buffer and kernel. */
     public void close() {
         failAll(new IllegalStateException("GPU generation closed"));
+        try {
+            // batches still in flight read into the pinned host buffers released below
+            cl.finish(queue);
+        } catch (RuntimeException ignored) {
+            // a lost device: the objects go with the context
+        }
         if (capture != null) {
             capture.close();
         }

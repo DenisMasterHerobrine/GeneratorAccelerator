@@ -58,6 +58,12 @@ public final class GpuDevice {
      */
     public final long hostQueue;
     /**
+     * Surface batches: a chunk's worker thread waits for its batch, whose kernels take about a millisecond, but on the main queue
+     * the batch waited behind noise batches several milliseconds long. Its inputs come from the host, so it needs nothing from the
+     * other queues. {@code -Dgeneratoraccelerator2.gpu.surfaceQueue=false} puts it back on {@link #queue} (for comparisons).
+     */
+    public final long surfaceQueue;
+    /**
      * Regions' shared work: corners, biomes and aquifer cells for 256 chunks at once. Batches need only their own region's work. On
      * this queue they do not wait behind other regions' work on the main queue. A batch waits for its region's event.
      */
@@ -86,6 +92,8 @@ public final class GpuDevice {
         this.sideQueue = Boolean.parseBoolean(System.getProperty("generatoraccelerator2.gpu.sideQueue", "true"))
             ? cl.createQueue(context, info.device(), Boolean.getBoolean("generatoraccelerator2.gpu.profile")) : queue;
         this.hostQueue = cl.createQueue(context, info.device(), false);
+        this.surfaceQueue = Boolean.parseBoolean(System.getProperty("generatoraccelerator2.gpu.surfaceQueue", "true"))
+            ? cl.createQueue(context, info.device(), DEVICE_TIME || Boolean.getBoolean("generatoraccelerator2.gpu.profile")) : queue;
         this.regionQueue = Boolean.parseBoolean(System.getProperty("generatoraccelerator2.gpu.regionQueue", "true"))
             ? cl.createQueue(context, info.device(), Boolean.getBoolean("generatoraccelerator2.gpu.profile")) : queue;
         int nRegion = regionQueue == queue ? 1 : Math.max(1, Integer.getInteger("generatoraccelerator2.gpu.regionQueues", 3));
@@ -154,6 +162,7 @@ public final class GpuDevice {
             all.add(queue);
             all.add(sideQueue);
             all.add(hostQueue);
+            all.add(surfaceQueue);
             for (long q : regionQueues) {
                 all.add(q);
             }
