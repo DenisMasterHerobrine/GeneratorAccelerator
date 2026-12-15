@@ -28,12 +28,15 @@ import dev.denismasterherobrine.generatoraccelerator2.light.FastLight;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.scheduling.ChunkMapHoldersAccessor;
 import dev.denismasterherobrine.generatoraccelerator2.state.PoiStates;
 import dev.denismasterherobrine.generatoraccelerator2.storage.ExternalChunks;
+import dev.denismasterherobrine.generatoraccelerator2.storage.FastCount;
 import dev.denismasterherobrine.generatoraccelerator2.storage.FastPack;
+import dev.denismasterherobrine.generatoraccelerator2.storage.IoDrain;
 import dev.denismasterherobrine.generatoraccelerator2.storage.LoadPrep;
 import dev.denismasterherobrine.generatoraccelerator2.storage.Precompress;
 import dev.denismasterherobrine.generatoraccelerator2.storage.RegionScan;
 import dev.denismasterherobrine.generatoraccelerator2.storage.RegionSync;
 import dev.denismasterherobrine.generatoraccelerator2.storage.SavePrep;
+import dev.denismasterherobrine.generatoraccelerator2.storage.WriteBatches;
 import dev.denismasterherobrine.generatoraccelerator2.structure.HeightProbes;
 import dev.denismasterherobrine.generatoraccelerator2.structure.JigsawRepeats;
 import dev.denismasterherobrine.generatoraccelerator2.structure.PlacementLocks;
@@ -170,14 +173,25 @@ public final class StepsCommand {
             + ", chunks compressed on the pool " + Precompress.USED.sum()
             + ", by the IO thread " + Precompress.INLINE.sum()
             + " (pool tasks taken back " + Precompress.SKIPPED.sum()
-            + ", waited for " + Precompress.WAITED.sum() + ")"
+            + ", waited for " + Precompress.WAITED.sum()
+            + ", handed to the pool after a burst " + Precompress.TOPPED_UP.sum() + ")"
+            + ", entity and POI saves compressed by their IO threads " + Precompress.INLINE_OTHER.sum()
             + ", region old-chunk scans " + RegionScan.SCANS.sum());
         send(source, SavePrep.stats());
+        send(source, "decorations' keys taken up front: the 3x3 alone " + ParallelSteps.FEATURES_TIGHT.sum() + ", the square of the guard radius "
+            + ParallelSteps.FEATURES_WIDE.sum() + (FarReads.onDemand() ? "" : " (far chunks are not taken as they are read: off, or the region's lookup not seen yet)"));
+        send(source, AreaLocks.farStats() + "; decorations' regions watched " + FarReads.REGIONS.sum() + ", lookups 2 or more chunks away they reported "
+            + FarReads.REPORTED.sum());
+        send(source, PlacementLocks.stats());
+        send(source, LayerSkips.stats());
+        send(source, WriteBatches.stats());
+        send(source, IoDrain.stats());
         send(source, RegionSync.stats());
         send(source, ExternalChunks.stats());
         send(source, TemplatePlacement.stats());
         send(source, JigsawRepeats.stats());
         send(source, LoadPrep.stats());
+        send(source, FastCount.stats());
         long aliased = BlueprintClimate.ALIASED.sum();
         if (aliased > 0) {
             long verified = BlueprintClimate.VERIFIED.sum();

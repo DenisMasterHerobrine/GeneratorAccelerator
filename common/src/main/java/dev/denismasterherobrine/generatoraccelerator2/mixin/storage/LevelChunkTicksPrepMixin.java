@@ -1,5 +1,6 @@
 package dev.denismasterherobrine.generatoraccelerator2.mixin.storage;
 
+import dev.denismasterherobrine.generatoraccelerator2.storage.CleanLoads;
 import dev.denismasterherobrine.generatoraccelerator2.storage.SavePrep;
 import java.util.Iterator;
 import java.util.List;
@@ -18,7 +19,7 @@ import org.spongepowered.asm.mixin.Unique;
  * (loaded, not yet scheduled), then the queue in iteration order. The snapshot and the comparison use the same order.
  */
 @Mixin(LevelChunkTicks.class)
-public abstract class LevelChunkTicksPrepMixin<T> implements SavePrep.TickSlot {
+public abstract class LevelChunkTicksPrepMixin<T> implements SavePrep.TickSlot, CleanLoads.Ticks {
     @Shadow @Final private Queue<ScheduledTick<T>> tickQueue;
     @Shadow @Nullable private List<SavedTick<T>> pendingTicks;
 
@@ -34,6 +35,12 @@ public abstract class LevelChunkTicksPrepMixin<T> implements SavePrep.TickSlot {
     @Override
     public void ga2$setPreparedTicks(@Nullable SavePrep.PreparedTicks prepared) {
         this.ga2$preparedTicks = prepared;
+    }
+
+    /** {@code unpack} clears the pending list, and every tick scheduled since the chunk was read is in the queue. */
+    @Override
+    public boolean ga2$packedAsLoaded() {
+        return this.pendingTicks != null && this.tickQueue.isEmpty();
     }
 
     @Override

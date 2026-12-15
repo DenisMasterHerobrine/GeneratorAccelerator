@@ -18,6 +18,7 @@ public final class StorageConfig {
     public static final ConfigSpec.BooleanValue SECTION_CODEC;
     public static final ConfigSpec.BooleanValue SAVE_PREP;
     public static final ConfigSpec.IntValue SYNC_DELAY_MS;
+    public static final ConfigSpec.BooleanValue WRITE_BATCHES;
     public static final ConfigSpec.IntValue COMPRESSION_LEVEL;
     public static final ConfigSpec.BooleanValue PARALLEL_READ;
     public static final ConfigSpec.BooleanValue LOAD_PREP;
@@ -48,6 +49,9 @@ public final class StorageConfig {
             "same. A crash loses at most the last batch, as vanilla's sync-chunk-writes=false loses its last writes. On a hard disk a synced",
             "write is a head move and a flush, twice per chunk, which held saving to about 50 chunks a second. 0 = vanilla's write-through.")
             .defineInRange("syncDelayMs", 200, 0, 60000);
+        WRITE_BATCHES = b.comment("Chunk saves that wait for the region file's IO thread at the same time are written together: their bytes first, then",
+            "each region file's header once, instead of a header write after every chunk. Same chunks, same file format, and the header",
+            "still follows the bytes it names. A save that waits alone is written as before. Needs fastRegionWrite.").define("writeBatches", true);
         b.pop();
         b.push("loading");
         PARALLEL_READ = b.comment("Loading saved chunks: the region file's IO thread only reads a chunk's bytes, and the chunk is decompressed and",
@@ -56,8 +60,8 @@ public final class StorageConfig {
             "scheduled tick lists on the worker pool before the server thread reads the chunk; the server thread takes the results",
             "(the same objects it would build) when the tags are unchanged.").define("loadPrep", true);
         CLEAN_LOADS = b.comment("A full chunk read from disk is saved again only when something changed it. Vanilla writes every loaded chunk back at",
-            "its unload, also one that was only looked at. Chunks that start ticking, have scheduled ticks or mod data attachments, or were",
-            "upgraded from an older version are saved as vanilla saves them.").define("skipUnchangedSaves", true);
+            "its unload, also one that was only looked at. Chunks that start ticking, get a new scheduled tick, have mod data attachments,",
+            "or were upgraded from an older version are saved as vanilla saves them.").define("skipUnchangedSaves", true);
         b.pop();
         SPEC = b.build();
     }
@@ -67,6 +71,14 @@ public final class StorageConfig {
             return !SPEC.isLoaded() ? 200 : SYNC_DELAY_MS.get();
         } catch (RuntimeException e) {
             return 200;
+        }
+    }
+
+    public static boolean writeBatches() {
+        try {
+            return !SPEC.isLoaded() || WRITE_BATCHES.get();
+        } catch (RuntimeException e) {
+            return true;
         }
     }
 

@@ -1,13 +1,17 @@
 package dev.denismasterherobrine.generatoraccelerator2.scheduling;
 
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
+import dev.denismasterherobrine.generatoraccelerator2.features.modded.ModdedFeatures;
 import dev.denismasterherobrine.generatoraccelerator2.features.region.RegionRefs;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.GpuSurfaceJob;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.GpuTerrain;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.runtime.Lat;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.scheduling.ChunkAccessAccessor;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.scheduling.ChunkGeneratorStructureStateAccessor;
+import dev.denismasterherobrine.generatoraccelerator2.structure.PlacementLocks;
 import dev.denismasterherobrine.generatoraccelerator2.structure.RingBounds;
+import it.unimi.dsi.fastutil.longs.LongIterator;
+import it.unimi.dsi.fastutil.longs.LongSet;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -38,6 +42,8 @@ import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.blending.Blender;
 import javax.annotation.Nullable;
+import net.minecraft.world.level.levelgen.structure.Structure;
+import net.minecraft.world.level.levelgen.structure.StructureStart;
 import net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStructurePlacement;
 
 /**
@@ -313,7 +319,13 @@ public final class ParallelSteps {
         }
         FEATURES_ASYNC.increment();
         CompletableFuture<ChunkAccess> result = new CompletableFuture<>();
-        AreaLocks.Request request = AreaLocks.features(chunk.getPos(), SchedulingConfig.featuresGuardRadius(), StepLane.level(cache, chunk));
+        // With far chunks taken as they are read, the 3x3 is all a decoration holds up front. One that may place something under
+        // a placement lock keeps the guard radius: it would not wait for a far chunk while it holds that lock.
+        boolean onDemand = FarReads.onDemand();
+        boolean tight = onDemand && !mayHoldPlacementLock(cache, chunk);
+        (tight ? FEATURES_TIGHT : FEATURES_WIDE).increment();
+        AreaLocks.Request request = AreaLocks.features(chunk.getPos(), tight ? 1 : SchedulingConfig.featuresGuardRadius(), StepLane.level(cache, chunk));
+        request.onDemand = onDemand;
         MinecraftServer server = ctx.level().getServer();
         Runnable granted = dispatcher("wgen_features", server, locks, request, ctx, step, cache, chunk, result);
         long scheduled = System.nanoTime();
@@ -327,6 +339,46 @@ public final class ParallelSteps {
             FEATURES_WAITED.increment();
         }
         return result;
+    }
+
+    /** Decorations that took the 3x3 alone up front, and those that took the square of the guard radius. */
+    public static final LongAdder FEATURES_TIGHT = new LongAdder();
+    public static final LongAdder FEATURES_WIDE = new LongAdder();
+
+    /**
+     * Whether the decoration of {@code chunk} may place something under one of GA2's placement locks: a structure start that one
+     * chunk at a time places (every start but a plain jigsaw one, a mineshaft or a reviewed one), or a modded feature placed under its class's
+     * lock. The starts are those the chunk's structure references name, as the placement finds them. On the mailbox thread, where
+     * the references and the starts within 8 chunks are complete.
+     */
+    private static boolean mayHoldPlacementLock(StaticCache2D<GenerationChunkHolder> cache, ChunkAccess chunk) {
+        if (ModdedFeatures.locksUsed()) {
+            return true;
+        }
+        Map<Structure, LongSet> references = chunk.getAllReferences();
+        if (references.isEmpty()) {
+            return false;
+        }
+        for (Map.Entry<Structure, LongSet> e : references.entrySet()) {
+            LongIterator starts = e.getValue().iterator();
+            while (starts.hasNext()) {
+                long pos = starts.nextLong();
+                int x = ChunkPos.getX(pos);
+                int z = ChunkPos.getZ(pos);
+                if (!cache.contains(x, z)) {
+                    return true;
+                }
+                ChunkAccess origin = cache.get(x, z).getChunkIfPresentUnchecked(ChunkStatus.STRUCTURE_STARTS);
+                if (origin == null) {
+                    return true;
+                }
+                StructureStart start = origin.getStartForStructure(e.getKey());
+                if (start != null && start.isValid() && PlacementLocks.locked(start)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -409,14 +461,24 @@ public final class ParallelSteps {
     private static Void runLocked(AreaLocks locks, AreaLocks.Request request, WorldGenContext ctx, ChunkStep step, StaticCache2D<GenerationChunkHolder> cache,
                                   ChunkAccess chunk, CompletableFuture<ChunkAccess> result) {
         CompletableFuture<ChunkAccess> inner;
+        if (request.decoration) {
+            // the thread decorates under the area locks from here, and with onDemand the region the step makes reports its far chunks
+            FarReads.enter(locks, request, chunk.getPos());
+        }
         try {
             CompletableFuture<ChunkAccess>[] holder = new CompletableFuture[1];
             run(() -> holder[0] = StepThreads.vanilla(() -> step.task().doWork(ctx, step, cache, chunk)), step, chunk, ctx.generator());
             inner = holder[0];
         } catch (Throwable t) {
+            if (request.decoration) {
+                FarReads.exit();
+            }
             locks.release(request);
             result.completeExceptionally(t);
             return null;
+        }
+        if (request.decoration) {
+            FarReads.exit();
         }
         locks.release(request);
         inner.whenComplete((done, failure) -> {

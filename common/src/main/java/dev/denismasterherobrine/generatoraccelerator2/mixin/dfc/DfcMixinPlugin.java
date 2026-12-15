@@ -232,7 +232,21 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
         Map.entry("ArchPieceInspectMixin", List.of(
             new FeatureHook(HookTargets.BWG_ARCH_PLACEMENT, List.of("postProcess"), MergedMethods.Mode.BYPASS))),
         Map.entry("StructureStartMixin", List.of(
-            new FeatureHook(HookTargets.BWG_ARCH_PLACEMENT, List.of("placeInChunk"), MergedMethods.Mode.BYPASS))),
+            new FeatureHook(HookTargets.BWG_ARCH_PLACEMENT, List.of("placeInChunk"), MergedMethods.Mode.BYPASS),
+            new FeatureHook(HookTargets.STRUCTURE_JIGSAW_PLACEMENT, List.of("placeInChunk"), MergedMethods.Mode.BYPASS),
+            new FeatureHook(HookTargets.STRUCTURE_SMALL_PIECES, List.of("placeInChunk"), MergedMethods.Mode.BYPASS))),
+        // jigsaw starts placed by several chunks at the same time (structure.PlacementLocks): what a piece's placement runs
+        Map.entry("JigsawPlacementInspectMixin", List.of(
+            new FeatureHook(HookTargets.STRUCTURE_JIGSAW_PLACEMENT, List.of("postProcess", "place", "afterPlace"), MergedMethods.Mode.BYPASS),
+            new FeatureHook(HookTargets.STRUCTURE_SMALL_PIECES, List.of("afterPlace"), MergedMethods.Mode.BYPASS))),
+        // mineshafts placed without their start's lock under the area locks: the pieces' placement and what it calls on the piece
+        Map.entry("MineshaftPiecesInspectMixin", List.of(
+            new FeatureHook(HookTargets.STRUCTURE_SMALL_PIECES, List.of("postProcess", "afterPlace", "createChest", "isInInvalidLocation", "canBeReplaced",
+                "placeSupport", "maybePlaceCobWeb", "placeSupportPillar", "fillPillarDownOrChainUp", "setPlanksBlock"), MergedMethods.Mode.BYPASS))),
+        // a parallel decoration's region reports the far chunks it hands out (scheduling.FarReads)
+        Map.entry("WorldGenRegionFarReadsMixin", List.of(
+            new FeatureHook(HookTargets.FAR_READS, List.of("getChunk(IILnet/minecraft/world/level/chunk/status/ChunkStatus;Z)Lnet/minecraft/world/level/chunk/ChunkAccess;"),
+                MergedMethods.Mode.BYPASS))),
         // the template loads (structure.TemplateLoads). GA2 wraps the repository's computeIfAbsent in get. Any other change there counts.
         Map.entry("StructureTemplateLoadsMixin", List.of(
             new FeatureHook(HookTargets.STRUCTURE_TEMPLATE_LOADS, List.of("get(Lnet/minecraft/resources/ResourceLocation;)Ljava/util/Optional;"),
@@ -418,6 +432,8 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
                 List.of("Lnet/minecraft/world/level/block/Rotation;", "StructurePoolElement;", "StructureTemplate$StructureBlockInfo;")))),
         Map.entry("JigsawElementsInspectMixin", List.of(
             new FeatureHook(HookTargets.STRUCTURE_JIGSAW_REPEATS, List.of("getShuffledJigsawBlocks", "getBoundingBox", "getTemplate"),
+                MergedMethods.Mode.BYPASS),
+            new FeatureHook(HookTargets.STRUCTURE_JIGSAW_PLACEMENT, List.of("place", "getSettings", "getDataMarkers", "handleDataMarker"),
                 MergedMethods.Mode.BYPASS))),
         // a carving step's mask dropped once the chunk is carved (carver.CarvingMaskRelease): its storage and the placement that reads it
         Map.entry("ProtoChunkCarvingMasksMixin", List.of(
@@ -649,6 +665,26 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
         Map.entry("RegionFileSyncMixin", List.of(
             new FeatureHook(HookTargets.STORAGE_REGION_SYNC, List.of("write(Lnet/minecraft/world/level/ChunkPos;Ljava/nio/ByteBuffer;)V",
                 "clear(Lnet/minecraft/world/level/ChunkPos;)V", "flush()V", "close()V", "writeHeader()V", "padToFullSector()V")))),
+        // a generation task's layer answers a chunk that has the status already (scheduling.LayerSkips). The call left out only
+        // reads then, unless another mod changed it or a holder method it calls
+        Map.entry("ChunkGenerationTaskLayerMixin", List.of(
+            new FeatureHook(HookTargets.LAYER_SKIPS, List.of("scheduleChunkInLayer(Lnet/minecraft/world/level/chunk/status/ChunkStatus;Z"
+                + "Lnet/minecraft/server/level/GenerationChunkHolder;)Z"), MergedMethods.Mode.BYPASS))),
+        Map.entry("GenerationChunkHolderLayerInspectMixin", List.of(
+            new FeatureHook(HookTargets.LAYER_SKIPS, List.of("applyStep", "getPersistedStatus", "acquireStatusBump", "getOrCreateFuture",
+                "isStatusDisallowed", "getChunkIfPresent", "getChunkIfPresentUnchecked"), MergedMethods.Mode.BYPASS))),
+        // a section's block count through a table (storage.FastCount), in place of count's map
+        Map.entry("PalettedContainerCountMixin", List.of(
+            new FeatureHook(HookTargets.STORAGE_FAST_COUNT, List.of("count(Lnet/minecraft/world/level/chunk/PalettedContainer$CountConsumer;)V")))),
+        // saves written in groups (storage.WriteBatches): write runs as vanilla's with its byte write, header write and sector
+        // release held back, so any other change to how the file is written keeps vanilla's single writes
+        Map.entry("RegionFileBatchMixin", List.of(
+            new FeatureHook(HookTargets.STORAGE_WRITE_BATCHES, List.of("write(Lnet/minecraft/world/level/ChunkPos;Ljava/nio/ByteBuffer;)V",
+                "close()V", "writeHeader()V", "padToFullSector()V", "writeToExternalFile", "createExternalStub")))),
+        // an IO mailbox's run takes its queued tasks back to back (storage.IoDrain)
+        Map.entry("ProcessorMailboxDrainMixin", List.of(
+            new FeatureHook(HookTargets.STORAGE_IO_DRAIN, List.of("run()V", "pollUntil(Lit/unimi/dsi/fastutil/ints/Int2BooleanFunction;)I",
+                "registerForExecution()V", "pollTask()Z")))),
         // deletes of external chunk files the folder does not hold left out (storage.ExternalChunks). GA2 wraps the commit and the
         // external write in write, and the delete in clear. The file's name and the external write must stay vanilla's.
         Map.entry("RegionFileExternalMixin", List.of(
@@ -691,7 +727,10 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
             new FeatureHook(HookTargets.STORAGE_SAVE_PREP_TICKS, List.of("saveTicks(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/nbt/CompoundTag;Lnet/minecraft/world/level/chunk/ChunkAccess$TicksToSave;)V"),
                 List.of(), MergedMethods.Mode.WRAP, List.of("Lnet/minecraft/world/ticks/SerializableTickContainer;")))),
         Map.entry("LevelChunkTicksPrepMixin", List.of(
-            new FeatureHook(HookTargets.STORAGE_SAVE_PREP_TICKS, List.of("save(JLjava/util/function/Function;)Lnet/minecraft/nbt/ListTag;"), MergedMethods.Mode.BYPASS))),
+            new FeatureHook(HookTargets.STORAGE_SAVE_PREP_TICKS, List.of("save(JLjava/util/function/Function;)Lnet/minecraft/nbt/ListTag;"), MergedMethods.Mode.BYPASS),
+            // a chunk read from disk stays unwritten while its tick list is as read: the pending list is there and the queue is empty
+            new FeatureHook(HookTargets.STORAGE_CLEAN_LOAD_TICKS, List.of("<init>(Ljava/util/List;)V", "schedule", "scheduleUnchecked", "unpack(J)V",
+                "count()I", "save(JLjava/util/function/Function;)Lnet/minecraft/nbt/ListTag;", "removeIf", "poll"), MergedMethods.Mode.BYPASS))),
         Map.entry("ProtoChunkTicksPrepMixin", List.of(
             new FeatureHook(HookTargets.STORAGE_SAVE_PREP_TICKS, List.of("save(JLjava/util/function/Function;)Lnet/minecraft/nbt/Tag;"), MergedMethods.Mode.BYPASS))),
         Map.entry("IOWorkerMixin", List.of(
@@ -703,6 +742,10 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
             // a save written after a request takes the oldest one and writes it the way storePendingChunk does
             new FeatureHook(HookTargets.STORAGE_WRITE_ALONG, List.of("tellStorePending()V", "storePendingChunk()V"),
                 List.of("runStore(Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/world/level/chunk/storage/IOWorker$PendingStore;)V")),
+            // a group takes the waiting saves and writes and answers them itself, in place of storePendingChunk and runStore
+            new FeatureHook(HookTargets.STORAGE_WRITE_BATCHES, List.of("storePendingChunk()V",
+                "runStore(Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/world/level/chunk/storage/IOWorker$PendingStore;)V"),
+                List.of("tellStorePending()V")),
             // the scan asks the worker's own isOldChunk (Tectonic's version check there keeps working)
             new FeatureHook(HookTargets.STORAGE_OLD_CHUNK_SCAN, List.of("<init>(Lnet/minecraft/world/level/chunk/storage/RegionStorageInfo;Ljava/nio/file/Path;Z)V", "createOldDataForRegion(II)Ljava/util/concurrent/CompletableFuture;",
                 "scanChunk(Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/nbt/StreamTagVisitor;)Ljava/util/concurrent/CompletableFuture;"),

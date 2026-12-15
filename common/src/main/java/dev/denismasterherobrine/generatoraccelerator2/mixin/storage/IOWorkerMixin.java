@@ -7,6 +7,7 @@ import dev.denismasterherobrine.generatoraccelerator2.storage.Ga2RegionStorage;
 import dev.denismasterherobrine.generatoraccelerator2.storage.ParallelRead;
 import dev.denismasterherobrine.generatoraccelerator2.storage.Precompress;
 import dev.denismasterherobrine.generatoraccelerator2.storage.RegionScan;
+import dev.denismasterherobrine.generatoraccelerator2.storage.WriteBatches;
 import java.nio.file.Path;
 import java.util.BitSet;
 import java.util.Iterator;
@@ -89,6 +90,70 @@ public abstract class IOWorkerMixin implements WriteBacklog.Storage {
         oldest.remove();
         this.runStore(entry.getKey(), entry.getValue());
         WriteBacklog.WRITTEN_ALONG.increment();
+    }
+
+    @Shadow
+    private void tellStorePending() {
+        throw new AssertionError();
+    }
+
+    /**
+     * Writes the saves that wait as one group ({@link WriteBatches}): vanilla's order, up to {@link WriteBatches#MAX_SAVES} of them
+     * or until the group ran for {@link WriteBatches#BUDGET_NANOS}. Each region file gets its chunks' bytes, then one header
+     * write, and each save is answered once its file is written. A removal ends the group before it and is left to vanilla's
+     * task, as is a save that waits alone.
+     */
+    @Inject(method = "storePendingChunk", at = @At("HEAD"), cancellable = true)
+    private void ga2$storeGroup(CallbackInfo ci) {
+        Ga2RegionStorage storage = (Ga2RegionStorage) (Object) this.storage;
+        if (this.mailbox != null && Precompress.enabled()) {
+            // the saves a burst left without a pool task get one now, ahead of this thread
+            storage.ga2$precompress().topUp(this::ga2$waitingTag);
+        }
+        if (this.pendingWrites.size() < 2 || this.mailbox == null || !WriteBatches.enabled()) {
+            return;
+        }
+        Iterator<Map.Entry<ChunkPos, IOWorker.PendingStore>> waiting = this.pendingWrites.entrySet().iterator();
+        Map.Entry<ChunkPos, IOWorker.PendingStore> entry = waiting.next();
+        if (entry.getValue().data == null) {
+            return;
+        }
+        WriteBatches.Batch batch = storage.ga2$beginBatch();
+        long start = System.nanoTime();
+        try {
+            while (true) {
+                ChunkPos pos = entry.getKey();
+                IOWorker.PendingStore store = entry.getValue();
+                waiting.remove();
+                batch.begin(pos, store.result);
+                try {
+                    storage.ga2$store(pos, store.data);
+                    batch.written(GA2$LOGGER);
+                } catch (Exception exception) {
+                    batch.failed(exception);
+                }
+                if (batch.saves() >= WriteBatches.MAX_SAVES || !waiting.hasNext() || !WriteBatches.ENABLED
+                    || System.nanoTime() - start > WriteBatches.BUDGET_NANOS) {
+                    break;
+                }
+                entry = waiting.next();
+                if (entry.getValue().data == null) {
+                    break;
+                }
+            }
+        } finally {
+            storage.ga2$endBatch(GA2$IO_LOGGER);
+        }
+        this.tellStorePending();
+        ci.cancel();
+    }
+
+    /** The tag of the chunk's waiting save, or null. On the IO thread. */
+    @Unique
+    @Nullable
+    private CompoundTag ga2$waitingTag(ChunkPos pos) {
+        IOWorker.PendingStore store = this.pendingWrites.get(pos);
+        return store == null ? null : store.data;
     }
 
     @Inject(method = "close", at = @At("HEAD"))

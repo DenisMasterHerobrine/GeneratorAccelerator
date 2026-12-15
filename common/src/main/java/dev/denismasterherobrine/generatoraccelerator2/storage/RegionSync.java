@@ -28,7 +28,9 @@ import javax.annotation.Nullable;
  *
  * <p>Here the files are opened without {@code DSYNC}. The IO thread writes the same bytes to the same places, and the file
  * is forced to the disk once per batch: when {@link #MAX_BATCH} chunks were written since the last force, or
- * {@link #delayMs} after the first of them (a thread of its own forces files whose time is up). Vanilla's own flush points
+ * {@link #delayMs} after the first of them. A thread of its own forces the files, those whose time is up and, since Dec 2026,
+ * those whose batch is full: the IO thread used to force a full batch itself and wrote nothing for as long as the force took
+ * (2 ms on an NVMe drive, 35 to 40 ms on a hard disk, every 64 chunks). It now wakes that thread and goes on writing. Vanilla's own flush points
  * stay: {@code RegionFile.flush} (a {@code /save-all flush}, the shutdown) and {@code close} force the file as before. So
  * what reaches the disk is the same, and a crash loses at most the last batch, the way vanilla's {@code sync-chunk-writes=false}
  * loses the last writes. {@code syncDelayMs = 0} in the storage config keeps vanilla's write-through, as does any other mod's
@@ -40,6 +42,8 @@ public final class RegionSync {
     private static final Logger LOGGER = Ga2Log.get("Storage");
     /** Writes to a file before it is forced ahead of its time. */
     static final int MAX_BATCH = 64;
+    /** {@code -Dgeneratoraccelerator2.syncForceInline=true}: the IO thread forces a full batch itself, as before Dec 2026. */
+    private static final boolean INLINE_FORCE = Boolean.getBoolean("generatoraccelerator2.syncForceInline");
     public static final LongAdder WRITES = new LongAdder();
     public static final LongAdder FORCES = new LongAdder();
     /** Forces because a batch was full, because its time was up, and by vanilla's own flush. */
@@ -195,11 +199,16 @@ public final class RegionSync {
 
     /** A chunk or header write of {@code file} ended. */
     public static void written(Batched file) {
+        written(file, 1);
+    }
+
+    /** {@code count} chunk writes of {@code file} ended together ({@link WriteBatches}). */
+    public static void written(Batched file, int count) {
         if (!file.ga2$batched()) {
             return;
         }
-        WRITES.increment();
-        int writes = file.ga2$dirtyWrites() + 1;
+        WRITES.add(count);
+        int writes = file.ga2$dirtyWrites() + count;
         file.ga2$setDirtyWrites(writes);
         if (file.ga2$dirtySince() == 0L) {
             file.ga2$setDirtySince(System.nanoTime());
@@ -207,7 +216,16 @@ public final class RegionSync {
             ensureTimer();
         }
         if (writes >= MAX_BATCH) {
-            force(file, FORCES_FULL);
+            if (INLINE_FORCE) {
+                force(file, FORCES_FULL);
+            } else if (writes - count < MAX_BATCH) {
+                // the batch just became full: the sync thread forces it now. A wake-up while it forces another file is kept
+                ensureTimer();
+                Thread thread = timer;
+                if (thread != null) {
+                    LockSupport.unpark(thread);
+                }
+            }
         }
     }
 
@@ -252,12 +270,18 @@ public final class RegionSync {
         }
     }
 
-    /** Forces every file whose first unforced write is at least {@code delayNanos} old. For the timer and the tests. */
+    /** Forces every file whose batch is full or whose first unforced write is at least {@code delayNanos} old. For the timer and the tests. */
     static int forceDue(long now, long delayNanos) {
         int forced = 0;
         for (Batched file : DIRTY) {
             long since = file.ga2$dirtySince();
-            if (since != 0L && now - since >= delayNanos) {
+            if (since == 0L) {
+                continue;
+            }
+            if (file.ga2$dirtyWrites() >= MAX_BATCH) {
+                force(file, FORCES_FULL);
+                forced++;
+            } else if (now - since >= delayNanos) {
                 force(file, FORCES_DUE);
                 forced++;
             }

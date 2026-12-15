@@ -5,6 +5,7 @@ import dev.denismasterherobrine.generatoraccelerator2.storage.Ga2RegionStorage;
 import dev.denismasterherobrine.generatoraccelerator2.storage.ParallelRead;
 import dev.denismasterherobrine.generatoraccelerator2.storage.Precompress;
 import dev.denismasterherobrine.generatoraccelerator2.storage.RegionSync;
+import dev.denismasterherobrine.generatoraccelerator2.storage.WriteBatches;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -18,6 +19,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.storage.RegionFile;
 import net.minecraft.world.level.chunk.storage.RegionFileStorage;
 import net.minecraft.world.level.chunk.storage.RegionFileVersion;
+import org.slf4j.Logger;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -43,6 +45,36 @@ public abstract class RegionFileStorageMixin implements Ga2RegionStorage {
 
     @Shadow @Final private Path folder;
 
+    /** The group of saves being written on the IO thread ({@link WriteBatches}), or null. */
+    @Unique
+    private WriteBatches.Batch ga2$batch;
+
+    @Shadow
+    protected void write(ChunkPos pos, @Nullable CompoundTag tag) throws IOException {
+        throw new AssertionError();
+    }
+
+    @Override
+    public WriteBatches.Batch ga2$beginBatch() {
+        WriteBatches.Batch batch = new WriteBatches.Batch();
+        this.ga2$batch = batch;
+        return batch;
+    }
+
+    @Override
+    public void ga2$endBatch(Logger logger) {
+        WriteBatches.Batch batch = this.ga2$batch;
+        this.ga2$batch = null;
+        if (batch != null) {
+            batch.end(logger);
+        }
+    }
+
+    @Override
+    public void ga2$store(ChunkPos pos, @Nullable CompoundTag tag) throws IOException {
+        this.write(pos, tag);
+    }
+
     @Shadow
     private RegionFile getRegionFile(ChunkPos pos) throws IOException {
         throw new AssertionError();
@@ -50,9 +82,13 @@ public abstract class RegionFileStorageMixin implements Ga2RegionStorage {
 
     @Inject(method = "write", at = @At("HEAD"), cancellable = true)
     private void ga2$write(ChunkPos pos, @Nullable CompoundTag tag, CallbackInfo ci) throws IOException {
+        WriteBatches.Batch batch = this.ga2$batch;
         if (tag == null || !FastRegionWrite.enabled()) {
             // Every write of the chunk settles its precompress submission. This write does not use it.
             this.ga2$precompress.discard(pos);
+            if (batch != null) {
+                batch.direct();
+            }
             return;
         }
         RegionFile file;
@@ -65,6 +101,9 @@ public abstract class RegionFileStorageMixin implements Ga2RegionStorage {
         RegionFileAccessor access = (RegionFileAccessor) file;
         if (access.ga2$version() != RegionFileVersion.VERSION_DEFLATE) {
             this.ga2$precompress.discard(pos);
+            if (batch != null) {
+                batch.direct();
+            }
             return;
         }
         ByteBuffer buffer = null;
@@ -77,6 +116,10 @@ public abstract class RegionFileStorageMixin implements Ga2RegionStorage {
             buffer = FastRegionWrite.encode(tag, RegionFileVersion.VERSION_DEFLATE.getId());
         }
         JvmProfiler.INSTANCE.onRegionFileWrite(access.ga2$info(), pos, access.ga2$version(), buffer.getInt(0));
+        if (batch != null) {
+            // the chunk's bytes, header entry and commit wait for the group's end. The buffer's bytes are copied in write
+            batch.defer((WriteBatches.File) file);
+        }
         access.ga2$write(pos, buffer);
         ci.cancel();
     }

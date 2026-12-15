@@ -11,6 +11,7 @@ import net.minecraft.world.level.chunk.ImposterProtoChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.status.ChunkType;
 import net.minecraft.world.level.chunk.storage.ChunkSerializer;
+import net.minecraft.world.ticks.TickContainerAccess;
 
 /**
  * A full chunk read from disk is written again only when something changed it.
@@ -25,7 +26,12 @@ import net.minecraft.world.level.chunk.storage.ChunkSerializer;
  * <ul>
  * <li>a chunk that starts block ticking ({@code postProcessGeneration}) is marked. Inhabited time, post-processing and upgrade
  * data only change in ticking chunks;</li>
- * <li>a chunk with scheduled ticks is saved, since a tick's saved delay counts down with the game time;</li>
+ * <li>a chunk whose scheduled ticks changed is saved. The ticks a chunk is read with stay as read until the chunk starts ticking
+ * ({@code LevelChunkTicks.pendingTicks}), and {@code save} writes them back as they were, so a chunk that still holds exactly
+ * those is clean (since Dec 2026: half of a pregenerated world's full chunks hold ticks, 240 leaf ticks each on average, and
+ * each was written again after every read). Once the ticks are unpacked their saved delays count down with the game time, and a
+ * tick scheduled since is new data: both are saved. Another mod's change to the tick list keeps the earlier rule, under
+ * which only a chunk without ticks is clean ({@link HookTargets#STORAGE_CLEAN_LOAD_TICKS});</li>
  * <li>a tag the data fixer changed, a tag with mod data attachments, auxiliary light, missing heightmaps, light not marked
  * correct or {@code shouldSave} is not a clean load.</li>
  * </ul>
@@ -35,6 +41,20 @@ public final class CleanLoads {
     private CleanLoads() {}
 
     private static final HookTargets.Hook HOOK = HookTargets.hook(HookTargets.STORAGE_CLEAN_LOADS);
+    private static final HookTargets.Hook TICKS_HOOK = HookTargets.hook(HookTargets.STORAGE_CLEAN_LOAD_TICKS);
+    /** {@code -Dgeneratoraccelerator2.cleanLoads.ticks=false}: a chunk read with scheduled ticks is always saved again. */
+    private static final boolean PACKED_TICKS = !"false".equals(System.getProperty("generatoraccelerator2.cleanLoads.ticks"));
+
+    /** A tick list that can tell whether it still holds exactly the ticks it was read with ({@code mixin.storage.LevelChunkTicksPrepMixin}). */
+    public interface Ticks {
+        /** The ticks read from the chunk's tag are not unpacked, and nothing was scheduled since. */
+        boolean ga2$packedAsLoaded();
+    }
+
+    /** Whether a clean chunk may hold the scheduled ticks it was read with. */
+    static boolean packedTicks() {
+        return PACKED_TICKS && TICKS_HOOK.allowed();
+    }
 
     /** Tags the data fixer changed on their way to {@code read}. Weak keys, compared by identity. */
     private static final Map<CompoundTag, Boolean> UPGRADED = new MapMaker().weakKeys().concurrencyLevel(4).makeMap();
@@ -74,8 +94,7 @@ public final class CleanLoads {
             && !tag.contains("neoforge:attachments")
             && !tag.contains("fabric:attachments")
             && !tag.contains("neoforge:aux_lights")
-            && tag.getList("block_ticks", Tag.TAG_COMPOUND).isEmpty()
-            && tag.getList("fluid_ticks", Tag.TAG_COMPOUND).isEmpty();
+            && (packedTicks() || tag.getList("block_ticks", Tag.TAG_COMPOUND).isEmpty() && tag.getList("fluid_ticks", Tag.TAG_COMPOUND).isEmpty());
     }
 
     /** Inside {@code read}: whether a mark of the chunk being read is to be left out. */
@@ -107,18 +126,30 @@ public final class CleanLoads {
         return c instanceof LevelChunk && ((Flag) c).ga2$cleanLoad();
     }
 
-    /** At the head of {@code ChunkMap.save}. A clean chunk with scheduled ticks is saved as vanilla saves it. */
+    /**
+     * At the head of {@code ChunkMap.save}. A clean chunk whose scheduled ticks are not the ones it was read with is saved as
+     * vanilla saves it. A chunk that was only a neighbour is saved through its imposter, which answers for the level chunk.
+     */
     public static void beforeSave(ChunkAccess chunk) {
-        if (!(chunk instanceof LevelChunk level) || !((Flag) level).ga2$cleanLoad()) {
+        ChunkAccess c = chunk instanceof ImposterProtoChunk imposter ? imposter.getWrapped() : chunk;
+        if (!(c instanceof LevelChunk level) || !((Flag) level).ga2$cleanLoad()) {
             return;
         }
         if (level.isUnsaved()) {
             return;
         }
-        if (level.getBlockTicks().count() > 0 || level.getFluidTicks().count() > 0) {
+        if (ticksChanged(level.getBlockTicks()) || ticksChanged(level.getFluidTicks())) {
             level.setUnsaved(true);
             return;
         }
         ChunkLoadStats.CLEAN_UNLOADS.increment();
+    }
+
+    /** Whether saving {@code ticks} now could write other tags than the chunk was read with. */
+    private static boolean ticksChanged(TickContainerAccess<?> ticks) {
+        if (ticks.count() == 0) {
+            return false;
+        }
+        return !(packedTicks() && ticks instanceof Ticks packed && packed.ga2$packedAsLoaded());
     }
 }

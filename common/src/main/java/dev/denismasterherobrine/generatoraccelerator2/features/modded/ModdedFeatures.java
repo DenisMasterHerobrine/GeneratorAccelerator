@@ -58,6 +58,21 @@ public final class ModdedFeatures {
 
     /** The profile of a feature class, or null for vanilla's own classes. */
     @Nullable
+    /** Set once a feature was placed under its class's lock. */
+    private static volatile boolean locksUsed;
+
+    /** A feature is about to be placed under its class's lock. */
+    public static void lockUsed() {
+        if (!locksUsed) {
+            locksUsed = true;
+        }
+    }
+
+    /** Whether any feature of this game was placed under its class's lock so far: decorations may hold such a lock. */
+    public static boolean locksUsed() {
+        return locksUsed;
+    }
+
     public static Profile of(Class<?> type) {
         return PROFILES.get(type);
     }

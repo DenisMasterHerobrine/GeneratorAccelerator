@@ -18,6 +18,7 @@ public final class SchedulingConfig {
     public static final ConfigSpec.BooleanValue PARALLEL_STRUCTURE_REFERENCES;
     public static final ConfigSpec.BooleanValue PARALLEL_LIGHT_INIT;
     public static final ConfigSpec.IntValue FEATURES_GUARD_RADIUS;
+    public static final ConfigSpec.BooleanValue GUARD_ON_DEMAND;
     public static final ConfigSpec.BooleanValue DEDICATED_MAILBOX_THREADS;
     public static final ConfigSpec.ConfigValue<String> THREAD_PRIORITIES;
     public static final ConfigSpec.BooleanValue STEADY_LIGHT_UPDATES;
@@ -41,7 +42,11 @@ public final class SchedulingConfig {
         PARALLEL_LIGHT_INIT = b.comment("Run light initialization (finding a chunk's sky light sources) on the worker pool instead of the single worldgen",
             "thread, while no neighbour's decoration writes into the chunk. Needs parallelFeatures.").define("parallelLightInit", true);
         FEATURES_GUARD_RADIUS = b.comment("Chunk radius each parallel decoration keeps to itself. 1 keeps only the chunks it writes (3x3); 2 also keeps the",
-            "ring around them that big features read, so no decoration sees another one half done.").defineInRange("featuresGuardRadius", 2, 1, 3);
+            "ring around them that big features read, so no decoration sees another one half done. Used while guardOnDemand is off.").defineInRange("featuresGuardRadius", 2, 1, 3);
+        GUARD_ON_DEMAND = b.comment("A parallel decoration keeps the 3x3 chunks it writes, and takes any chunk farther away at the moment it first reads",
+            "it (waiting, if another decoration is writing that chunk). Decorations then run 3 chunks apart instead of 4, and reads",
+            "farther than featuresGuardRadius are covered too. With false, every decoration keeps the square of featuresGuardRadius",
+            "from its start, as before.").define("guardOnDemand", true);
         DEDICATED_MAILBOX_THREADS = b.comment("Run each dimension's chunk task sorter, worldgen mailbox and light engine on their own threads instead of the shared",
             "worker pool, where they would wait behind the parallel steps (light then only runs once the pool runs dry). Applies to",
             "dimensions loaded after the change. Ignored while Moonrise or C2ME runs the chunk system.").define("dedicatedMailboxThreads", true);
@@ -90,6 +95,8 @@ public final class SchedulingConfig {
             return THREAD_PRIORITIES.getDefault();
         }
     }
+
+    public static boolean guardOnDemand() { return get(GUARD_ON_DEMAND, true); }
 
     public static int featuresGuardRadius() {
         try {

@@ -6,6 +6,7 @@ import com.llamalad7.mixinextras.sugar.Local;
 import com.llamalad7.mixinextras.sugar.Share;
 import com.llamalad7.mixinextras.sugar.ref.LocalBooleanRef;
 import dev.denismasterherobrine.generatoraccelerator2.storage.ExternalChunks;
+import dev.denismasterherobrine.generatoraccelerator2.storage.WriteBatches;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import net.minecraft.world.level.ChunkPos;
@@ -41,6 +42,12 @@ public abstract class RegionFileExternalMixin {
         target = "Lnet/minecraft/world/level/chunk/storage/RegionFile$CommitOp;run()V"), require = 0)
     private void ga2$commit(RegionFile.CommitOp commit, Operation<Void> original, @Local(argsOnly = true) ChunkPos pos,
                             @Share("ga2$external") LocalBooleanRef external) {
+        WriteBatches.Deferred deferred = ((WriteBatches.File) this).ga2$deferred();
+        if (deferred != null) {
+            // the commit waits for the group's header write, as it waits for the chunk's own in vanilla
+            deferred.commitLater(commit, getExternalChunkPath(pos), external.get());
+            return;
+        }
         if (external.get()) {
             original.call(commit);
             return;

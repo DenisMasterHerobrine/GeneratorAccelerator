@@ -89,6 +89,17 @@ public final class HookTargets {
     }
 
     public static final String SURFACE_ENTRY = "scheduling.surfaceEntry";
+    /**
+     * {@code ChunkGenerationTask.scheduleChunkInLayer} and the holder methods it calls ({@code getPersistedStatus}, {@code applyStep},
+     * {@code acquireStatusBump}, {@code getOrCreateFuture}, {@code isStatusDisallowed}, {@code getChunkIfPresent}): a layer leaves the
+     * call out for a chunk that has the status already ({@code scheduling.LayerSkips}). Any change keeps every call.
+     */
+    public static final String LAYER_SKIPS = "scheduling.layerSkips";
+    /**
+     * {@code WorldGenRegion.getChunk(x, z, status, required)}: a parallel decoration takes the chunks 2 or more away when its region
+     * hands them out ({@code scheduling.FarReads}). Any change to the lookup keeps the guard radius up front.
+     */
+    public static final String FAR_READS = "scheduling.farReads";
     /** {@code ChunkStatusTasks.generateSurface}: other mods' code after the generator call keeps the call inline. */
     public static final String SURFACE_STEP = "scheduling.surfaceStep";
     /**
@@ -266,6 +277,19 @@ public final class HookTargets {
     public static final String STRUCTURE_HEIGHT_PROBE = "structures.heightProbe";
     /** {@code RandomSpreadStructurePlacement.getPotentialStructureChunk}, replaced by GA2's version on the thread's random. */
     public static final String STRUCTURE_PLACEMENT_CHUNK = "structures.placementChunk";
+    /**
+     * How a jigsaw piece is placed: {@code StructureStart.placeInChunk}, {@code PoolElementStructurePiece.postProcess} and {@code place},
+     * the pool elements' {@code place}, {@code getSettings} and data markers, and {@code Structure.afterPlace}. While nobody changes
+     * them, several chunks place one jigsaw start at the same time ({@code structure.PlacementLocks}). Any change keeps one
+     * placement per start at a time.
+     */
+    public static final String STRUCTURE_JIGSAW_PLACEMENT = "structures.jigsawPlacement";
+    /**
+     * How a mineshaft piece is placed ({@code MineshaftPieces}' classes), {@code StructureStart.placeInChunk} and
+     * {@code Structure.afterPlace}. While nobody changes them, a mineshaft is placed without its start's lock by decorations under
+     * GA2's area locks: its pieces are too small for two such decorations to place the same one ({@code structure.PlacementLocks}).
+     */
+    public static final String STRUCTURE_SMALL_PIECES = "structures.smallPiecePlacement";
     /** {@code NoiseBasedChunkGenerator.createFluidPicker} and its lambda: the picker whose fluids depend on y alone. Whole-cell air relies on that. */
     public static final String NOISE_FLUID_PICKER = "noise.fluidPicker";
     public static final String STORAGE_PACK = "storage.pack";
@@ -281,6 +305,14 @@ public final class HookTargets {
     public static final String STORAGE_PRECOMPRESS = "storage.precompress";
     /** {@code IOWorker.tellStorePending} and {@code storePendingChunk}: the oldest waiting save written after each request while many wait ({@code memory.WriteBacklog}). */
     public static final String STORAGE_WRITE_ALONG = "storage.writeAlong";
+    /**
+     * {@code IOWorker.storePendingChunk} and {@code runStore}, and {@code RegionFile}'s {@code write}, {@code writeHeader} and
+     * {@code close}: the saves that wait are written as a group, each region file's header once ({@code storage.WriteBatches}).
+     * Any change keeps vanilla's single writes.
+     */
+    public static final String STORAGE_WRITE_BATCHES = "storage.writeBatches";
+    /** {@code ProcessorMailbox.run}, {@code pollUntil} and {@code registerForExecution}: an IO mailbox runs its queued tasks back to back ({@code storage.IoDrain}). */
+    public static final String STORAGE_IO_DRAIN = "storage.ioDrain";
     public static final String STORAGE_SECTION_CODEC = "storage.sectionCodec";
     /** {@code ChunkSerializer.packOffsets}: a saved chunk's post-processing lists, packed into their tags directly ({@code storage.PostProcessingTags}). */
     public static final String STORAGE_POST_PROCESSING = "storage.postProcessing";
@@ -292,6 +324,12 @@ public final class HookTargets {
      * ({@code storage.CleanLoads}).
      */
     public static final String STORAGE_CLEAN_LOADS = "storage.cleanLoads";
+    /**
+     * {@code LevelChunkTicks}: its constructor from saved ticks, {@code schedule}, {@code unpack}, {@code count}, {@code save},
+     * {@code removeIf} and {@code poll}. A full chunk read from disk that still holds exactly the ticks it was read with is not
+     * written again ({@code storage.CleanLoads}). Any change keeps the earlier rule: only a chunk without ticks is left unwritten.
+     */
+    public static final String STORAGE_CLEAN_LOAD_TICKS = "storage.cleanLoadTicks";
     /**
      * The tick lists' save methods ({@code ChunkSerializer.saveTicks}, {@code LevelChunkTicks.save}, {@code ProtoChunkTicks.save}). Another
      * mod's change to these methods leaves the ticks to the save. The sections are still encoded ahead ({@link #STORAGE_SAVE_PREP}). An
@@ -311,6 +349,8 @@ public final class HookTargets {
     public static final String STORAGE_FAST_PALETTES = "storage.fastPalettes";
     /** {@code Heightmap.primeHeightmaps}, skipped by {@code read} when there is nothing to prime. */
     public static final String STORAGE_PRIME_HEIGHTMAPS = "storage.primeHeightmaps";
+    /** {@code PalettedContainer.count}: a container with its own palette counts its entries through a table ({@code storage.FastCount}). */
+    public static final String STORAGE_FAST_COUNT = "storage.fastCount";
     /** {@code SectionStorage.tryRead}: a POI column's read taken from the read made ahead with its chunk ({@code chunkload.PoiPrefetch}). */
     public static final String CHUNK_POI_PREFETCH = "chunkLoad.poiPrefetch";
     /** The chunk packet's block data ({@code ClientboundLevelChunkPacketData}, the section writes): written ahead in parallel ({@code chunkload.ChunkPackets}). */
