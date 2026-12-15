@@ -108,6 +108,11 @@ public final class HookTargets {
      */
     public static final String CARVER_TOP_MATERIAL = "carvers.topMaterial";
     /**
+     * {@code ProtoChunk}'s carving mask methods and {@code PlacementContext.getCarvingMask}. A carving step's mask is dropped once the
+     * chunk is carved when no placement reads that step ({@code carver.CarvingMaskRelease}). Any change keeps every mask.
+     */
+    public static final String CARVER_MASK_RELEASE = "carvers.maskRelease";
+    /**
      * Zeta's cluster walk ({@code ClusterBasedGenerator.generateChunkPart} and its lambda, {@code forEachChunkBlock}, {@code ClusterShape.isInside})
      * and Quark's big stone cluster test ({@code canPlaceBlock} and the test context's {@code canPlaceAt}). GA2 walks a cluster part only
      * where the cluster can reach ({@code compat.zeta.ZetaClusters}). Any change to these methods keeps Zeta's own loop.
@@ -202,6 +207,17 @@ public final class HookTargets {
      */
     public static final String FLUID_POST_PROCESS = "fluids.postProcess";
     /**
+     * The shape update call in {@code LevelChunk.postProcessGeneration}, {@code Block.updateFromNeighbourShapes} and the shape
+     * methods behind it ({@code BlockBehaviour.updateShape}, {@code BlockStateBase.updateShape}). The update of a block whose class
+     * keeps vanilla's {@code updateShape} is left out ({@code fluid.PostProcessShapes}). Any change keeps every update.
+     */
+    public static final String POST_PROCESS_SHAPES = "fluids.postProcessShapes";
+    /**
+     * The block write call in {@code LevelChunk.postProcessGeneration}, {@code Level.setBlock} and {@code LevelChunk.setBlockState}.
+     * A write of the state the chunk already holds is left out ({@code fluid.PostProcessShapes}). Any change keeps every write.
+     */
+    public static final String POST_PROCESS_WRITES = "fluids.postProcessWrites";
+    /**
      * {@code LiquidBlockRenderer.tesselate} and its face checks, and its call in {@code BlockRenderDispatcher.renderLiquid}. Water
      * with water on all six sides is not passed to the renderer ({@code fluid.StillWater}). Any change keeps vanilla's whole method.
      */
@@ -221,6 +237,13 @@ public final class HookTargets {
     /** {@code StructureTemplate.filterBlocks}, answered from a per-palette cache for jigsaw blocks. When changed, every call runs the method. */
     public static final String STRUCTURE_JIGSAW_BLOCKS = "structures.jigsawBlocks";
     /**
+     * {@code JigsawPlacement.Placer.tryPlacingChildren} and the jigsaw blocks and bounding boxes of the single, legacy and feature pool
+     * elements. A second try of an element that already failed at the same jigsaw block only makes its random draws
+     * ({@code structure.JigsawRepeats}). Another mod's overwrite, or its wrapper of the rotation shuffle or of an element call, keeps
+     * every try.
+     */
+    public static final String STRUCTURE_JIGSAW_REPEATS = "structures.jigsawRepeats";
+    /**
      * {@code StructureTemplate.placeInWorld}'s call of {@code processBlockInfos}, that method and the position transform, whose work
      * {@code structure.TemplatePlacement} does for the blocks inside the bounding box only. When changed, every placement processes the whole template.
      */
@@ -238,6 +261,11 @@ public final class HookTargets {
     public static final String STORAGE_PACK = "storage.pack";
     /** {@code RegionFile}'s writes, header, flush and close, and {@code RegionFileStorage.getRegionFile}: files synced in batches ({@code storage.RegionSync}). */
     public static final String STORAGE_REGION_SYNC = "storage.regionSync";
+    /**
+     * {@code RegionFile.write} and {@code clear}, the external file path and {@code writeToExternalFile}. The delete of a chunk's
+     * {@code .mcc} file is left out when the folder holds no such file ({@code storage.ExternalChunks}). Any change keeps every delete.
+     */
+    public static final String STORAGE_EXTERNAL_FILES = "storage.externalFiles";
     public static final String STORAGE_REGION_WRITE = "storage.regionWrite";
     public static final String STORAGE_OLD_CHUNK_SCAN = "storage.oldChunkScan";
     public static final String STORAGE_PRECOMPRESS = "storage.precompress";
@@ -328,6 +356,7 @@ public final class HookTargets {
      * in its fast path (see {@link CompatAdapters}). Any other mixin makes the hook stand down.
      */
     public static void recordChanges(String key, List<MergedMethods.Change> changes) {
+        InspectionJournal.hookChanges(key, changes);
         Map<String, List<MergedMethods.Change>> byMixin = new LinkedHashMap<>();
         for (MergedMethods.Change c : changes) {
             byMixin.computeIfAbsent(c.mixin(), k -> new ArrayList<>()).add(c);

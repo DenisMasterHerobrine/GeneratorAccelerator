@@ -3,6 +3,7 @@ package dev.denismasterherobrine.generatoraccelerator2.mixin.carver;
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
 import dev.denismasterherobrine.generatoraccelerator2.carver.AquiferDiag;
 import dev.denismasterherobrine.generatoraccelerator2.carver.CarverRunner;
+import dev.denismasterherobrine.generatoraccelerator2.carver.CarvingMaskRelease;
 import dev.denismasterherobrine.generatoraccelerator2.chunkio.ChunkCopy;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.Ga2NoiseChunk;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.Ga2GpuChunk;
@@ -66,6 +67,7 @@ public abstract class NoiseBasedChunkGeneratorMixin {
                 }
             }
             ga2$releaseFill(chunk);
+            CarvingMaskRelease.carved(chunk, step);
             ci.cancel();
         }
     }
@@ -75,6 +77,10 @@ public abstract class NoiseBasedChunkGeneratorMixin {
     private void ga2$afterCarvers(WorldGenRegion region, long seed, RandomState randomState, BiomeManager biomeManager, StructureManager structureManager,
                                   ChunkAccess chunk, GenerationStep.Carving step, CallbackInfo ci) {
         ga2$releaseFill(chunk);
+        // a reference copy carved to check GA2's carving keeps its mask for the comparison
+        if (!CarverRunner.carvingReference()) {
+            CarvingMaskRelease.carved(chunk, step);
+        }
     }
 
     /**

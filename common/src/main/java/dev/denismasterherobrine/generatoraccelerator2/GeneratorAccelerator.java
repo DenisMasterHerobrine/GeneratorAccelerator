@@ -50,6 +50,7 @@ import dev.denismasterherobrine.generatoraccelerator2.parallellight.ParallelLigh
 import dev.denismasterherobrine.generatoraccelerator2.scheduling.PregenBench;
 import dev.denismasterherobrine.generatoraccelerator2.scheduling.SchedulingConfig;
 import dev.denismasterherobrine.generatoraccelerator2.state.PoiStates;
+import dev.denismasterherobrine.generatoraccelerator2.storage.ExternalChunks;
 import dev.denismasterherobrine.generatoraccelerator2.storage.SavePrep;
 import dev.denismasterherobrine.generatoraccelerator2.storage.StorageConfig;
 import dev.denismasterherobrine.generatoraccelerator2.structure.StructureLocks;
@@ -188,6 +189,7 @@ public final class GeneratorAccelerator {
         TemplateLoads.serverStopped();
         UnloadBacklog.serverStopped();
         WriteBacklog.serverStopped();
+        ExternalChunks.serverStopped();
         FlatClimateTree.forgetWorlds();
         BiolithSearch.forgetWorlds();
         if (Compat.isLoaded(LootrMixins.MOD_ID)) {

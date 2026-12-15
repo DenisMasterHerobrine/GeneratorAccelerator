@@ -2,6 +2,7 @@ package dev.denismasterherobrine.generatoraccelerator2.chunkload;
 
 import dev.denismasterherobrine.generatoraccelerator2.compat.chunky.ChunkyHolds;
 import dev.denismasterherobrine.generatoraccelerator2.compat.chunky.ChunkyRequests;
+import dev.denismasterherobrine.generatoraccelerator2.fluid.PostProcessShapes;
 import dev.denismasterherobrine.generatoraccelerator2.fluid.StillWater;
 import dev.denismasterherobrine.generatoraccelerator2.memory.NoiseChunkRelease;
 import dev.denismasterherobrine.generatoraccelerator2.memory.ProtoDrops;
@@ -87,6 +88,8 @@ public final class ChunkLoadStats {
     public static final Timer POST_PROCESS = new Timer();
     public static final LongAdder FLUID_TICKS = new LongAdder();
     public static final LongAdder FLUID_TICKS_SKIPPED = new LongAdder();
+    /** Of those, the ticks that needed a wall or were lava. */
+    public static final LongAdder FLUID_TICKS_SKIPPED_WALLS = new LongAdder();
     // chunk packets
     public static final Timer SEND = new Timer();
     public static final Timer PREPARE = new Timer();
@@ -162,7 +165,8 @@ public final class ChunkLoadStats {
             t.reset();
         }
         for (LongAdder a : List.of(TICKETS_QUEUED, UNLOADS, RELOADS, RELOAD_AGE_MS, EARLY_SAVES_LEFT, CLEAN_UNLOADS, POI_PREFETCHED, POI_PREFETCH_USED, POI_READS,
-            ENTITY_CHUNKS, ENTITY_DEFERRED, FLUID_TICKS, FLUID_TICKS_SKIPPED, PREPARED, PREPARED_USED, PREPARED_STALE, WATER_MESHED, WATER_HIDDEN,
+            ENTITY_CHUNKS, ENTITY_DEFERRED, FLUID_TICKS, FLUID_TICKS_SKIPPED, FLUID_TICKS_SKIPPED_WALLS, PostProcessShapes.SHAPES_ASKED,
+            PostProcessShapes.SHAPES_LEFT_OUT, PostProcessShapes.WRITES_ASKED, PostProcessShapes.WRITES_LEFT_OUT, PREPARED, PREPARED_USED, PREPARED_STALE, WATER_MESHED, WATER_HIDDEN,
             GRAPH_SHOWN, GRAPH_TRAVEL, GRAPH_KEPT, GRAPH_KEPT_TIMES)) {
             a.reset();
         }
@@ -217,8 +221,12 @@ public final class ChunkLoadStats {
         long fluidTicks = FLUID_TICKS.sum();
         long skipped = FLUID_TICKS_SKIPPED.sum();
         out.add("chunks made ticking, post-processing on the server thread: " + POST_PROCESS.describe() + "; fluid updates "
-            + String.format(Locale.ROOT, "%,d, of them still water left out %,d (%s)", fluidTicks, skipped, percent(skipped, fluidTicks))
-            + (StillWater.postProcessSkipOn() ? "" : " (skip off)"));
+            + String.format(Locale.ROOT, "%,d, of them still water and lava left out %,d (%s; held by walls or lava %,d)", fluidTicks, skipped,
+                percent(skipped, fluidTicks), FLUID_TICKS_SKIPPED_WALLS.sum())
+            + (StillWater.postProcessSkipOn() ? "" : " (skip off)")
+            + String.format(Locale.ROOT, "; other blocks' shape updates %,d, left out %,d%s; writes %,d, of unchanged states left out %,d%s",
+                PostProcessShapes.SHAPES_ASKED.sum(), PostProcessShapes.SHAPES_LEFT_OUT.sum(), PostProcessShapes.shapesOn() ? "" : " (off)",
+                PostProcessShapes.WRITES_ASKED.sum(), PostProcessShapes.WRITES_LEFT_OUT.sum(), PostProcessShapes.writesOn() ? "" : " (off)"));
         out.add("chunk packets: " + SEND.describe() + " each on the server thread, " + String.format(Locale.ROOT, "%.1f", SEND.count() / seconds)
             + " per second; block data encoded ahead " + String.format(Locale.ROOT, "%,d", PREPARED.sum()) + " (used "
             + String.format(Locale.ROOT, "%,d", PREPARED_USED.sum()) + ", changed meanwhile " + PREPARED_STALE.sum() + "), batches " + PREPARE.describe());

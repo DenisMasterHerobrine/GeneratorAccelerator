@@ -111,6 +111,8 @@ accessible field net/minecraft/world/level/chunk/LevelChunkSection tickingFluidC
 accessible method net/minecraft/world/level/chunk/PalettedContainer$Strategy calculateBitsForSerialization (Lnet/minecraft/core/IdMap;I)I
 # storage: the region old-chunk scan as one IO task
 accessible class net/minecraft/world/level/chunk/storage/IOWorker$PendingStore
+# storage: a region file write's commit, wrapped to leave out deletes of external chunk files that do not exist
+accessible class net/minecraft/world/level/chunk/storage/RegionFile$CommitOp
 accessible field net/minecraft/world/level/chunk/storage/IOWorker$PendingStore data Lnet/minecraft/nbt/CompoundTag;
 # The noise fill skips the ore vein rule over whole cells where its toggle stays below the vein threshold; the y ranges come from here.
 accessible class net/minecraft/world/level/levelgen/OreVeinifier$VeinType

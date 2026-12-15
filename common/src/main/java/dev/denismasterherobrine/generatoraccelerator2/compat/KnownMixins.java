@@ -38,6 +38,8 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
 /**
@@ -68,6 +70,18 @@ public final class KnownMixins {
      */
     private static final class All {
         static final List<Entry> ENTRIES = collect();
+    }
+
+    /** Entries of other mods ({@link #register}). */
+    private static final List<Entry> REGISTERED = new CopyOnWriteArrayList<>();
+
+    /**
+     * Adds an entry from another mod, with its {@link CompatAdapters} check. Call it from a mixin plugin's {@code onLoad}. A hooked
+     * class that is already transformed keeps the answer it got without the entry.
+     */
+    public static void register(Entry entry, BooleanSupplier ready) {
+        CompatAdapters.register(entry.hook(), entry.mixin(), ready);
+        REGISTERED.add(entry);
     }
 
     private static List<Entry> collect() {
@@ -119,7 +133,12 @@ public final class KnownMixins {
      * @param merged names of the merged methods the inspection found (handlers, their bridges, or an overwritten method)
      */
     public static Entry find(String hook, String mixin, Collection<String> merged) {
-        for (Entry e : All.ENTRIES) {
+        Entry own = find(All.ENTRIES, hook, mixin, merged);
+        return own != null ? own : find(REGISTERED, hook, mixin, merged);
+    }
+
+    private static Entry find(List<Entry> entries, String hook, String mixin, Collection<String> merged) {
+        for (Entry e : entries) {
             if (!e.hook().equals(hook) || !e.mixin().equals(mixin)) {
                 continue;
             }

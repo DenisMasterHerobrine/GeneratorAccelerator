@@ -10,6 +10,7 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.lithostitched.Litho
 import dev.denismasterherobrine.generatoraccelerator2.compat.naturespirit.NaturesSpiritMixins;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.objectweb.asm.Handle;
 import org.objectweb.asm.Opcodes;
@@ -43,6 +44,18 @@ class KnownMixinsTest {
         // the same mixin on another hook, or another mixin, is not known
         assertNull(KnownMixins.find(HookTargets.SURFACE_TOP_MATERIAL, NaturesSpiritMixins.SURFACE, List.of("handler$zza000$natures_spirit$injectPillars")));
         assertNull(KnownMixins.find(hook, OTHER, List.of("handler$zza000$other$injectPillars")));
+    }
+
+    @Test
+    void otherModsRegisterEntries() {
+        String hook = "test.registered";
+        String mixin = "com.example.registered.mixin.RegisteredMixin";
+        List<String> merged = List.of("wrapOperation$zza000$registered$skipSearch");
+        assertNull(KnownMixins.find(hook, mixin, merged));
+        KnownMixins.register(new KnownMixins.Entry("registered", hook, mixin, Set.of("skipSearch"), "test"), () -> true);
+        assertNotNull(KnownMixins.find(hook, mixin, merged));
+        assertNull(KnownMixins.find(hook, mixin, List.of("wrapOperation$zza000$registered$somethingNew")));
+        assertTrue(CompatAdapters.ready(hook, mixin));
     }
 
     @Test

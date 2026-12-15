@@ -98,11 +98,21 @@ public final class CompatMixinPlugin implements IMixinConfigPlugin {
     @Override
     public void postApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo mixinInfo) {
         if (mixinClassName.equals(TerraBlenderMixins.REGION_SEARCH_MIXIN)) {
-            TerraBlenderMixins.check(targetClass);
+            InspectionJournal.begin(targetClassName);
+            try {
+                TerraBlenderMixins.check(targetClass);
+            } finally {
+                InspectionJournal.end();
+            }
         }
         // these configs' hooks are inspected like the main config's hooks. The main config's plugin registered the late inspection
         if (LateInspection.registered()) {
             LateInspection.queue(targetClassName, mixinClassName);
         }
+    }
+
+    /** For Argentum's class cache, see {@link InspectionJournal}. */
+    public Object argentumClassRecorder() {
+        return InspectionJournal.instance();
     }
 }

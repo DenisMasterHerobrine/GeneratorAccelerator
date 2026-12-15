@@ -100,6 +100,11 @@ public final class CarverRunner {
         return (OVERRIDES.get() == 0 || !DISABLED.get()) && CarverConfig.enabled() && ENTRY.allowed();
     }
 
+    /** True inside {@link #runVanilla} on this thread: vanilla carves a copy to check GA2's carving against. */
+    public static boolean carvingReference() {
+        return OVERRIDES.get() != 0 && DISABLED.get();
+    }
+
     /** Runs {@code r} with the carver hook disabled on this thread (vanilla carves). */
     public static void runVanilla(Runnable r) {
         OVERRIDES.incrementAndGet();

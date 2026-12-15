@@ -92,10 +92,16 @@ public final class TerraBlenderMixins {
             }
         }
         distanceSearch = searches > 0 && all;
+        dev.denismasterherobrine.generatoraccelerator2.compat.InspectionJournal.terraBlenderSearch(distanceSearch);
         if (!distanceSearch) {
-            Ga2Log.get("Compat").info(
+            dev.denismasterherobrine.generatoraccelerator2.compat.InspectionJournal.info(Ga2Log.get("Compat"),
                 "TerraBlender region climate search: unknown shape ({} searches) -> own tree walk", searches);
         }
+    }
+
+    /** What {@link #check} found on an earlier start, repeated by a class cache (InspectionJournal). */
+    public static void checked(boolean distanceSearch) {
+        TerraBlenderMixins.distanceSearch = distanceSearch;
     }
 
     /** The instruction before {@code insn}, skipping labels, line numbers and frames. */

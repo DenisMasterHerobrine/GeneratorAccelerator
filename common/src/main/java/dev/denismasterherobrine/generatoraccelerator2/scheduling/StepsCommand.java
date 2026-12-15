@@ -8,6 +8,7 @@ import dev.denismasterherobrine.generatoraccelerator2.biome.FusedLookup;
 import dev.denismasterherobrine.generatoraccelerator2.biome.SearchTies;
 import dev.denismasterherobrine.generatoraccelerator2.carver.CarverPaths;
 import dev.denismasterherobrine.generatoraccelerator2.carver.CarverRunner;
+import dev.denismasterherobrine.generatoraccelerator2.carver.CarvingMaskRelease;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
 import dev.denismasterherobrine.generatoraccelerator2.compat.biolith.BiolithSearch;
 import dev.denismasterherobrine.generatoraccelerator2.compat.blueprint.BlueprintClimate;
@@ -25,6 +26,7 @@ import dev.denismasterherobrine.generatoraccelerator2.features.region.RegionRead
 import dev.denismasterherobrine.generatoraccelerator2.light.FastLight;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.scheduling.ChunkMapHoldersAccessor;
 import dev.denismasterherobrine.generatoraccelerator2.state.PoiStates;
+import dev.denismasterherobrine.generatoraccelerator2.storage.ExternalChunks;
 import dev.denismasterherobrine.generatoraccelerator2.storage.FastPack;
 import dev.denismasterherobrine.generatoraccelerator2.storage.LoadPrep;
 import dev.denismasterherobrine.generatoraccelerator2.storage.Precompress;
@@ -32,6 +34,7 @@ import dev.denismasterherobrine.generatoraccelerator2.storage.RegionScan;
 import dev.denismasterherobrine.generatoraccelerator2.storage.RegionSync;
 import dev.denismasterherobrine.generatoraccelerator2.storage.SavePrep;
 import dev.denismasterherobrine.generatoraccelerator2.structure.HeightProbes;
+import dev.denismasterherobrine.generatoraccelerator2.structure.JigsawRepeats;
 import dev.denismasterherobrine.generatoraccelerator2.structure.TemplatePlacement;
 import dev.denismasterherobrine.generatoraccelerator2.surface.NoiseBiomeMemo;
 import dev.denismasterherobrine.generatoraccelerator2.surface.SurfaceBuilder;
@@ -133,6 +136,7 @@ public final class StepsCommand {
             + CarverPaths.SIMULATED.sum() + ", reused " + CarverPaths.HITS.sum()
             + "; top materials from rules built once per chunk " + CarverRunner.topReused()
             + ", built per call (vanilla's) " + CarverRunner.topVanilla());
+        send(source, CarvingMaskRelease.stats());
         send(source, "POI bookkeeping left out for writes between states without a POI type: " + (FeatureStats.DETAILED
                 ? String.valueOf(PoiStates.SKIPPED.sum()) : "counted with -Dgeneratoraccelerator2.features.stats=true")
             + (HookTargets.allowed(HookTargets.STATE_POI_SKIP) ? "" : " (off: another mod changes it)"));
@@ -163,7 +167,9 @@ public final class StepsCommand {
             + ", region old-chunk scans " + RegionScan.SCANS.sum());
         send(source, SavePrep.stats());
         send(source, RegionSync.stats());
+        send(source, ExternalChunks.stats());
         send(source, TemplatePlacement.stats());
+        send(source, JigsawRepeats.stats());
         send(source, LoadPrep.stats());
         long aliased = BlueprintClimate.ALIASED.sum();
         if (aliased > 0) {

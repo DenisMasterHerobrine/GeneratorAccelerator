@@ -7,6 +7,7 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.CallbackReplay;
 import dev.denismasterherobrine.generatoraccelerator2.compat.Coremods;
 import dev.denismasterherobrine.generatoraccelerator2.compat.BeardifierChain;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
+import dev.denismasterherobrine.generatoraccelerator2.compat.InspectionJournal;
 import dev.denismasterherobrine.generatoraccelerator2.compat.KnownMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.LateInspection;
 import dev.denismasterherobrine.generatoraccelerator2.compat.LateOverwrites;
@@ -247,6 +248,19 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
             new FeatureHook(HookTargets.FLUID_POST_PROCESS, List.of("tick", "spread", "spreadToSides", "getSpread", "getNewLiquid", "canSpreadTo",
                 "canPassThrough", "canPassThroughWall", "canHoldFluid", "isSourceBlockOfThisType", "canBeReplacedWith", "sourceNeighborCount",
                 "getDropOff", "isSame"), MergedMethods.Mode.BYPASS))),
+        // the shape update and the write of the other post-processed blocks (fluid.PostProcessShapes). GA2 wraps the two calls in
+        // postProcessGeneration and skips them for blocks whose update or write changes nothing.
+        Map.entry("PostProcessShapesMixin", List.of(
+            new FeatureHook(HookTargets.POST_PROCESS_SHAPES, List.of("postProcessGeneration()V"),
+                List.of(), MergedMethods.Mode.WRAP, List.of("Lnet/minecraft/world/level/block/Block;", "Lnet/minecraft/world/level/LevelAccessor;")),
+            new FeatureHook(HookTargets.POST_PROCESS_WRITES, List.of("postProcessGeneration()V"),
+                List.of(), MergedMethods.Mode.WRAP, List.of("Lnet/minecraft/world/level/Level;")),
+            new FeatureHook(HookTargets.POST_PROCESS_WRITES, List.of(
+                "setBlockState(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Z)Lnet/minecraft/world/level/block/state/BlockState;"),
+                MergedMethods.Mode.BYPASS))),
+        Map.entry("ShapeUpdateInspectMixin", List.of(
+            new FeatureHook(HookTargets.POST_PROCESS_SHAPES, List.of("updateFromNeighbourShapes", "updateShape"), MergedMethods.Mode.BYPASS),
+            new FeatureHook(HookTargets.POST_PROCESS_WRITES, List.of("setBlock"), MergedMethods.Mode.BYPASS))),
         // the hidden water skip leaves out the renderer's whole method. Any change to the method or its face checks counts, and so
         // does another mod's redirect or wrapper of the call in renderLiquid.
         Map.entry("LiquidBlockRendererMixin", List.of(
@@ -389,6 +403,21 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
             new FeatureHook(HookTargets.NOISE_SECTION_WRITES, List.of(
                 "setBlockState(IIILnet/minecraft/world/level/block/state/BlockState;Z)Lnet/minecraft/world/level/block/state/BlockState;"),
                 MergedMethods.Mode.BYPASS))),
+        // a repeat of a pool element that failed at the same jigsaw block only makes its draws (structure.JigsawRepeats). GA2 wraps the
+        // rotation shuffle. Another mod's wrapper of that call or of an element's call counts, its box checks and callbacks do not.
+        Map.entry("JigsawPlacerMixin", List.of(
+            new FeatureHook(HookTargets.STRUCTURE_JIGSAW_REPEATS, List.of("tryPlacingChildren"), List.of(), MergedMethods.Mode.WRAP,
+                List.of("Lnet/minecraft/world/level/block/Rotation;", "StructurePoolElement;", "StructureTemplate$StructureBlockInfo;")))),
+        Map.entry("JigsawElementsInspectMixin", List.of(
+            new FeatureHook(HookTargets.STRUCTURE_JIGSAW_REPEATS, List.of("getShuffledJigsawBlocks", "getBoundingBox", "getTemplate"),
+                MergedMethods.Mode.BYPASS))),
+        // a carving step's mask dropped once the chunk is carved (carver.CarvingMaskRelease): its storage and the placement that reads it
+        Map.entry("ProtoChunkCarvingMasksMixin", List.of(
+            new FeatureHook(HookTargets.CARVER_MASK_RELEASE, List.of("getCarvingMask", "getOrCreateCarvingMask", "setCarvingMask"), MergedMethods.Mode.BYPASS))),
+        Map.entry("CarvingMaskPlacementMixin", List.of(
+            new FeatureHook(HookTargets.CARVER_MASK_RELEASE, List.of("getPositions", "<init>"), MergedMethods.Mode.BYPASS))),
+        Map.entry("CarvingMaskReadersInspectMixin", List.of(
+            new FeatureHook(HookTargets.CARVER_MASK_RELEASE, List.of("getCarvingMask"), MergedMethods.Mode.BYPASS))),
         // the jigsaw block lists of a template palette, cached per rotation (StructureTemplateMixin)
         Map.entry("StructureTemplateMixin", List.of(
             new FeatureHook(HookTargets.STRUCTURE_JIGSAW_BLOCKS, List.of(
@@ -612,6 +641,12 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
         Map.entry("RegionFileSyncMixin", List.of(
             new FeatureHook(HookTargets.STORAGE_REGION_SYNC, List.of("write(Lnet/minecraft/world/level/ChunkPos;Ljava/nio/ByteBuffer;)V",
                 "clear(Lnet/minecraft/world/level/ChunkPos;)V", "flush()V", "close()V", "writeHeader()V", "padToFullSector()V")))),
+        // deletes of external chunk files the folder does not hold left out (storage.ExternalChunks). GA2 wraps the commit and the
+        // external write in write, and the delete in clear. The file's name and the external write must stay vanilla's.
+        Map.entry("RegionFileExternalMixin", List.of(
+            new FeatureHook(HookTargets.STORAGE_EXTERNAL_FILES, List.of("write(Lnet/minecraft/world/level/ChunkPos;Ljava/nio/ByteBuffer;)V",
+                "clear(Lnet/minecraft/world/level/ChunkPos;)V"), List.of(), MergedMethods.Mode.WRAP, List.of("RegionFile$CommitOp", "Ljava/nio/file/Path;")),
+            new FeatureHook(HookTargets.STORAGE_EXTERNAL_FILES, List.of("getExternalChunkPath", "writeToExternalFile"), MergedMethods.Mode.BYPASS))),
         // the section tags are made inside write by wrapping the two codec calls. The rest of write runs as vanilla's.
         // a saved chunk's post-processing lists are packed by GA2's code in place of packOffsets' body
         Map.entry("ChunkSerializerOffsetsMixin", List.of(
@@ -786,19 +821,20 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
             unhandled(MergedMethods.foreignCalls(targetClass, methods, List.of(), MergedMethods.Mode.BYPASS, List.of(), OWN_MIXIN_PACKAGE), hooks));
         boolean forced = !hooks.isEmpty() && Boolean.getBoolean(HookTargets.forceProperty(hooks.get(0).name()));
         if (!late) {
-            LOGGER.warn("{}: fast {} off (late mixin inspection unavailable)",
+            InspectionJournal.warn(LOGGER, "{}: fast {} off (late mixin inspection unavailable)",
                 Names.mojangClass(targetClass.name), methods);
         } else if (!LithiumMixins.overwriteCallsFit(targetClass)) {
-            LOGGER.info("{}: {} with a Lithium counter callback GA2 does not know -> GA2 versions not applied",
+            InspectionJournal.info(LOGGER, "{}: {} with a Lithium counter callback GA2 does not know -> GA2 versions not applied",
                 Names.mojangClass(targetClass.name), methods);
         } else if (changedBy.isEmpty() || forced) {
             if (simpleName.equals("RandomSpreadPlacementMixin")) {
                 StructurifyMixins.spreadAccessors = MergedMethods.foreignCalls(targetClass, methods, List.of(), MergedMethods.Mode.BYPASS, List.of(), OWN_MIXIN_PACKAGE)
                     .stream().anyMatch(c -> c.mixin().equals(StructurifyMixins.SPREAD));
+                InspectionJournal.structurifySpread(StructurifyMixins.spreadAccessors);
             }
             LateOverwrites.install(targetClass, methods);
         } else {
-            LOGGER.info("{}: {} shared with {} -> GA2 versions not applied",
+            InspectionJournal.info(LOGGER, "{}: {} shared with {} -> GA2 versions not applied",
                 Names.mojangClass(targetClass.name), methods, changedBy);
         }
     }
@@ -830,6 +866,23 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
     }
 
     private static void inspect(ClassNode targetClass, String mixinClassName, boolean late) {
+        InspectionJournal.begin(targetClass.name);
+        try {
+            inspectClass(targetClass, mixinClassName, late);
+        } finally {
+            InspectionJournal.end();
+        }
+    }
+
+    /**
+     * For Argentum's class cache: what {@link #inspect} finds is written down per class ({@link InspectionJournal}), so the
+     * cache can keep the classes GA2's mixins target and repeat the findings instead of transforming them again.
+     */
+    public Object argentumClassRecorder() {
+        return InspectionJournal.instance();
+    }
+
+    private static void inspectClass(ClassNode targetClass, String mixinClassName, boolean late) {
         installOverwrites(targetClass, mixinClassName, late);
         if (mixinClassName.endsWith(".mixin.aquifer.NoiseBasedAquiferMixin")) {
             // changes known to keep every status vanilla's when statuses are computed in vanilla's order. With them, the fast path only searches.
@@ -882,7 +935,7 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
             }
             MixinTargets.recordBeardCulling(culling);
             if (!chain.steps().isEmpty() || !chain.outer().isEmpty()) {
-                LOGGER.info("Beardifier.compute wrapped by {}, post-sum steps {}{}", chain.outer(), chain.steps(),
+                InspectionJournal.info(LOGGER, "Beardifier.compute wrapped by {}, post-sum steps {}{}", chain.outer(), chain.steps(),
                     chain.understood() ? " -> run by piece index" : " -> partially unsupported by piece index: " + chain.unknown());
             }
             return;
@@ -923,10 +976,10 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
             MixinTargets.recordSurfaceLevel(foreign);
             if (!foreign.isEmpty()) {
                 if (Boolean.getBoolean(MixinTargets.SURFACE_LEVEL_FORCE)) {
-                    LOGGER.warn("NoiseChunk surface levels conflict with {} -> surface level cache kept (forced: -D{}=true)",
+                    InspectionJournal.warn(LOGGER, "NoiseChunk surface levels conflict with {} -> surface level cache kept (forced: -D{}=true)",
                         foreign, MixinTargets.SURFACE_LEVEL_FORCE);
                 } else {
-                    LOGGER.warn("NoiseChunk surface levels conflict with {} -> surface level cache disabled (force: -D{}=true)",
+                    InspectionJournal.warn(LOGGER, "NoiseChunk surface levels conflict with {} -> surface level cache disabled (force: -D{}=true)",
                         foreign, MixinTargets.SURFACE_LEVEL_FORCE);
                 }
             }

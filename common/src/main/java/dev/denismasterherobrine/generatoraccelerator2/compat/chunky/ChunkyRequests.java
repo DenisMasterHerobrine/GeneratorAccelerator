@@ -37,14 +37,18 @@ public final class ChunkyRequests {
     static final String PROPERTY = "chunky.maxWorkingCount";
     /** Chunky's own default. Automatic counts never go below it. */
     static final int CHUNKY_DEFAULT = 50;
-    /** On 16 threads 256 open requests were as fast as 512 (vanilla terrain, GPU on). */
-    static final int PER_PROCESSOR = 16;
+    /**
+     * Open requests per 16 processor threads. On 16 threads 256 open requests were as fast as 512 (vanilla terrain, GPU on). Since
+     * Dec 2026 GA2 opens 300 there.
+     */
+    static final int PER_16_PROCESSORS = 300;
     static final int MAX = 1024;
     /**
      * Heap allowed per open request in a world of {@link #BASE_SECTIONS} sections. More open requests keep more chunks loaded:
      * halfway through a pregeneration of vanilla terrain the live heap was 0.45 GB with 50, 1.2 GB with 256 and 3.6 GB with 512.
+     * 20 MB lets a 6 GB heap hold the 300 requests of 16 threads. It was 24 MB, which held that heap to 256.
      */
-    static final long HEAP_PER_REQUEST = 24L << 20;
+    static final long HEAP_PER_REQUEST = 20L << 20;
     /** The vanilla overworld's height in sections (384 blocks), where {@link #HEAP_PER_REQUEST} was measured. */
     static final int BASE_SECTIONS = 24;
 
@@ -106,7 +110,7 @@ public final class ChunkyRequests {
             return configured;
         }
         long byHeap = maxHeap / (HEAP_PER_REQUEST * Math.max(sections, BASE_SECTIONS) / BASE_SECTIONS);
-        long count = Math.min(Math.min((long) PER_PROCESSOR * processors, byHeap), MAX);
+        long count = Math.min(Math.min((long) PER_16_PROCESSORS * processors / 16, byHeap), MAX);
         return (int) Math.max(CHUNKY_DEFAULT, count);
     }
 
