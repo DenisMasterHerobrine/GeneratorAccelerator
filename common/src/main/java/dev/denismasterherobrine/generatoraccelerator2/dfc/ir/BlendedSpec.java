@@ -1,6 +1,7 @@
 package dev.denismasterherobrine.generatoraccelerator2.dfc.ir;
 
 import dev.denismasterherobrine.generatoraccelerator2.mixin.BlendedNoiseAccessor;
+import dev.denismasterherobrine.generatoraccelerator2.noise.Ga2BlendedNoise;
 import dev.denismasterherobrine.generatoraccelerator2.noise.Ga2ImprovedNoise;
 import dev.denismasterherobrine.generatoraccelerator2.noise.FusedNoise;
 import net.minecraft.world.level.levelgen.synth.BlendedNoise;
@@ -41,6 +42,54 @@ public final class BlendedSpec {
         return new BlendedSpec(noise);
     }
 
+    /** The limit noises' octaves as vanilla made them. {@link #minPerm} and {@link #maxPerm} lose the ones left out. */
+    private int[][] fullMinPerm;
+    private int[][] fullMaxPerm;
+    /** Limit octaves left out of both limit sums ({@link #setLimitSkip}), 0 for vanilla's noise. */
+    private int limitSkipped;
+    /**
+     * Set while the number of octaves to leave out is still to be measured ({@code TerrainDetail}). Every reader of the octaves runs
+     * it first. It decides the number, sets it here and clears this field. Other threads wait inside it meanwhile.
+     */
+    public volatile Runnable pending;
+
+    public int limitOctavesSkipped() {
+        return limitSkipped;
+    }
+
+    /** Runs {@link #pending}, if any. Call before reading the octave arrays from outside this class. */
+    public void resolve() {
+        Runnable p = pending;
+        if (p != null) {
+            p.run();
+        }
+    }
+
+    /**
+     * Leaves out the limit octaves below {@code count} (index 0 is the finest, as in {@code BlendedNoise.compute}'s loop), here and
+     * in GA2's copy of vanilla's method ({@link Ga2BlendedNoise}). A left-out octave reads as a level vanilla never made, so this
+     * spec, the programs compiled from it and tables built from it later all compute the same noise. A smaller count brings octaves
+     * back. Only the thread deciding the count may call it while others could read ({@link #pending}).
+     */
+    public void setLimitSkip(int count) {
+        int n = Math.max(0, Math.min(16, count));
+        if (fullMinPerm == null) {
+            fullMinPerm = minPerm.clone();
+            fullMaxPerm = maxPerm.clone();
+        }
+        for (int j = 0; j < 16; j++) {
+            minPerm[j] = j < n ? null : fullMinPerm[j];
+            maxPerm[j] = j < n ? null : fullMaxPerm[j];
+        }
+        limitSkipped = n;
+        ((Ga2BlendedNoise) source).ga2$setLimitSkip(n);
+    }
+
+    /** Makes the current count final: the source noise drops the octaves from its own levels, for vanilla's method and other readers. */
+    public void fixLimitSkip() {
+        ((Ga2BlendedNoise) source).ga2$fixLimitSkip();
+    }
+
     private static void fill(PerlinNoise noise, int count, int[][] perm, double[] xo, double[] yo, double[] zo) {
         for (int i = 0; i < count; i++) {
             ImprovedNoise level = noise.getOctaveNoise(i);
@@ -59,21 +108,29 @@ public final class BlendedSpec {
 
     /**
      * A bound of {@link #compute}'s magnitude, far below vanilla's {@code maxValue} (which bounds the sums before their scaling).
-     * An octave of {@code ImprovedNoise.noise} is a convex combination of its corners' gradient terms, and a gradient's components
-     * are -1, 0 or 1. Over the two corners of an axis the fade weights put at most 0.5 on the x and z distances, and at most 1 on
-     * the y distance, which the "broken" y keeps in [0, 1). So an octave stays within 2. Each limit sum then stays within 2 times
-     * its octaves' weights, and the result lies between the two sums, scaled down by 512 and 128. Widened for the roundings.
+     * An octave of {@code ImprovedNoise.noise} is a convex combination of its corners' gradient terms. The smear replaces the y
+     * distance {@code fy} by {@code fy - d6} with {@code 0 <= d6 <= d7 + e * yScale}, where {@code d7 <= fy} and {@code e} is
+     * vanilla's 1e-7. So both corners' y distances stay within {@code 1 + e * yScale}, and an octave stays within
+     * {@link FusedNoise#SMEARED_BOUND} plus that excess. Each limit sum then stays within its octaves' weighted bounds, and the
+     * result lies between the two sums, scaled down by 512 and 128. Widened for the roundings. Infinite for a smear that is not a
+     * positive number, which vanilla's codec never makes.
      */
     public double bound() {
+        double smear = yMultiplier * smearScaleMultiplier;
+        if (!(smear >= 0.0) || !Double.isFinite(smear)) {
+            return Double.POSITIVE_INFINITY;
+        }
         double min = 0.0;
         double max = 0.0;
         double weight = 1.0;
         for (int j = 0; j < 16; j++) {
+            // the octave's yScale is the smear divided by its weight
+            double octave = FusedNoise.SMEARED_BOUND + 1.1E-7 * smear / weight;
             if (minPerm[j] != null) {
-                min += 2.0 * weight;
+                min += octave * weight;
             }
             if (maxPerm[j] != null) {
-                max += 2.0 * weight;
+                max += octave * weight;
             }
             weight *= 2.0;
         }
@@ -123,6 +180,10 @@ public final class BlendedSpec {
         }
 
         public void prepare(int bx, int bz) {
+            Runnable pending = s.pending;
+            if (pending != null) {
+                pending.run();
+            }
             Arrays.fill(mTy, Integer.MIN_VALUE);
             Arrays.fill(nTy, Integer.MIN_VALUE);
             Arrays.fill(xTy, Integer.MIN_VALUE);
@@ -234,6 +295,10 @@ public final class BlendedSpec {
 
     /** Bit-exact {@code BlendedNoise.compute}. */
     public double compute(int bx, int by, int bz) {
+        Runnable pending = this.pending;
+        if (pending != null) {
+            pending.run();
+        }
         double d0 = (double) bx * this.xzMultiplier;
         double d1 = (double) by * this.yMultiplier;
         double d2 = (double) bz * this.xzMultiplier;

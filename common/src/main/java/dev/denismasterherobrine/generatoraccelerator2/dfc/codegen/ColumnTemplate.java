@@ -1,5 +1,6 @@
 package dev.denismasterherobrine.generatoraccelerator2.dfc.codegen;
 
+import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.SparseCorners;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.BlendedSpec;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.Node;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.NoiseSpec;
@@ -32,6 +33,14 @@ public final class ColumnTemplate {
      * position alone.
      */
     public final boolean readsBeardifier;
+    /**
+     * The roots this program leaves out, grouped by the gate that decides where they are read ({@code SparseCorners}), each with the
+     * program that computes them. Empty for a program that computes every root.
+     */
+    public List<Gated> gates = List.of();
+
+    /** A gate and the column program of its roots. That program's {@code out} rows are the gate's roots in order. */
+    public record Gated(SparseCorners.Gate gate, ColumnTemplate program) {}
 
     ColumnTemplate(MethodHandle ctor, NoiseSpec[] specs, BlendedSpec[] blended, SplineRt[] splines, StateDesc[] states, int scratchSize,
                    DensityFunction[] externTemplates, List<Node.Marker> rootMarkers, List<Node.Marker> statefulMarkers) {

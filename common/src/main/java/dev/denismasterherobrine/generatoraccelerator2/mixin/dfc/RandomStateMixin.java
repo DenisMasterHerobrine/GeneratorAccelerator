@@ -9,6 +9,7 @@ import dev.denismasterherobrine.generatoraccelerator2.dfc.pipeline.Compiler;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.BoundSampler;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.Ga2RandomState;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.ProgramSet;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.TerrainDetail;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.levelgen.DensityFunction;
@@ -43,6 +44,7 @@ public abstract class RandomStateMixin implements Ga2RandomState {
     @Inject(method = "<init>", at = @At("TAIL"))
     private void ga2$compile(NoiseGeneratorSettings settings, HolderGetter<NormalNoise.NoiseParameters> noises, long seed, CallbackInfo ci) {
         this.ga2$programs = Compiler.compile(this.router, this.sampler);
+        TerrainDetail.plan((RandomState) (Object) this, settings, seed, this.ga2$programs);
         if (this.ga2$programs != null && this.ga2$programs.globalSampler() != null) {
             this.ga2$sharedSampler = BoundSampler.bindShared(this.sampler, this.ga2$programs.globalSampler());
         }

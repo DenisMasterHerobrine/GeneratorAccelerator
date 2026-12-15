@@ -458,6 +458,24 @@ public abstract class NoiseChunkMixin implements Ga2NoiseChunk, FastFill.Rules {
     }
 
     @Override
+    public long ga2$enterColumn(int x, int z) {
+        long before = (long) this.inCellX << 32 | this.inCellZ & 0xFFFFFFFFL;
+        this.cellStartBlockX = x;
+        this.inCellX = 0;
+        this.cellStartBlockZ = z;
+        this.inCellZ = 0;
+        return before;
+    }
+
+    @Override
+    public void ga2$leaveColumn(long before, int startX, int startZ) {
+        this.cellStartBlockX = startX;
+        this.inCellX = (int) (before >> 32);
+        this.cellStartBlockZ = startZ;
+        this.inCellZ = (int) before;
+    }
+
+    @Override
     public void ga2$setSliceY(int blockY, int index) {
         this.cellStartBlockY = blockY;
         this.interpolationCounter++;
@@ -506,6 +524,17 @@ public abstract class NoiseChunkMixin implements Ga2NoiseChunk, FastFill.Rules {
             b.fillCurrentCell();
         }
         this.ga2$cellClass = CellBounds.MIXED;
+    }
+
+    @Override
+    public void ga2$fillCurrentCellInPlace() {
+        // the cell program walks the cell's blocks through the chunk's position
+        int x = this.inCellX, y = this.inCellY, z = this.inCellZ, index = this.arrayIndex;
+        this.ga2$fillCurrentCell();
+        this.inCellX = x;
+        this.inCellY = y;
+        this.inCellZ = z;
+        this.arrayIndex = index;
     }
 
     @Override

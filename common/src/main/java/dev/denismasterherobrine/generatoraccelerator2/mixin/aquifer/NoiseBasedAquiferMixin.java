@@ -276,6 +276,29 @@ public abstract class NoiseBasedAquiferMixin implements Ga2Aquifer {
         return ((Aquifer) (Object) this).computeSubstance(context, density);
     }
 
+    /** While {@link #ga2$substanceBelowZero} asks: the search stops where the density's value would be read. */
+    @Unique private boolean ga2$deferDensity;
+
+    @Override
+    public Object ga2$substanceBelowZero(DensityFunction.FunctionContext context) {
+        if (this.ga2$mode == AquiferFastPath.OFF) {
+            return AquiferFastPath.NEEDS_DENSITY;
+        }
+        int x = context.blockX(), y = context.blockY(), z = context.blockZ();
+        Object result;
+        this.ga2$deferDensity = true;
+        try {
+            // any density that is not positive takes the same way up to the pressure terms
+            result = this.ga2$compute(context, 0.0, x, y, z);
+        } finally {
+            this.ga2$deferDensity = false;
+        }
+        if (result == AquiferFastPath.FALLBACK || result == AquiferFastPath.NEEDS_DENSITY) {
+            return AquiferFastPath.NEEDS_DENSITY;
+        }
+        return LiquidRegions.active() ? ga2$liquids(x, y, z, (BlockState) result) : result;
+    }
+
     @Override
     public boolean ga2$fast() {
         return this.ga2$mode != AquiferFastPath.OFF;
@@ -374,7 +397,11 @@ public abstract class NoiseBasedAquiferMixin implements Ga2Aquifer {
             AquiferFastPath.SEARCHED.increment();
         }
         this.ga2$pending = false;
-        BlockState state = this.ga2$search(context, density, x, y, z, key);
+        Object state = this.ga2$search(context, density, x, y, z, key);
+        if (state == AquiferFastPath.NEEDS_DENSITY) {
+            // the block is asked again with its density, and that search does the rest
+            return state;
+        }
         if (kind == GA2_LOCATED) {
             this.ga2$classifyIfComplete(key);
         }
@@ -514,6 +541,25 @@ public abstract class NoiseBasedAquiferMixin implements Ga2Aquifer {
             nearest[o] = nx * nx + ny * ny + nz * nz;
             farthest[o] = fx * fx + fy * fy + fz * fz;
         }
+        int result = this.ga2$decideBox(key, x0, x1, y0, y1, z0, z1, false);
+        if (result == GA2_BOX_SEARCH && AquiferFastPath.SITE_PAIRS && AquiferFastPath.PAIR_GATE.allows()) {
+            // the cells that ended the first pass may never be among the three nearest after all
+            result = this.ga2$decideBox(key, x0, x1, y0, y1, z0, z1, true);
+            AquiferFastPath.PAIR_GATE.record(result != GA2_BOX_SEARCH);
+        }
+        return result;
+    }
+
+    /**
+     * {@link #ga2$classifyBox}'s pass over the candidates, with the cells' distance ranges in {@link #ga2$boxNear} and
+     * {@link #ga2$boxFar}. With {@code pairs}, a cell that would send the box to the search is first compared with every other cell
+     * pair by pair ({@link #ga2$outranked}), which leaves out cells the distance ranges alone cannot.
+     */
+    @Unique
+    private int ga2$decideBox(int key, int x0, int x1, int y0, int y1, int z0, int z1, boolean pairs) {
+        int[] offsets = this.ga2$offsets;
+        int[] nearest = this.ga2$boxNear;
+        int[] farthest = this.ga2$boxFar;
         Aquifer.FluidStatus[] cache = this.aquiferCache;
         boolean below = true;
         boolean uniform = true;
@@ -531,26 +577,73 @@ public abstract class NoiseBasedAquiferMixin implements Ga2Aquifer {
             }
             Aquifer.FluidStatus status = cache[key + offsets[o]];
             if (status == null) {
+                if (pairs && this.ga2$outranked(key, o, x0, x1, y0, y1, z0, z1)) {
+                    continue;
+                }
                 return GA2_BOX_SEARCH;
             }
             FluidStatusAccessor acc = (FluidStatusAccessor) (Object) status;
             int level = acc.ga2$fluidLevel();
             BlockState type = acc.ga2$fluidType();
-            if (level > y0 - GA2_AIR_MARGIN || level < -GA2_LEVEL_LIMIT) {
-                below = false;
+            boolean stillBelow = below && level <= y0 - GA2_AIR_MARGIN && level >= -GA2_LEVEL_LIMIT;
+            boolean stillUniform = uniform && (firstType == null || level == firstLevel && type == firstType);
+            if (pairs && (stillBelow != below || stillUniform != uniform) && this.ga2$outranked(key, o, x0, x1, y0, y1, z0, z1)) {
+                // the cell takes an answer away and is never read in this box
+                continue;
             }
+            below = stillBelow;
+            uniform = stillUniform;
             if (firstType == null) {
                 firstLevel = level;
                 firstType = type;
                 this.ga2$boxStatus = status;
-            } else if (level != firstLevel || type != firstType) {
-                uniform = false;
             }
             if (!below && !uniform) {
                 return GA2_BOX_SEARCH;
             }
         }
         return uniform ? GA2_BOX_UNIFORM : GA2_BOX_AIR;
+    }
+
+    /**
+     * Whether three other cells of the neighbourhood rank nearer than cell {@code o} at every block of the box, so that vanilla's
+     * search never has {@code o} among its three nearest there. The difference of two cells' squared distances to a block is linear
+     * in the block's coordinates, because the squares of the block's own coordinates cancel. Over a box it is largest at one corner:
+     * per axis the low end where the other cell lies at the higher coordinate, else the high end. A cell ranks nearer than
+     * {@code o} everywhere when that largest difference is negative, or zero with the cell later in vanilla's loop order, since
+     * among equal distances vanilla keeps the later cell ({@link #ga2$search}). The differences are taken from the corner, so they
+     * are small numbers.
+     */
+    @Unique
+    private boolean ga2$outranked(int key, int o, int x0, int x1, int y0, int y1, int z0, int z1) {
+        int[] offsets = this.ga2$offsets;
+        int[] centres = this.ga2$centres;
+        int ob = (key + offsets[o]) * 3;
+        int ox = centres[ob];
+        int oy = centres[ob + 1];
+        int oz = centres[ob + 2];
+        int nearer = 0;
+        for (int a = 0; a < 12; a++) {
+            if (a == o) {
+                continue;
+            }
+            int b = (key + offsets[a]) * 3;
+            int ax = centres[b];
+            int ay = centres[b + 1];
+            int az = centres[b + 2];
+            int px = ax > ox ? x0 : x1;
+            int py = ay > oy ? y0 : y1;
+            int pz = az > oz ? z0 : z1;
+            int dax = ax - px, day = ay - py, daz = az - pz;
+            int dox = ox - px, doy = oy - py, doz = oz - pz;
+            int most = dax * dax + day * day + daz * daz - (dox * dox + doy * doy + doz * doz);
+            if (most < 0 || most == 0 && a > o) {
+                if (++nearer >= 3) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** {@link #ga2$classifyBox} for the 4x4x4 block box around a block, remembered until a search computes another status. */
@@ -801,7 +894,7 @@ public abstract class NoiseBasedAquiferMixin implements Ga2Aquifer {
      * order ranks nearer. Vanilla's {@code >=} insertion does the same.
      */
     @Unique
-    private BlockState ga2$search(DensityFunction.FunctionContext context, double density, int x, int y, int z, int key) {
+    private Object ga2$search(DensityFunction.FunctionContext context, double density, int x, int y, int z, int key) {
         int[] offsets = this.ga2$offsets;
         int[] nx = this.ga2$nx;
         int[] ny = this.ga2$ny;
@@ -854,6 +947,11 @@ public abstract class NoiseBasedAquiferMixin implements Ga2Aquifer {
         } else if (state.is(Blocks.WATER) && this.globalFluidPicker.computeFluid(x, y - 1, z).at(y - 1).is(Blocks.LAVA)) {
             this.shouldScheduleFluidUpdate = true;
             return state;
+        }
+        if (this.ga2$deferDensity) {
+            // From here on vanilla compares the density plus a pressure term with 0. Nothing after the first status was computed
+            // yet, so the search that follows with the density computes the same things in the same order.
+            return AquiferFastPath.NEEDS_DENSITY;
         }
         if (context == null) {
             // Called without a context (ga2$substanceAt). calculatePressure and the barrier noise read the block's context.

@@ -30,6 +30,11 @@ public final class CellTemplate {
      * {@link CellBounds#fresh()} copy. Null when the tree has nodes the bounds do not cover.
      */
     @Nullable public final CellBounds bounds;
+    /**
+     * A program for the tree with one minimum or maximum replaced by its first operand ({@code CellVariants}), or null. The
+     * bounds say per cell whether it computes the same values ({@link CellBounds#firstOperandWins}).
+     */
+    @Nullable public CellTemplate variant;
 
     CellTemplate(MethodHandle ctor, NoiseSpec[] specs, BlendedSpec[] blended, SplineRt[] splines, StateDesc[] states, int scratchSize,
                  DensityFunction[] externTemplates, @Nullable Node.Marker marker, List<Node.Marker> statefulMarkers, int columnCaches, int columnValues, @Nullable CellBounds bounds) {

@@ -24,6 +24,9 @@ public interface Ga2NoiseChunk {
     /** Fills the current cell's per-block values after all. Used when the cell was classified but one of its blocks needs a density. */
     void ga2$fillCurrentCell();
 
+    /** {@link #ga2$fillCurrentCell} in the middle of the cell's block loop: the chunk's position stays at the current block. */
+    void ga2$fillCurrentCellInPlace();
+
     /** The compiled surface level walk bound to this chunk, or null ({@link SurfaceLevels}). */
     SurfaceLevels ga2$levelProgram();
     /**
@@ -32,4 +35,14 @@ public interface Ga2NoiseChunk {
      * before that step. Such a NoiseChunk never stops interpolating.
      */
     void ga2$releaseFill();
+
+    /**
+     * Moves the chunk's position to the corner column at block {@code x, z}, as vanilla's slice filling has it while it fills that
+     * column, so that a wrapper asked there (a flat cache) reads that column. Returns what {@link #ga2$leaveColumn} needs to put the
+     * position back.
+     */
+    long ga2$enterColumn(int x, int z);
+
+    /** Puts back the position {@link #ga2$enterColumn} replaced. */
+    void ga2$leaveColumn(long before, int startX, int startZ);
 }

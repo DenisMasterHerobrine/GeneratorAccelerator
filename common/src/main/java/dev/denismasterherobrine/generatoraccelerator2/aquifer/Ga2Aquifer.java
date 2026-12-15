@@ -32,6 +32,14 @@ public interface Ga2Aquifer {
      */
     BlockState ga2$substance(DensityFunction.FunctionContext context, double density);
 
+    /**
+     * {@link #ga2$substance} for a block whose density is known to be at most 0 and is not computed yet. Most such blocks are
+     * decided by the fluid levels around them alone. Returns the block's state, or {@code AquiferFastPath.NEEDS_DENSITY} when the
+     * aquifer's pressure terms have to compare against the density. The caller then asks {@link #ga2$substance} with it. Nothing
+     * the second call would not have computed is computed by the first.
+     */
+    Object ga2$substanceBelowZero(DensityFunction.FunctionContext context);
+
     /** {@code shouldScheduleFluidUpdate()} without the hook's callback object. Resolves the pending flag as the hook does. */
     boolean ga2$scheduleFlag();
 

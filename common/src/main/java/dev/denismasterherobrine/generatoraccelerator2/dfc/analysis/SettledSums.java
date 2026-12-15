@@ -2,6 +2,7 @@ package dev.denismasterherobrine.generatoraccelerator2.dfc.analysis;
 
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.BlendedSpec;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.Node;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.NoiseSpec;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.program.Interpreter;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -36,7 +37,7 @@ public final class SettledSums {
     public record Guard(double threshold, double bound) {}
 
     /** The guarded sums of the column program's {@code roots}, by their {@link Node.Ap2} node. Empty when none qualifies. */
-    public static Map<Node, Guard> of(List<Node> roots, List<BlendedSpec> blended) {
+    public static Map<Node, Guard> of(List<Node> roots, List<NoiseSpec> specs, List<BlendedSpec> blended) {
         Map<Node, Guard> out = new IdentityHashMap<>();
         if (!ENABLED) {
             return out;
@@ -56,7 +57,7 @@ public final class SettledSums {
             if (!Double.isFinite(bound)) {
                 continue;
             }
-            Walk walk = new Walk(a, roots, blended);
+            Walk walk = new Walk(a, roots, specs, blended);
             if (walk.touchesState(deps)) {
                 continue;
             }
@@ -76,15 +77,23 @@ public final class SettledSums {
     private static final class Walk {
         final Node sum;
         final List<Node> roots;
+        final List<NoiseSpec> specs;
         final List<BlendedSpec> blended;
         final Map<Node, Boolean> holds = new IdentityHashMap<>();
         final Map<Node, Iv> memo = new IdentityHashMap<>();
         double k;
 
-        Walk(Node sum, List<Node> roots, List<BlendedSpec> blended) {
+        Walk(Node sum, List<Node> roots, List<NoiseSpec> specs, List<BlendedSpec> blended) {
             this.sum = sum;
             this.roots = roots;
+            this.specs = specs;
             this.blended = blended;
+        }
+
+        /** A noise between its own bounds ({@link NoiseSpec#bound}), about half of vanilla's, times {@code factor}. */
+        private Iv noise(Node n, int spec, double factor) {
+            double bound = specs.get(spec).bound() * factor;
+            return bounded(n, -bound, bound);
         }
 
         /** The smallest {@code K} for which no root depends on the sum, or NaN when even a huge one does not settle them. */
@@ -250,12 +259,12 @@ public final class SettledSums {
                     yield new Iv(x.dep || in.dep || out.dep, Math.min(in.lo, out.lo), Math.max(in.hi, out.hi));
                 }
                 case Node.YGradient y -> new Iv(false, y.min(), y.max());
-                // vanilla's own bounds of the noises, which its MIN/MAX short cuts rely on too
-                case Node.Noise x -> bounded(n, x.min(), x.max());
-                case Node.ShiftedNoise x -> bounded(n, x.min(), x.max());
-                case Node.Shift x -> bounded(n, x.min(), x.max());
-                case Node.ShiftA x -> bounded(n, x.min(), x.max());
-                case Node.ShiftB x -> bounded(n, x.min(), x.max());
+                case Node.Noise x -> noise(n, x.spec(), 1.0);
+                case Node.ShiftedNoise x -> noise(n, x.spec(), 1.0);
+                case Node.Shift x -> noise(n, x.spec(), 4.0);
+                case Node.ShiftA x -> noise(n, x.spec(), 4.0);
+                case Node.ShiftB x -> noise(n, x.spec(), 4.0);
+                // vanilla's own bounds, which its MIN/MAX short cuts rely on too
                 case Node.Weird x -> bounded(n, x.min(), x.max());
                 case Node.Blended x -> new Iv(false, -blended.get(x.spec()).bound(), blended.get(x.spec()).bound());
                 // computed in the reals from the control points, and the float evaluation can land a float ulp outside

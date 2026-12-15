@@ -222,6 +222,10 @@ public final class ClEmitter {
         this.hoist = hoist;
         this.specs = specs;
         this.blendedSpecs = blendedSpecs;
+        // the octaves a world leaves out are decided before the code and the tables are made from them (TerrainDetail)
+        for (BlendedSpec b : blendedSpecs) {
+            b.resolve();
+        }
         for (int i = 0; i < rootMarkers.size(); i++) {
             roots.add(rootMarkers.get(i).child());
             lerpIndex.put(rootMarkers.get(i), i);
@@ -2689,9 +2693,9 @@ public final class ClEmitter {
         if (!exactPow2) {
             throw new Unsupported("a noise octave's input factor is not a float");
         }
-        // |improved noise| < 1.04: the limit noises of blended noise are bounded by 1.1 * (2^16 - 1) / 512
+        // a smeared octave stays within FusedNoise.SMEARED_BOUND (1.5377), so a limit sum within 1.5377 * (2^16 - 1) / 512 = 196.8
         return """
-            #define BL_LIM 141.0f
+            #define BL_LIM 198.0f
             /* one lattice coordinate of an octave: vanilla's wrap(x * f) + offset (in double) as float-float, its cell and fraction; the noise is
                continuous across cells, so a cell other than vanilla's (a coordinate within its error of an integer) only moves the point by that
                error, which the caller bounds; a coordinate within its error of the wrap's step (vanilla's own discontinuity) marks the cell */

@@ -24,4 +24,13 @@ public abstract class ColumnProgram extends CompiledProgram {
 
     public abstract void fillColumn(DensityFunction.FunctionContext ctx, double[] scratch, double[][] out,
                                     int blockX, int blockZ, int cellNoiseMinY, int cellHeight, int cellCountY);
+
+    /**
+     * {@link #fillColumn} for another stretch of the column the last {@code fillColumn} on {@code scratch} started: the column's own
+     * values are kept. Only programs compiled for a gate's roots have it ({@code SparseCorners}).
+     */
+    public void fillMore(DensityFunction.FunctionContext ctx, double[] scratch, double[][] out,
+                         int blockX, int blockZ, int cellNoiseMinY, int cellHeight, int cellCountY) {
+        throw new UnsupportedOperationException("not a gate's program");
+    }
 }

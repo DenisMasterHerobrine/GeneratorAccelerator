@@ -15,7 +15,8 @@ import java.util.concurrent.atomic.LongAdder;
  * polynomial, {@code lerp(sz, lerp(sy, lerp(sx, d0, d1), lerp(sx, d2, d3)), lerp(sy, lerp(sx, d4, d5), lerp(sx, d6, d7)))} with
  * each corner's {@code d} linear in the fractions. The fractions and their smoothsteps are intervals, each {@code d} is an
  * interval, and {@code lerp(t, a, b) = a + t * (b - a)} is multilinear in {@code (t, a, b)}, so its range over a box lies at
- * the box's corners. An octave whose inputs span more than two lattice cells on an axis keeps the octave's own bound, 2.
+ * the box's corners. An octave whose inputs span more than two lattice cells on an axis keeps the octave's own bound
+ * ({@link FusedNoise#BOUND}).
  *
  * <p>Soundness in floating point. Every input the kernel computes for a block of the cell, {@code wrap(x * f) + xo}, is
  * monotone in the block coordinate (each operation rounds monotonically and {@code wrap} is the identity below
@@ -111,9 +112,9 @@ public final class NoiseBounds {
             double olo;
             double ohi;
             if (ix1 - ix0 > 1 || iy1 - iy0 > 1 || iz1 - iz0 > 1) {
-                // a fine octave: every gradient term is within 2, and the lerps are convex
-                olo = -2.0;
-                ohi = 2.0;
+                // a fine octave: the kernel's own bound
+                olo = -FusedNoise.BOUND;
+                ohi = FusedNoise.BOUND;
                 OCTAVES_WIDE.increment();
             } else {
                 olo = Double.POSITIVE_INFINITY;

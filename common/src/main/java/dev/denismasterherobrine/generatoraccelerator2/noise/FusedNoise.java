@@ -13,6 +13,21 @@ package dev.denismasterherobrine.generatoraccelerator2.noise;
 public final class FusedNoise {
     private FusedNoise() {}
 
+    /**
+     * A bound of {@link #noise}'s magnitude. Each gradient has two components of -1 or 1 and one of 0, so a corner's term is at most
+     * the sum of the two largest distances to that corner. The fade weights are a probability over the eight corners, independent per
+     * axis: at fraction {@code t} the near corner (distance {@code t}) has weight {@code 1 - fade(t)}. The noise is therefore at most
+     * the expected sum of the two largest of three independent distances. Its largest value over all fractions is below 1.0409
+     * ({@code noise/PerlinEnvelopeTest} bounds it over bins of 1/256, rounding outward). The usual bound of 2 is twice that.
+     */
+    public static final double BOUND = 1.0409;
+    /**
+     * A bound of {@link #noiseY}'s magnitude where the smear keeps the y distance of both corners within 1. The fade then no longer
+     * follows the y distance, so the y distance counts as 1 and the larger of the x and z distances is added:
+     * below 1.5377 over bins of 1/256 ({@code noise/PerlinEnvelopeTest}).
+     */
+    public static final double SMEARED_BOUND = 1.5377;
+
     /** {@code (double) 1.0E-7F}, exactly the constant vanilla adds in the y-clamp path. */
     private static final double SHIFT_UP_EPSILON = (double) 1.0E-7F;
     private static final double ROUND_OFF = 3.3554432E7;

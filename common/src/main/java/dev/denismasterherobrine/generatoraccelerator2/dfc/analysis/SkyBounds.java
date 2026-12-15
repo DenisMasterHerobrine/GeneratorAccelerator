@@ -84,7 +84,7 @@ public final class SkyBounds {
         if (read.length == 0) {
             return new Result(null, "the final density reads no interpolated root");
         }
-        Builder b = new Builder(blended);
+        Builder b = new Builder(specs, blended);
         Op[] roots = new Op[rootMarkers.size()];
         for (int r : read) {
             if (r < 0 || r >= roots.length) {
@@ -121,10 +121,19 @@ public final class SkyBounds {
     }
 
     private static final class Builder {
+        final List<NoiseSpec> specs;
         final List<BlendedSpec> blended;
 
-        Builder(List<BlendedSpec> blended) {
+        Builder(List<NoiseSpec> specs, List<BlendedSpec> blended) {
+            this.specs = specs;
             this.blended = blended;
+        }
+
+        /** The noise's own bound ({@link NoiseSpec#bound}), about half of vanilla's, times {@code factor}. */
+        @Nullable
+        private Op noise(int spec, double factor) {
+            double bound = specs.get(spec).bound() * factor;
+            return bounded(-bound, bound);
         }
 
         final CoordDeps deps = new CoordDeps(true);
@@ -186,10 +195,11 @@ public final class SkyBounds {
                     yield out == null ? null : new Range(x, r.minInclusive(), r.maxExclusive(), in, out);
                 }
                 case Node.YGradient y -> new YGrad(y.fromY(), y.toY(), y.fromValue(), y.toValue());
-                // vanilla's own bounds of the y-dependent leaves, which its MIN/MAX short cuts rely on too
-                case Node.Noise x -> bounded(x.min(), x.max());
-                case Node.ShiftedNoise x -> bounded(x.min(), x.max());
-                case Node.Shift x -> bounded(x.min(), x.max());
+                // the y-dependent noises between their own bounds
+                case Node.Noise x -> noise(x.spec(), 1.0);
+                case Node.ShiftedNoise x -> noise(x.spec(), 1.0);
+                case Node.Shift x -> noise(x.spec(), 4.0);
+                // vanilla's own bounds, which its MIN/MAX short cuts rely on too
                 case Node.Weird x -> bounded(x.min(), x.max());
                 // vanilla's bound of the old blended noise is far too wide to decide anything
                 case Node.Blended x -> bounded(-blended.get(x.spec()).bound(), blended.get(x.spec()).bound());

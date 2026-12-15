@@ -31,7 +31,7 @@ import javax.annotation.Nullable;
  * covered by the bounds vanilla computes for it, widened by two ulps on each side.
  *
  * <p>Noise leaves evaluated per block (datapack terrain: Terralith's caves, Tectonic's ridges) are first bounded by the
- * noise's own maximum, as vanilla's MIN/MAX short cuts bound them. That rarely bounds a cell away from zero. A cell that
+ * noise's own bound ({@link NoiseSpec#bound}). That rarely bounds a cell away from zero. A cell that
  * stays mixed is then bounded again with each noise bounded over the cell itself ({@link NoiseBounds}), when the tree
  * has such leaves. The second pass costs about as much as a few blocks of the per-block fill, so it is kept only while it
  * decides cells: after 4096 tries with fewer than 2% decided it pauses for 32768 mixed cells ({@link Gate}).
@@ -41,6 +41,11 @@ public final class CellBounds {
     public static final int MIXED = 0;
     public static final int SKY = 1;
     public static final int SOLID = 2;
+    /**
+     * No block of the cell is solid by the bounds, but the aquifer may keep fluid in it. The noise fill asks the aquifer per block
+     * and fills the cell's densities only if the aquifer needs their values ({@code FastFill}). Never an answer of {@link #classify}.
+     */
+    public static final int NONPOSITIVE = 3;
 
     /** Not final so a bench can compare both ways. */
     public static boolean TIGHT = !"false".equals(System.getProperty("generatoraccelerator2.dfc.noiseBounds"));
@@ -110,6 +115,22 @@ public final class CellBounds {
     /** The bounds of the last {@link #classify}, for diagnostics. */
     public double lastLo;
     public double lastHi;
+    /** The minimum or maximum whose operands' bounds are compared for {@link #firstOperandWins}, or null ({@link CellVariants}). */
+    @Nullable private Node.Ap2 variantNode;
+    private boolean firstWins;
+
+    /** Watches {@code node} from now on. Set on the template's prototype before any binding takes a copy. */
+    public void watch(Node.Ap2 node) {
+        this.variantNode = node;
+    }
+
+    /**
+     * Whether the last {@link #classify} proved that the watched node's first operand wins at every block of the cell: strictly
+     * below the second for a minimum, strictly above for a maximum. A bound that is NaN proves nothing.
+     */
+    public boolean firstOperandWins() {
+        return firstWins;
+    }
 
     private CellBounds(Node root, Map<Node.Marker, Integer> lerpIndex, NoiseSpec[] specs, boolean hasNoise, Gate gate) {
         this.root = root;
@@ -171,7 +192,9 @@ public final class CellBounds {
 
     /** An instance of the same tree for one chunk binding (one thread at a time). */
     public CellBounds fresh() {
-        return new CellBounds(root, lerpIndex, specs, hasNoise, gate);
+        CellBounds copy = new CellBounds(root, lerpIndex, specs, hasNoise, gate);
+        copy.variantNode = variantNode;
+        return copy;
     }
 
     /** Whether the tree has noise leaves the second pass could tighten. */
@@ -257,6 +280,7 @@ public final class CellBounds {
         this.z1 = z0 + w - 1;
         this.blenderEmpty = blenderEmpty;
         this.tight = false;
+        this.firstWins = false;
         int cls = pass();
         if (cls == MIXED && TIGHT && hasNoise && gate.allows()) {
             this.tight = true;
@@ -368,6 +392,10 @@ public final class CellBounds {
                 if (!eval(a.b())) {
                     return false;
                 }
+                if (a == variantNode) {
+                    // strict, so the two operands differ at every block and the order of a signed zero never matters
+                    firstWins = a.type() == Node.Ap2Type.MIN ? ahi < lo : alo > hi;
+                }
                 switch (a.type()) {
                     case ADD -> set(alo + lo, ahi + hi);
                     case MUL -> mul(alo, ahi, lo, hi);
@@ -430,12 +458,12 @@ public final class CellBounds {
                 // noise.getValue(blockX * xzScale, blockY * yScale, blockZ * xzScale)
                 if (!tight || !noiseOver(x.spec(), scaled(x0, x1, x.xzScale()), ilo, ihi, scaled(y0, y1, x.yScale()), ilo, ihi,
                     scaled(z0, z1, x.xzScale()), ilo, ihi, 1.0)) {
-                    set(-x.max(), x.max());
+                    noiseBound(x.spec(), 1.0);
                 }
             }
             case Node.ShiftedNoise x -> {
                 if (!tight) {
-                    set(-x.max(), x.max());
+                    noiseBound(x.spec(), 1.0);
                 } else {
                     // noise.getValue(blockX * xzScale + shiftX, blockY * yScale + shiftY, blockZ * xzScale + shiftZ)
                     if (!eval(x.shiftX())) {
@@ -457,26 +485,26 @@ public final class CellBounds {
                     scaled(z0, z1, x.xzScale());
                     double zl = ilo + szl, zh = ihi + szh;
                     if (!noiseOver(x.spec(), 0, xl, xh, 0, yl, yh, 0, zl, zh, 1.0)) {
-                        set(-x.max(), x.max());
+                        noiseBound(x.spec(), 1.0);
                     }
                 }
             }
             case Node.ShiftA x -> {
                 // noise.getValue(blockX * 0.25, 0.0, blockZ * 0.25) * 4.0
                 if (!tight || !noiseOver(x.spec(), scaled(x0, x1, 0.25), ilo, ihi, 0, 0.0, 0.0, scaled(z0, z1, 0.25), ilo, ihi, 4.0)) {
-                    set(-x.max(), x.max());
+                    noiseBound(x.spec(), 4.0);
                 }
             }
             case Node.ShiftB x -> {
                 // noise.getValue(blockZ * 0.25, blockX * 0.25, 0.0) * 4.0
                 if (!tight || !noiseOver(x.spec(), scaled(z0, z1, 0.25), ilo, ihi, scaled(x0, x1, 0.25), ilo, ihi, 0, 0.0, 0.0, 4.0)) {
-                    set(-x.max(), x.max());
+                    noiseBound(x.spec(), 4.0);
                 }
             }
             case Node.Shift x -> {
                 // noise.getValue(blockX * 0.25, blockY * 0.25, blockZ * 0.25) * 4.0
                 if (!tight || !noiseOver(x.spec(), scaled(x0, x1, 0.25), ilo, ihi, scaled(y0, y1, 0.25), ilo, ihi, scaled(z0, z1, 0.25), ilo, ihi, 4.0)) {
-                    set(-x.max(), x.max());
+                    noiseBound(x.spec(), 4.0);
                 }
             }
             case Node.Weird x -> set(x.min(), x.max());
@@ -656,6 +684,12 @@ public final class CellBounds {
     private void set(double lo, double hi) {
         this.lo = lo;
         this.hi = hi;
+    }
+
+    /** A noise leaf between its own bounds ({@link NoiseSpec#bound}), about half of vanilla's, times {@code factor}. */
+    private void noiseBound(int spec, double factor) {
+        double bound = specs[spec].bound() * factor;
+        set(-bound, bound);
     }
 
     private void mul(double alo, double ahi, double blo, double bhi) {

@@ -33,6 +33,8 @@ public final class AquiferFastPath {
 
     /** Returned by the hook when the original method must run. */
     public static final Object FALLBACK = new Object();
+    /** The answer of a block asked without its density ({@code Ga2Aquifer.ga2$substanceBelowZero}) when the aquifer needs the density's value. */
+    public static final Object NEEDS_DENSITY = new Object();
 
     /** Router fields a status computation evaluates. The last field is evaluated through NoiseChunk.preliminarySurfaceLevel. */
     public static final String[] STATUS_FIELDS = {
@@ -46,6 +48,59 @@ public final class AquiferFastPath {
      * that are not classified. Tests toggle it.
      */
     public static boolean AIR_BOXES = !"false".equals(System.getProperty("generatoraccelerator2.aquifer.airBoxes"));
+
+    /**
+     * {@code -Dgeneratoraccelerator2.aquifer.sitePairs=false} turns off the second pass of a box's decision, which compares the
+     * neighbourhood's cells pair by pair. Tests toggle it.
+     */
+    public static boolean SITE_PAIRS = !"false".equals(System.getProperty("generatoraccelerator2.aquifer.sitePairs"));
+    /** Boxes the first pass sent to the search and the second pass decided again, and those it then answered. */
+    public static final LongAdder PAIR_TRIED = new LongAdder();
+    public static final LongAdder PAIR_WON = new LongAdder();
+    public static final PairGate PAIR_GATE = new PairGate();
+
+    /**
+     * Whether the second pass pays for itself. It costs about as much as searching a few blocks, and it helps only where the cells
+     * it leaves out were the ones in the way. After 2048 tries with under 5% answered it pauses for 65536 boxes. The counts are
+     * shared by every aquifer and updated without a lock. A lost update only shifts a window.
+     */
+    public static final class PairGate {
+        private static final int WINDOW = 2048;
+        private static final int PAUSE = 65536;
+        private int tried;
+        private int won;
+        private int paused;
+        private volatile boolean off;
+
+        public boolean allows() {
+            if (!off) {
+                return true;
+            }
+            if (++paused >= PAUSE) {
+                paused = 0;
+                tried = 0;
+                won = 0;
+                off = false;
+                return true;
+            }
+            return false;
+        }
+
+        public void record(boolean win) {
+            PAIR_TRIED.increment();
+            if (win) {
+                PAIR_WON.increment();
+                won++;
+            }
+            if (++tried >= WINDOW) {
+                if (won * 20 < tried) {
+                    off = true;
+                }
+                tried = 0;
+                won = 0;
+            }
+        }
+    }
 
     /** {@code -Dgeneratoraccelerator2.aquifer.columns=false} keeps such routers in plain search mode. */
     private static final boolean COLUMNS_ENABLED = !"false".equals(System.getProperty("generatoraccelerator2.aquifer.columns"));
@@ -162,12 +217,15 @@ public final class AquiferFastPath {
         CELLS_CONFLICT.reset();
         BOX_AIR.reset();
         BOX_BLOCKS.reset();
+        PAIR_TRIED.reset();
+        PAIR_WON.reset();
     }
 
     public static String statsLine() {
         return "solid " + SOLID.sum() + ", lava " + LAVA.sum() + ", uniform " + UNIFORM.sum() + ", above fluids " + ABOVE_FLUIDS.sum()
             + ", searched " + SEARCHED.sum() + ", fallback " + FALLBACKS.sum() + ", lazy flags resolved " + LAZY_FLAGS.sum()
             + ", late classified " + LATE_CLASSIFIED.sum() + ", classified ahead " + AHEAD_CLASSIFIED.sum()
-            + ", aquifers checked for column caches " + CELLS_CHECKED.sum() + " (" + CELLS_CONFLICT.sum() + " kept vanilla's order)" + ", air cell parts from known statuses " + BOX_AIR.sum() + ", blocks from known statuses " + BOX_BLOCKS.sum();
+            + ", aquifers checked for column caches " + CELLS_CHECKED.sum() + " (" + CELLS_CONFLICT.sum() + " kept vanilla's order)" + ", air cell parts from known statuses " + BOX_AIR.sum() + ", blocks from known statuses " + BOX_BLOCKS.sum()
+            + ", boxes compared cell by cell " + PAIR_TRIED.sum() + " (" + PAIR_WON.sum() + " answered)";
     }
 }
