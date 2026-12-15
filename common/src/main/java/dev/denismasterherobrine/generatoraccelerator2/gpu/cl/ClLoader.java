@@ -1,5 +1,6 @@
 package dev.denismasterherobrine.generatoraccelerator2.gpu.cl;
 
+import dev.denismasterherobrine.generatoraccelerator2.scheduling.ThreadPriorities;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -133,7 +134,8 @@ public final class ClLoader {
         Path jvm = Path.of(System.getProperty("java.home"), "bin", windows ? "javaw.exe" : "java");
         String cp = String.join(File.pathSeparator, classes.toString(), core.toString(), opencl.toString());
         return List.of(jvm.toString(), "-XX:+IgnoreUnrecognizedVMOptions", "-Xmx64m", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-Djava.awt.headless=true",
-            "-Dorg.lwjgl.librarypath=" + nativeDir, "-cp", cp, worker);
+            "-Dorg.lwjgl.librarypath=" + nativeDir,
+            "-Dgeneratoraccelerator2.buildPriority=" + ThreadPriorities.gpuBuild(), "-cp", cp, worker);
     }
 
     /** Copies a bundled jar out of GA2's jar, once per content. The file is replaced when its size or contents differ. */

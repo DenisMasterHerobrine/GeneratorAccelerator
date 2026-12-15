@@ -125,6 +125,16 @@ public final class HookTargets {
      */
     public static final String SUPPLEMENTARIES_BARNACLES = "supplementaries.barnacles";
     /**
+     * Oh The Biomes We've Gone's {@code ArchStructure.generate}. GA2 walks an arch's balls inside the piece's box only
+     * ({@code compat.biomeswevegone.ArchShape}). Any change to the method keeps the mod's own loop.
+     */
+    public static final String BWG_ARCHES = "biomeswevegone.arches";
+    /**
+     * Oh The Biomes We've Gone's {@code ArchPiece.postProcess} and vanilla's {@code StructureStart.placeInChunk}. Several chunks place
+     * one arch at the same time ({@code structure.PlacementLocks}). Any change to either method keeps one chunk at a time.
+     */
+    public static final String BWG_ARCH_PLACEMENT = "biomeswevegone.archPlacement";
+    /**
      * {@code StructureTemplateManager.get}'s call of {@code computeIfAbsent}. A loaded template is answered by {@code get}, without the
      * map's lock, and a template loads under a lock of its own id ({@code structure.TemplateLoads}). Any change to the call keeps it.
      */

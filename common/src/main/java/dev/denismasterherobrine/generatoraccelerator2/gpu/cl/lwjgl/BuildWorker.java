@@ -29,9 +29,9 @@ public final class BuildWorker {
         String options = Files.readString(Path.of(args[3]), StandardCharsets.UTF_8);
         String source = Files.readString(Path.of(args[4]), StandardCharsets.UTF_8);
         Path out = Path.of(args[5]);
-        // The driver builds on this thread. Above normal, as the game's prepare thread is (gpu.Gpu). With every processor busy, builds
-        // at normal priority took about 1.5 times as long.
-        Thread.currentThread().setPriority(Thread.NORM_PRIORITY + 3);
+        // The driver builds on this thread. It gets the priority of the game's prepare thread (gpu.Gpu), which the
+        // game passes (ClLoader).
+        Thread.currentThread().setPriority(Integer.getInteger("generatoraccelerator2.buildPriority", Thread.NORM_PRIORITY));
         try (MemoryStack stack = MemoryStack.stackPush()) {
             long[] found = find(stack, platformName, deviceName, index);
             if (found == null) {

@@ -108,7 +108,7 @@ public final class ParallelSteps {
         StepHandlers.Frame frame = new StepHandlers.Frame(ctx, step, cache, chunk, level, region);
         SURFACE_ASYNC.increment();
         SURFACE_TAKEN.increment();
-        return CompletableFuture.supplyAsync(Util.wrapThreadWithTaskName("wgen_surface", () -> {
+        return onceSurfaceIsIn(chunk, Util.wrapThreadWithTaskName("wgen_surface", () -> {
             run(() -> {
                 StepHandlers.run(handlers, frame, false);
                 StepThreads.withBlender(blender, () -> generator.buildSurface(region, structures, randomState, chunk));
@@ -116,6 +116,19 @@ public final class ParallelSteps {
             }, step, chunk, generator);
             return chunk;
         }), StepLane.executor(StepLane.level(cache, chunk)));
+    }
+
+    /**
+     * Runs a SURFACE step's body on {@code executor}. The GPU's surface may still be on its way. The body then runs once the surface is
+     * in (or the wait for it is over), instead of a worker waiting for it.
+     */
+    private static CompletableFuture<ChunkAccess> onceSurfaceIsIn(ChunkAccess chunk, Supplier<ChunkAccess> body, Executor executor) {
+        CompletableFuture<Void> gpu = GpuSurfaceJob.whenReady(chunk);
+        if (gpu != null) {
+            SURFACE_DEFERRED.increment();
+            return gpu.thenApplyAsync(v -> body.get(), executor);
+        }
+        return CompletableFuture.supplyAsync(body, executor);
     }
 
     /**
@@ -151,15 +164,7 @@ public final class ParallelSteps {
             run(work, step, chunk, generator);
             return chunk;
         });
-        Executor executor = StepLane.executor(StepLane.level(cache, chunk));
-        // the GPU's surface may still be on its way. The step then runs once the surface is in (or the wait for it is over),
-        // instead of a worker waiting for it
-        CompletableFuture<Void> gpu = GpuSurfaceJob.whenReady(chunk);
-        if (gpu != null) {
-            SURFACE_DEFERRED.increment();
-            return gpu.thenApplyAsync(v -> body.get(), executor);
-        }
-        return CompletableFuture.supplyAsync(body, executor);
+        return onceSurfaceIsIn(chunk, body, StepLane.executor(StepLane.level(cache, chunk)));
     }
 
     /** SURFACE steps run once the GPU's surface was in, rather than waiting for it on a worker. */

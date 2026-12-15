@@ -19,6 +19,7 @@ public final class SchedulingConfig {
     public static final ConfigSpec.BooleanValue PARALLEL_LIGHT_INIT;
     public static final ConfigSpec.IntValue FEATURES_GUARD_RADIUS;
     public static final ConfigSpec.BooleanValue DEDICATED_MAILBOX_THREADS;
+    public static final ConfigSpec.ConfigValue<String> THREAD_PRIORITIES;
     public static final ConfigSpec.BooleanValue STEADY_LIGHT_UPDATES;
     public static final ConfigSpec.IntValue CHUNKY_IN_FLIGHT;
     public static final ConfigSpec.IntValue CHUNKY_KEPT_CHUNKS;
@@ -44,6 +45,13 @@ public final class SchedulingConfig {
         DEDICATED_MAILBOX_THREADS = b.comment("Run each dimension's chunk task sorter, worldgen mailbox and light engine on their own threads instead of the shared",
             "worker pool, where they would wait behind the parallel steps (light then only runs once the pool runs dry). Applies to",
             "dimensions loaded after the change. Ignored while Moonrise or C2ME runs the chunk system.").define("dedicatedMailboxThreads", true);
+        THREAD_PRIORITIES = b.comment("The priorities of GA2's own threads.",
+            "balanced: the threads every chunk waits for (chunk scheduling, light, chunk packets) run above world generation, but",
+            "never above the thread that starts them. Background searches run below it. GPU program builds run at normal priority.",
+            "high: GPU program builds and the client's visibility graph are raised too. The first GPU start is faster, but the",
+            "system may respond slower during it.",
+            "off: every thread runs at normal priority.",
+            "On Linux, Java ignores thread priorities by default. Needs a restart.").define("threadPriorities", "balanced");
         STEADY_LIGHT_UPDATES = b.comment("Schedule light updates whenever the main thread polls for tasks. Vanilla skips them while the distance manager is",
             "busy, which during heavy generation means light only catches up after generation stops, holding finished chunks back.").define("steadyLightUpdates", true);
         CHUNKY_IN_FLIGHT = b.comment("How many chunks Chunky may request at once (its chunky.maxWorkingCount, 50 by default). A chunk spends most of its",
@@ -73,6 +81,15 @@ public final class SchedulingConfig {
     public static boolean parallelLightInit() { return get(PARALLEL_LIGHT_INIT, true); }
     public static boolean dedicatedMailboxThreads() { return get(DEDICATED_MAILBOX_THREADS, true); }
     public static boolean steadyLightUpdates() { return get(STEADY_LIGHT_UPDATES, true); }
+
+    /** The {@code threadPriorities} setting as written in the file. */
+    public static String threadPriorities() {
+        try {
+            return SPEC.isLoaded() ? THREAD_PRIORITIES.get() : THREAD_PRIORITIES.getDefault();
+        } catch (RuntimeException e) {
+            return THREAD_PRIORITIES.getDefault();
+        }
+    }
 
     public static int featuresGuardRadius() {
         try {

@@ -225,6 +225,14 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
             new FeatureHook(HookTargets.SUPPLEMENTARIES_BARNACLES, List.of("place")))),
         Map.entry("BarnaclesBlockInspectMixin", List.of(
             new FeatureHook(HookTargets.SUPPLEMENTARIES_BARNACLES, List.of("isValidStateForPlacement", "canBeAttachTo"), MergedMethods.Mode.BYPASS))),
+        // Oh The Biomes We've Gone's arches (compat/biomeswevegone). GA2's callback takes generate over. Chunks place one arch at
+        // the same time while nobody changes how a start or an arch piece is placed (structure.PlacementLocks).
+        Map.entry("ArchStructureMixin", List.of(
+            new FeatureHook(HookTargets.BWG_ARCHES, List.of("generate"), MergedMethods.Mode.BYPASS))),
+        Map.entry("ArchPieceInspectMixin", List.of(
+            new FeatureHook(HookTargets.BWG_ARCH_PLACEMENT, List.of("postProcess"), MergedMethods.Mode.BYPASS))),
+        Map.entry("StructureStartMixin", List.of(
+            new FeatureHook(HookTargets.BWG_ARCH_PLACEMENT, List.of("placeInChunk"), MergedMethods.Mode.BYPASS))),
         // the template loads (structure.TemplateLoads). GA2 wraps the repository's computeIfAbsent in get. Any other change there counts.
         Map.entry("StructureTemplateLoadsMixin", List.of(
             new FeatureHook(HookTargets.STRUCTURE_TEMPLATE_LOADS, List.of("get(Lnet/minecraft/resources/ResourceLocation;)Ljava/util/Optional;"),

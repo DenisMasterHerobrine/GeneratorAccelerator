@@ -1,6 +1,7 @@
 package dev.denismasterherobrine.generatoraccelerator2.compat;
 
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
+import dev.denismasterherobrine.generatoraccelerator2.compat.biomeswevegone.BiomesWeveGoneMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lithostitched.LithostitchedMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lootr.LootrMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.spelunkery.SpelunkeryMixins;
@@ -66,6 +67,15 @@ public final class CompatMixinPlugin implements IMixinConfigPlugin {
         if (active && SupplementariesMixins.MIXINS.contains(mixinClassName)) {
             // the barnacle search relies on the code it was written against
             return SupplementariesMixins.codeKnown();
+        }
+        if (active && mixinClassName.equals(BiomesWeveGoneMixins.ARCH_STRUCTURE_MIXIN)) {
+            return BiomesWeveGoneMixins.archShapeKnown();
+        }
+        if (active && mixinClassName.equals(BiomesWeveGoneMixins.ARCH_PIECE_MIXIN)) {
+            return BiomesWeveGoneMixins.archPlacementKnown();
+        }
+        if (active && mixinClassName.equals(TerraBlenderMixins.BIOME_LIST_MIXIN)) {
+            return TerraBlenderMixins.biomeListKnown();
         }
         if (active && LootrMixins.TICKER_MIXINS.contains(mixinClassName)) {
             // GA2's entry set relies on the converter's shape. Lootr 1.11 has another converter under the same name

@@ -18,6 +18,7 @@ import dev.denismasterherobrine.generatoraccelerator2.platform.Names;
 import dev.denismasterherobrine.generatoraccelerator2.platform.Platform;
 import dev.denismasterherobrine.generatoraccelerator2.scheduling.JvmStalls;
 import dev.denismasterherobrine.generatoraccelerator2.scheduling.ParallelSteps;
+import dev.denismasterherobrine.generatoraccelerator2.scheduling.ThreadPriorities;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -69,7 +70,9 @@ public final class Gpu {
         t.setDaemon(true);
         // The driver compiles on this thread while every worker generates chunks on the CPU. At the lowest priority, a cold build
         // took two to three times as long under load (36-39 s instead of about 15 s for vanilla).
-        t.setPriority(Thread.NORM_PRIORITY + 3);
+        // Normal priority takes about 1.5 times as long as 8, once per program, and leaves the processor to the game. threadPriorities
+        // on high builds at 8.
+        t.setPriority(ThreadPriorities.gpuBuild());
         return t;
     });
 

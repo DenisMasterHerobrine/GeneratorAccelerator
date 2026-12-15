@@ -65,6 +65,7 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.winterly.WinterlyFe
 import dev.denismasterherobrine.generatoraccelerator2.compat.winterly.WinterlyMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.structurify.StructurifyMixins;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.Compat;
+import dev.denismasterherobrine.generatoraccelerator2.structure.PlacementLocks;
 
 /**
  * Sets up the runtime side of GA2's compat with other worldgen mods, one {@code compat/<modid>} package each, at mod
@@ -96,6 +97,9 @@ public final class CompatModules {
             BiomesWeveGoneSurface.register();
             BiomesWeveGoneRules.register();
             BiomesWeveGoneTerrain.register();
+            if (BiomesWeveGoneMixins.archPlacementKnown()) {
+                PlacementLocks.register(BiomesWeveGoneMixins.ARCH_STRUCTURE, BiomesWeveGoneMixins.ARCH_PIECE, HookTargets.BWG_ARCH_PLACEMENT);
+            }
         }
         if (Compat.isLoaded(VanillaBackportRules.MOD_ID)) {
             VanillaBackportRules.register();

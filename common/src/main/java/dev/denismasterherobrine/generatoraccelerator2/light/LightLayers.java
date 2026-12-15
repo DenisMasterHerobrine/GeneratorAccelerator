@@ -2,6 +2,7 @@ package dev.denismasterherobrine.generatoraccelerator2.light;
 
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
+import dev.denismasterherobrine.generatoraccelerator2.scheduling.ThreadPriorities;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -80,7 +81,7 @@ public final class LightLayers {
             this.thread = new Thread(this, "GA2 Light Lane #" + LANES.incrementAndGet());
             this.thread.setDaemon(true);
             // as the light helpers: at the light thread's level, never above the thread that starts it
-            this.thread.setPriority(Math.min(Thread.NORM_PRIORITY + 2, Thread.currentThread().getPriority()));
+            this.thread.setPriority(ThreadPriorities.pipeline());
             this.thread.setUncaughtExceptionHandler((t, e) -> LOGGER.error("uncaught exception on {}", t.getName(), e));
             this.thread.start();
         }

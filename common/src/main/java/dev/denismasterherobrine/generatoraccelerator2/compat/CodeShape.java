@@ -5,8 +5,11 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FieldInsnNode;
@@ -80,9 +83,24 @@ public final class CodeShape {
         return found;
     }
 
-    /** True when the class declares a method of that name (any descriptor). */
+    /** True when the class declares a method of that name, its own or Mojang's (any descriptor). */
     public static boolean declares(ClassNode node, String name) {
-        return node != null && node.methods.stream().anyMatch(m -> m.name.equals(name));
+        return node != null && node.methods.stream().anyMatch(m -> m.name.equals(name) || Names.mojangMethod(m.name).equals(name));
+    }
+
+    /** A method that a fast path relies on, with the fingerprints of the versions that were reviewed. */
+    public record Known(String owner, String method, Set<String> fingerprints) {}
+
+    /** The first of {@code methods} whose code was not reviewed, as "class.method (its fingerprint)", or null when all were. */
+    public static String firstUnknown(List<Known> methods) {
+        Map<String, ClassNode> nodes = new HashMap<>();
+        for (Known k : methods) {
+            String got = fingerprint(method(nodes.computeIfAbsent(k.owner(), CodeShape::classNode), k.method(), null));
+            if (!k.fingerprints().contains(got)) {
+                return k.owner() + "." + k.method() + " (" + got + ")";
+            }
+        }
+        return null;
     }
 
     /** The method's fingerprint: 16 hex digits of a SHA-256 over its instructions and handlers. "missing" for null. */

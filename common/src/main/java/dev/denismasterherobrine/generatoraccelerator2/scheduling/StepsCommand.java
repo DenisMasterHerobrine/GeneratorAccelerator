@@ -11,6 +11,7 @@ import dev.denismasterherobrine.generatoraccelerator2.carver.CarverRunner;
 import dev.denismasterherobrine.generatoraccelerator2.carver.CarvingMaskRelease;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
 import dev.denismasterherobrine.generatoraccelerator2.compat.biolith.BiolithSearch;
+import dev.denismasterherobrine.generatoraccelerator2.compat.biomeswevegone.ArchShape;
 import dev.denismasterherobrine.generatoraccelerator2.compat.blueprint.BlueprintClimate;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lithostitched.LithostitchedInjectors;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lithostitched.LithostitchedRegions;
@@ -35,6 +36,7 @@ import dev.denismasterherobrine.generatoraccelerator2.storage.RegionSync;
 import dev.denismasterherobrine.generatoraccelerator2.storage.SavePrep;
 import dev.denismasterherobrine.generatoraccelerator2.structure.HeightProbes;
 import dev.denismasterherobrine.generatoraccelerator2.structure.JigsawRepeats;
+import dev.denismasterherobrine.generatoraccelerator2.structure.PlacementLocks;
 import dev.denismasterherobrine.generatoraccelerator2.structure.TemplatePlacement;
 import dev.denismasterherobrine.generatoraccelerator2.surface.NoiseBiomeMemo;
 import dev.denismasterherobrine.generatoraccelerator2.surface.SurfaceBuilder;
@@ -152,6 +154,11 @@ public final class StepsCommand {
         if (Barnacles.PLACEMENTS.sum() > 0) {
             send(source, "Supplementaries' barnacles searched once per direction: " + Barnacles.PLACEMENTS.sum()
                 + " placements, rounds left out " + Barnacles.ROUNDS_SKIPPED.sum());
+        }
+        if (ArchShape.BALLS.sum() > 0) {
+            send(source, "Oh The Biomes We've Gone's arches: balls walked inside the piece's box " + ArchShape.BALLS.sum() + " (out of its reach "
+                + ArchShape.OUT_OF_REACH.sum() + "); placements beside another chunk's " + PlacementLocks.UNLOCKED.sum()
+                + (HookTargets.allowed(HookTargets.BWG_ARCH_PLACEMENT) ? "" : " (off: one chunk at a time)"));
         }
         send(source, "random patch tries whose inner feature only reads: " + PatchRepeats.TRIED.sum()
             + ", answered from an earlier try at the same position " + PatchRepeats.SKIPPED.sum()
