@@ -47,5 +47,10 @@
     "fabric-api": "*",
     "minecraft": "~1.21.1",
     "java": ">=21"
+  },
+  "conflicts": {
+    "noisium": "*",
+    "zfastnoise": "*",
+    "smoothchunk": "*"
   }
 }

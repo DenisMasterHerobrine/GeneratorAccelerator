@@ -26,6 +26,28 @@ versionRange = "[1.21.1,1.21.2)"
 ordering = "NONE"
 side = "BOTH"
 
+# Mods that GA2 makes obsolete, or that cause trouble next to it.
+[[dependencies.generatoraccelerator2]]
+modId = "noisium"
+type = "discouraged"
+reason = "Generator Accelerator 2 generates terrain faster by itself and turns all of Noisium off. You can remove Noisium."
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.generatoraccelerator2]]
+modId = "zfastnoise"
+type = "discouraged"
+reason = "Generator Accelerator 2 replaces the terrain part of Fast Noise with its own. The rest of Fast Noise keeps Generator Accelerator 2 from making biomes on the GPU. Remove Fast Noise for the best speed."
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.generatoraccelerator2]]
+modId = "smoothchunk"
+type = "discouraged"
+reason = "With its default settings, Smooth Chunk Save does not save unfinished chunks. Trees and structures can then be cut off at chunk borders. It also unloads chunks slowly, so they can fill the memory during pregeneration. Remove it, or set disableProtoSave to false and chunkUnloadLimit to 200 in config/smoothchunk.json."
+ordering = "NONE"
+side = "BOTH"
+
 # The mod is built for Java 21. Older Java stops the game at load with a clear message.
 [features.generatoraccelerator2]
 javaVersion = "[21,)"

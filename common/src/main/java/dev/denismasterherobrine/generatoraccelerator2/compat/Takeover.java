@@ -45,6 +45,8 @@ public final class Takeover {
     private static final String PROTO_DROPS = "Replaced by GA2's version, which lets the same idle chunks go with less work on the server thread and keeps "
         + "the chunks GA2 holds for Chunky.";
 
+    private static final String ROUTER_MEMO = "Replaced by GA2's version, which sets up each chunk's terrain shape the same way.";
+
     private static final List<Rule> RULES = List.of(
         // C2ME
         new Rule("c2me", "com.ishland.c2me.opts.dfc.mixin.", "Replaced by GA2's compiled terrain shape."),
@@ -89,6 +91,16 @@ public final class Takeover {
             "Replaced by GA2's template loads. Loaded templates are still kept the soft way ModernFix keeps them, so memory use stays the same."),
         new Rule("modernfix", "org.embeddedt.modernfix.common.mixin.perf.worldgen_allocation.ClimateParameterListMixin",
             "Replaced by GA2's exact biome search, which uses the biome tree this tweak delays."),
+        // ModernFix 5.28's flat climate search (beta). Its wrapper of the parameter list's search answers before GA2's callback. The whole
+        // package goes, because its mixins cast the tree and its leaves to each other's interfaces
+        new Rule("modernfix", "org.embeddedt.modernfix.common.mixin.perf.flat_climate_search.", "Replaced by GA2's exact biome search."),
+        // ModernFix 5.28's column cache (beta) hands out a new climate sampler. GA2 finds its compiled program by the sampler the chunk
+        // made, so the program was lost. The program keeps the values of a column itself (dfc.runtime.BoundSampler)
+        new Rule("modernfix", "org.embeddedt.modernfix.common.mixin.perf.climate_column_cache.", "Replaced by GA2's compiled biome climate."),
+        // ModernFix 5.28 remembers what a shared piece of the noise router maps to, as GA2 does (dfc.runtime.MapAllMemo). Its
+        // NoiseChunk mixin stays. Without these two, its visitor only calls vanilla's wrap
+        new Rule("modernfix", "org.embeddedt.modernfix.common.mixin.perf.worldgen_allocation.DensityFunctionsHolderHolderMixin", ROUTER_MEMO),
+        new Rule("modernfix", "org.embeddedt.modernfix.common.mixin.perf.worldgen_allocation.SplineCoordinateMixin", ROUTER_MEMO),
         // ModernFix's release of idle proto chunks. Both mixins go together: the holder's casts the chunk map to the other's interface
         new Rule("modernfix", ModernFixMixins.RELEASE_PROTOCHUNKS_HOLDER, PROTO_DROPS, ProtoDrops::takesOver),
         new Rule("modernfix", ModernFixMixins.RELEASE_PROTOCHUNKS_MAP, PROTO_DROPS, ProtoDrops::takesOver),
@@ -99,8 +111,8 @@ public final class Takeover {
         // Moonrise (not tested): only the biome zoom. GA2 keeps Moonrise's chunk system
         new Rule("moonrise", "ca.spottedleaf.moonrise.mixin.random_ticking.BiomeManagerMixin", "Replaced by GA2's faster biome lookup."),
         // zfastnoise: zfastnoise's noise fill replaces the generator's fill task with its own loop over the NoiseChunk. GA2's
-        // fill (FastFill with its section writes and compiled cells) therefore never ran. zfastnoise's biome fill touches
-        // nothing of GA2's and stays as is.
+        // fill (FastFill with its section writes and compiled cells) therefore never ran. zfastnoise's biome fill stays, and
+        // the GPU's biomes (gpu.biomes) stand down for it.
         new Rule("zfastnoise", "org.codeberg.zenxarch.fastnoise.mixin.perf.noise.", "Replaced by GA2's faster terrain fill."),
         // Noisium (NoisiumForked): Noisium's generator mixin replaces the fill's section writes, and GA2's fill and GPU noise hooks
         // stood down for it. The results are vanilla's either way. Noisium's material rule, biome section fill and cell size caches

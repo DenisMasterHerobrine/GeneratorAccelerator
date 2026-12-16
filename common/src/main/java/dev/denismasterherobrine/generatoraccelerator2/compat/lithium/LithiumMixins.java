@@ -75,6 +75,24 @@ public final class LithiumMixins {
      */
     public static final String BLOCK_TRACKING = "net.caffeinemc.mods.lithium.mixin.util.block_tracking.LevelChunkSectionMixin";
 
+    /**
+     * Lithium's {@code block.fluid.flow}: its own search for the directions a fluid spreads to, with vanilla's result, and a cheaper sign
+     * test. GA2 leaves out the tick of a water or lava source held in by sources of its own fluid and walls ({@code fluid.StillWater}).
+     * Lithium's search also returns sides that hold a source, as vanilla's never does. Vanilla's {@code spreadToSides} then tests every
+     * side again ({@code canSpreadTo}), and a source is not replaced from the side. Nothing spreads there with Lithium either.
+     * A source never asks the hole test below it.
+     */
+    public static final String FLUID_FLOW = "net.caffeinemc.mods.lithium.mixin.block.fluid.flow.FlowingFluidMixin";
+    private static final Set<String> FLUID_FLOW_HANDLERS = Set.of("getSpread", "isSign", KnownMixins.overwrite("canPassThrough"),
+        KnownMixins.overwrite("method_15746"), KnownMixins.overwrite("isWaterHole"), KnownMixins.overwrite("method_15736"));
+
+    /**
+     * Lithium's {@code block.hopper}: a callback at the head of {@code BlockBehaviour.updateShape}. It does nothing except for a hopper
+     * next to a composter, where it drops what the hopper remembers about its neighbours. GA2 only leaves updates out while a chunk is
+     * generated or before its first tick, when no hopper remembers anything.
+     */
+    public static final String SHAPE_UPDATES = "net.caffeinemc.mods.lithium.mixin.block.hopper.BlockBehaviourMixin";
+
     /** The signature GA2's section write calls Lithium's counter callback with (Mojang names). */
     private static final String TRACKER_DESC = "(IIILnet/minecraft/world/level/block/state/BlockState;ZLorg/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable;"
         + "Lnet/minecraft/world/level/block/state/BlockState;)V";
@@ -98,6 +116,8 @@ public final class LithiumMixins {
     private static final String ICE = "Lithium's faster ice check still works. GA2 still skips columns too warm to freeze, which never reach it.";
     private static final String EMPTY = "Fluid emptiness is cached by GA2 instead of Lithium. The answers are the same.";
     private static final String SHAPES = "Full block shapes are cached by GA2 instead of Lithium. The answers are the same.";
+    private static final String FLOW = "Lithium's faster fluid flow still works. GA2 only leaves alone water and lava that cannot flow anywhere.";
+    private static final String HOPPERS = "Lithium's faster hoppers still work. GA2 only skips block updates in new terrain, before any hopper runs.";
     private static final String LOCKS = "Lithium's lock-free block containers still work. GA2 prepares chunk packets from one thread per container.";
 
     public static final List<KnownMixins.Entry> ENTRIES = List.of(
@@ -112,6 +132,9 @@ public final class LithiumMixins {
         new KnownMixins.Entry(MOD_ID, HookTargets.FULL_BLOCK_SHAPE, BLOCKSTATE_CACHE, IS_SHAPE_FULL_BLOCK, SHAPES),
         new KnownMixins.Entry(MOD_ID, HookTargets.CHUNK_PRESENT_OFF_THREAD, CHUNK_ACCESS, GET_CHUNK, CHUNKS),
         new KnownMixins.Entry(MOD_ID, HookTargets.CHUNK_PACKET_PREP, NO_LOCKING_CONTAINER, ACQUIRE_RELEASE, LOCKS),
+        new KnownMixins.Entry(MOD_ID, HookTargets.FLUID_POST_PROCESS, FLUID_FLOW, FLUID_FLOW_HANDLERS, FLOW),
+        new KnownMixins.Entry(MOD_ID, FeatureTargets.compatKey("treeLeaves"), SHAPE_UPDATES, Set.of("notifyOnShapeUpdate"), HOPPERS),
+        new KnownMixins.Entry(MOD_ID, HookTargets.POST_PROCESS_SHAPES, SHAPE_UPDATES, Set.of("notifyOnShapeUpdate"), HOPPERS),
         new KnownMixins.Entry(MOD_ID, HookTargets.NOISE_SECTION_WRITES, BLOCK_TRACKING, Set.of("updateFlagCounters"), COUNTERS),
         new KnownMixins.Entry(MOD_ID, HookTargets.SECTION_WRITE, BLOCK_TRACKING, Set.of("updateFlagCounters"), TRACKING));
 

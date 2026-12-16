@@ -100,9 +100,14 @@ public final class SectionWriter {
 
     private SectionWriter() {}
 
+    /** Whether sections may be written at once. When not, every block goes through {@code setBlockState}, also the GPU's. */
+    public static boolean allowed() {
+        return ENABLED && HOOK.allowed();
+    }
+
     /** This thread's writer for {@code chunk}, or null when its writes must go block by block. */
     public static SectionWriter begin(ChunkAccess chunk) {
-        if (!ENABLED || !HOOK.allowed()) {
+        if (!allowed()) {
             return null;
         }
         LevelChunkSection[] secs = chunk.getSections();

@@ -1,5 +1,6 @@
 package dev.denismasterherobrine.generatoraccelerator2.gpu;
 
+import dev.denismasterherobrine.generatoraccelerator2.chunkio.SectionWriter;
 import dev.denismasterherobrine.generatoraccelerator2.compat.Reflect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import java.lang.invoke.MethodType;
@@ -100,13 +101,14 @@ public final class GpuSteps {
 
     /**
      * Whether the noise fill as GA2 runs it matches what the GPU computes. This requires that no other mod changes the fill, its
-     * rules, veins or fluids. FastFill knows some per-block state changes ({@code FillSteps}). YUNG's API and Iron's Spellbooks use
-     * them to keep water and lava out of their structures. These changes do nothing in a chunk without those structures, so the GPU
-     * fills such chunks. {@link #beard} leaves the other chunks to the CPU.
+     * rules, veins or fluids. Sections must also be writable at once, because {@code Apply.noise} turns every answer down otherwise.
+     * FastFill knows some per-block state changes ({@code FillSteps}). YUNG's API and Iron's Spellbooks use them to keep water and
+     * lava out of their structures. These changes do nothing in a chunk without those structures, so the GPU fills such chunks.
+     * {@link #beard} leaves the other chunks to the CPU.
      */
     public static boolean noiseHooksAllowed() {
         return NOISE_HOOK.allowed() && FILL_HOOK.allowed() && FillSteps.allKnown() && RULES_HOOK.allowed()
-            && VEIN_HOOK.allowed() && PICKER_HOOK.allowed() && FastFill.ENABLED;
+            && VEIN_HOOK.allowed() && PICKER_HOOK.allowed() && FastFill.ENABLED && SectionWriter.allowed();
     }
 
     /** For the status line: why the GPU's noise stands aside ({@link #noiseHooksAllowed} false), or null when it does not. */
@@ -114,12 +116,12 @@ public final class GpuSteps {
         if (noiseHooksAllowed()) {
             return null;
         }
-        if (!FastFill.ENABLED) {
+        if (!FastFill.ENABLED || !SectionWriter.ENABLED) {
             return "GA2's noise fill is off";
         }
         StringBuilder sb = new StringBuilder("other mods change the noise fill");
         for (String key : new String[] { HookTargets.GPU_NOISE, HookTargets.NOISE_FILL, HookTargets.NOISE_FILL_STATE, HookTargets.NOISE_MATERIAL_RULES,
-            HookTargets.NOISE_VEIN_RULE, HookTargets.NOISE_FLUID_PICKER }) {
+            HookTargets.NOISE_VEIN_RULE, HookTargets.NOISE_FLUID_PICKER, HookTargets.NOISE_SECTION_WRITES }) {
             List<String> foreign = HookTargets.foreign(key);
             if (!foreign.isEmpty() && !(key.equals(HookTargets.NOISE_FILL_STATE) && FillSteps.allKnown())) {
                 sb.append(" (").append(key).append(": ").append(foreign).append(')');
@@ -135,7 +137,8 @@ public final class GpuSteps {
         // off in every dimension. Loading the noise hooks' classes here decides them before the first chunk asks.
         for (String name : new String[] { "net.minecraft.world.level.levelgen.OreVeinifier", "net.minecraft.world.level.levelgen.material.MaterialRuleList",
             "net.minecraft.world.level.levelgen.NoiseChunk$CacheAllInCell", "net.minecraft.world.level.levelgen.Aquifer$NoiseBasedAquifer",
-            "net.minecraft.world.level.levelgen.NoiseChunk", "net.minecraft.world.level.levelgen.SurfaceSystem" }) {
+            "net.minecraft.world.level.levelgen.NoiseChunk", "net.minecraft.world.level.levelgen.SurfaceSystem",
+            "net.minecraft.world.level.chunk.LevelChunkSection" }) {
             try {
                 Class.forName(Names.runtimeBinaryClass(name), true, NoiseBasedChunkGenerator.class.getClassLoader());
             } catch (ReflectiveOperationException | LinkageError e) {

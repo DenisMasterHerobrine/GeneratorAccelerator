@@ -227,6 +227,7 @@ public final class CompatModules {
                 CompatAdapters.register(e.hook(), e.mixin(), () -> true);
             }
         }
+        ModNotices.post();
         CompatAdapters.markRegistered();
     }
 }
