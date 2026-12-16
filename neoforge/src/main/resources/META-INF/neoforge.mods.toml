@@ -37,7 +37,7 @@ side = "BOTH"
 [[dependencies.generatoraccelerator2]]
 modId = "zfastnoise"
 type = "discouraged"
-reason = "Generator Accelerator 2 replaces the terrain part of Fast Noise with its own. The rest of Fast Noise keeps Generator Accelerator 2 from making biomes on the GPU. Remove Fast Noise for the best speed."
+reason = "Generator Accelerator 2 generates terrain and biomes faster by itself and turns all of Fast Noise off. You can remove Fast Noise."
 ordering = "NONE"
 side = "BOTH"
 

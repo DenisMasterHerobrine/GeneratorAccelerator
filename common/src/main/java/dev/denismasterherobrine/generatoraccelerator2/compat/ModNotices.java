@@ -27,9 +27,9 @@ public final class ModNotices {
     public static final List<Entry> ENTRIES = List.of(
         // Takeover cancels every Noisium mixin. NoisiumForked has the same mod id and package
         new Entry("noisium", true, "Generator Accelerator 2 generates terrain faster by itself and turns all of Noisium off. You can remove Noisium."),
-        // Takeover cancels the noise fill. Fast Noise's other mixin, the biome fill, stays and turns gpu.biomes off
-        new Entry("zfastnoise", true, "Generator Accelerator 2 replaces the terrain part of Fast Noise with its own. The rest of Fast Noise keeps "
-            + "Generator Accelerator 2 from making biomes on the GPU. Remove Fast Noise for the best speed."),
+        // Takeover cancels the noise fill and the biome fill. Only an accessor that nothing calls then stays
+        new Entry("zfastnoise", true, "Generator Accelerator 2 generates terrain and biomes faster by itself and turns all of Fast Noise off. "
+            + "You can remove Fast Noise."),
         // disableProtoSave (on by default) drops an unfinished chunk with what its neighbours' decoration already placed in it.
         // The unload limit is 20 per tick instead of 200, until 20,000 chunks wait instead of 2,000
         new Entry("smoothchunk", true, "With its default settings, Smooth Chunk Save does not save unfinished chunks. Trees and structures can then be cut off at "

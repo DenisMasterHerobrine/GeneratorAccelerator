@@ -111,9 +111,11 @@ public final class Takeover {
         // Moonrise (not tested): only the biome zoom. GA2 keeps Moonrise's chunk system
         new Rule("moonrise", "ca.spottedleaf.moonrise.mixin.random_ticking.BiomeManagerMixin", "Replaced by GA2's faster biome lookup."),
         // zfastnoise: zfastnoise's noise fill replaces the generator's fill task with its own loop over the NoiseChunk. GA2's
-        // fill (FastFill with its section writes and compiled cells) therefore never ran. zfastnoise's biome fill stays, and
-        // the GPU's biomes (gpu.biomes) stand down for it.
+        // fill (FastFill with its section writes and compiled cells) therefore never ran.
         new Rule("zfastnoise", "org.codeberg.zenxarch.fastnoise.mixin.perf.noise.", "Replaced by GA2's faster terrain fill."),
+        // zfastnoise's biome fill redirects the fill call in doCreateBiomes to its own loop. It asks for the same biomes in vanilla's order.
+        // The GPU's biomes (gpu.biomes) stood down for it, and the CPU's fill went past GA2's fill hook (mixin.biome.BiomeFillMixin)
+        new Rule("zfastnoise", "org.codeberg.zenxarch.fastnoise.mixin.perf.biome.", "Replaced by GA2's GPU biomes and faster biome search."),
         // Noisium (NoisiumForked): Noisium's generator mixin replaces the fill's section writes, and GA2's fill and GPU noise hooks
         // stood down for it. The results are vanilla's either way. Noisium's material rule, biome section fill and cell size caches
         // also give vanilla's results. All of Noisium's mixins go
