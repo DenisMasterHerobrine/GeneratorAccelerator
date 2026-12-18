@@ -7,8 +7,11 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.MixinTargets;
 import dev.denismasterherobrine.generatoraccelerator2.compat.gtceu.GtceuVeins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lithostitched.LithostitchedGpuBiomes;
 import dev.denismasterherobrine.generatoraccelerator2.compat.terrablender.TerraBlenderBiomes;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.GridTests;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.FlatGrid;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.Node;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.NoiseSpec;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.PointSites;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.ExternSamplers;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.Ga2RandomState;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.ProgramSet;
@@ -18,6 +21,7 @@ import dev.denismasterherobrine.generatoraccelerator2.gpu.GpuSurfaceJob;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.GpuTerrain;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.cl.ClApi;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.codegen.ClEmitter;
+import dev.denismasterherobrine.generatoraccelerator2.gpu.codegen.ClTrig;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.surface.SurfaceBatches;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.surface.SurfaceSpec;
 import dev.denismasterherobrine.generatoraccelerator2.memory.MemoryPressure;
@@ -327,6 +331,10 @@ public final class GpuWorldgen implements GpuDevice.Pump {
     long kC2Flags;
     /** Chunks the GPU handed back to the CPU because of such a disagreement. */
     public static final LongAdder C2D_CPU = new LongAdder();
+    /** Where a chunk's flat-cache grid can change a value ({@link ClEmitter#gridSites}). */
+    private List<PointSites> gridSites = List.of();
+    /** Chunks whose blocks the CPU fills because their flat-cache grid changes a value ({@link #ownGrid}). */
+    public static final LongAdder GRID_CPU = new LongAdder();
     long kCorner32, kCorner32Pc, kBlock32, kZero, kRecheckMark, kRecheckCorners, kRecheckBlocks;
     long perm, od, oi, of, tb, toff, tfirst, tcount, tleaf, troot, tdefer, tkey, bk;
 
@@ -348,9 +356,11 @@ public final class GpuWorldgen implements GpuDevice.Pump {
     private int slotCount;
     private final List<Region> reading = new ArrayList<>();
 
-    private record BiomeReq(ChunkPos pos, CompletableFuture<BiomeResult> future) {}
+    /** {@code cpu}: the chunk's own grid changes a value, so the answer is null ({@link #ownGrid}). */
+    private record BiomeReq(ChunkPos pos, CompletableFuture<BiomeResult> future, boolean cpu) {}
 
-    private record NoiseReq(ChunkPos pos, Beard beard, CompletableFuture<NoiseResult> future, long since) {}
+    /** {@code cpu} as in {@link BiomeReq}. */
+    private record NoiseReq(ChunkPos pos, Beard beard, CompletableFuture<NoiseResult> future, long since, boolean cpu) {}
 
     GpuWorldgen(GpuDevice device, String name, NoiseGeneratorSettings settings, RandomState randomState) {
         this.device = device;
@@ -544,6 +554,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
             src = g.source();
         }
         this.gen = g;
+        this.gridSites = List.copyOf(g.gridSites);
         this.sourceChars = src.length();
         if (g.biomeTargets) {
             targetColumns = g.climateColumns();
@@ -634,6 +645,9 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         tkey = cl.createBuffer(device.context, ro, ints(treeKey != null ? treeKey : new int[4]));
         bk = cl.createBuffer(device.context, ro, floats(beardKernel));
         checkExterns(g);
+        if (g.usesTrig) {
+            checkTrig();
+        }
         if (surfaceSpec != null && surfacePart < 0) {
             surfaces = new SurfaceBatches(cl, device.context, device.queue, device.hostQueue,
                 programs[kernelPart.get("k_sbuild")], surfaceSpec, height, perm, od, oi, of, device::wake);
@@ -781,11 +795,11 @@ public final class GpuWorldgen implements GpuDevice.Pump {
                     }
                 }
             }
-            // each kind's function has a test kernel. FastNoiseLite's returns floats, Lithostitched's cellular function doubles
-            var form = ExternSamplers.gpu(index);
-            boolean wide = form.kind() == ExternSamplers.GpuForm.LITHO_CELLULAR;
+            // each function has a test kernel. FastNoiseLite's return floats, Lithostitched's cellular function doubles
+            int kind = ExternSamplers.gpu(index).kind();
+            boolean wide = kind == ExternSamplers.GpuForm.LITHO_CELLULAR || kind == ExternSamplers.GpuForm.LITHO_CELL_POINT;
             int size = wide ? 8 : 4;
-            long k = kernel(wide ? "k_litho_cellular_test" : "k_fnl_cellular_test");
+            long k = kernel(wide ? "k_litho_cellular_test" : kind == ExternSamplers.GpuForm.FNL_GRADIENT ? "k_fnl_gradient_test" : "k_fnl_cellular_test");
             long in = cl.createBuffer(device.context, ClApi.MEM_READ_ONLY, doubles(xyz));
             long out = cl.createBuffer(device.context, ClApi.MEM_WRITE_ONLY, (long) n * size);
             try {
@@ -817,6 +831,33 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         }
     }
 
+    /** Checks this GPU's sine and cosine against the JVM's ({@link ClTrig}), at arguments of every size. Throws when one differs. */
+    private void checkTrig() {
+        double[] x = ClTrig.samples(4096, 0x747269L);
+        int n = x.length;
+        long k = kernel("k_trig_test");
+        long in = cl.createBuffer(device.context, ClApi.MEM_READ_ONLY, doubles(x));
+        long out = cl.createBuffer(device.context, ClApi.MEM_WRITE_ONLY, n * 16L);
+        try {
+            cl.argMem(k, 0, in);
+            cl.argInt(k, 1, n);
+            cl.argMem(k, 2, out);
+            cl.releaseEvent(cl.launch(device.queue, k, n, 64));
+            ByteBuffer b = ByteBuffer.allocateDirect(n * 16).order(ByteOrder.nativeOrder());
+            cl.releaseEvent(cl.read(device.queue, out, true, 0, b));
+            for (int i = 0; i < n; i++) {
+                double sin = b.getDouble(i * 16), cos = b.getDouble(i * 16 + 8);
+                if (!ClTrig.same(Math.sin(x[i]), sin) || !ClTrig.same(Math.cos(x[i]), cos)) {
+                    throw new ClEmitter.Unsupported("sine or cosine differs on this GPU at " + x[i] + ": " + Math.sin(x[i]) + ", " + Math.cos(x[i]) + " vs " + sin + ", " + cos);
+                }
+            }
+        } finally {
+            cl.releaseKernel(k);
+            cl.releaseMem(in);
+            cl.releaseMem(out);
+        }
+    }
+
     /** Each id's lowest id with the same state ({@link ClEmitter#canonicalIds}), or null when the states are all different. */
     static int[] canonicalIds(BlockState[] states) {
         int[] canon = null;
@@ -835,6 +876,26 @@ public final class GpuWorldgen implements GpuDevice.Pump {
             }
         }
         return canon;
+    }
+
+    /**
+     * The share of chunks that may go to the CPU for one function's known positions ({@link ClEmitter#gridSites}). A function that would
+     * send more gets its answers per chunk on the GPU. That costs corners of its own for every chunk, half as many again. Tests set it.
+     */
+    public double gridCpuShare = 1.0 / 16;
+    private final Map<PointSites, Boolean> sitesPerChunk = new HashMap<>();
+
+    /** Whether more than {@link #gridCpuShare} of the world's chunks have a grid that changes an answer at {@code sites}, by a sample. */
+    private boolean asksPerChunk(PointSites sites) {
+        return sitesPerChunk.computeIfAbsent(sites, s -> {
+            int chunks = 1024, own = 0;
+            Random random = new Random(1);
+            for (int i = 0; i < chunks; i++) {
+                FlatGrid grid = new FlatGrid((random.nextInt(60000) - 30000) << 2, (random.nextInt(60000) - 30000) << 2, 5);
+                own += GridTests.differ(List.of(s), grid, minY, height) ? 1 : 0;
+            }
+            return own > gridCpuShare * chunks;
+        });
     }
 
     private ClEmitter emitter(ProgramSet set, Node cellRoot, boolean aquifers, boolean veins, int motion, int nonAir, int fluids) {
@@ -861,6 +922,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         g.biomeRegions = biomeKernels() && tbRegions != null;
         g.biomeTargets = targetsOn;
         g.biomeHand = handsBiomes;
+        g.sitesPerChunk = this::asksPerChunk;
         g.motionMask = motion;
         g.nonAirMask = nonAir;
         g.fluidMask = fluids;
@@ -1031,12 +1093,12 @@ public final class GpuWorldgen implements GpuDevice.Pump {
     private long regionBytes() {
         int w = side;
         int per = 16 / cellWidth;
-        long nqx = 4L * w + 1, ncx = (long) per * w + 1, ncy = height / cellHeight + 1, nbx = 16L * w;
-        long b = Math.max(1, gen.flats.size()) * nqx * nqx * rsize;
-        b += Math.max(1, gen.hoistCount()) * ncx * ncx * rsize;
+        long ncx = (long) per * w + 1, ncy = height / cellHeight + 1, nbx = 16L * w;
+        long b = Math.max(1L, gen.flats.size()) * gen.flatColumns(w, w) * rsize;
+        b += Math.max(1L, gen.hoistCount()) * gen.hoistColumns(w, w) * rsize;
         b += gen.perChunkCorners ? 16 : (long) gen.roots.size() * ncx * ncx * ncy * rsize;
         b += gen.blockHoisted.isEmpty() ? 16 : nbx * nbx * gen.blockHoisted.size() * rsize;
-        b += (4L * w + 23) * (4L * w + 15) * 4 + (long) w * w * 25 * 4;
+        b += gen.surfaceInts((4 * w + 23) * (4 * w + 15)) * 4L + (long) w * w * gen.ownLevels() * 4;
         b += (long) w * w * gen.cellsPerChunk * 5 * 4;
         if (biomeKernels()) {
             // quart biomes, climate columns, the tie list and its count
@@ -1490,9 +1552,9 @@ public final class GpuWorldgen implements GpuDevice.Pump {
             // a walk-only cache_2d (ClEmitter.C2d.WALK) gives the walk's first value at a column. The GPU's levels are computed that
             // way, and so are the spec's walks beyond the chunk (GpuTerrain.Spec#walkLevels).
             s = gen.aquifers ? GpuTerrain.Spec.of(randomState, gen.cellsPerChunk,
-                gen.minGridY(), minY, height, cellHeight, settings.defaultFluid(), picker.get(), gen.flatCachesXz("barrier")) : null;
+                gen.minGridY(), minY, height, cellHeight, settings.defaultFluid(), picker.get(), gen.levelsReadElsewhere()) : null;
             if (s == null) {
-                terrainOff = !gen.aquifers ? "no aquifers" : GpuTerrain.Spec.unsupported(randomState, gen.flatCachesXz("barrier"));
+                terrainOff = !gen.aquifers ? "no aquifers" : GpuTerrain.Spec.unsupported(randomState);
             }
             terrainSpec = s = s == null ? Boolean.FALSE : s;
         }
@@ -1512,7 +1574,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
             f.completeExceptionally(new IllegalStateException("GPU generation is off: " + reason));
             return f;
         }
-        incoming.add(new BiomeReq(pos, f));
+        incoming.add(new BiomeReq(pos, f, ownGrid(pos)));
         device.wake();
         return f;
     }
@@ -1524,9 +1586,17 @@ public final class GpuWorldgen implements GpuDevice.Pump {
             f.completeExceptionally(new IllegalStateException("GPU generation is off: " + reason));
             return f;
         }
-        incoming.add(new NoiseReq(pos, beard, f, System.nanoTime()));
+        incoming.add(new NoiseReq(pos, beard, f, System.nanoTime(), ownGrid(pos)));
         device.wake();
         return f;
+    }
+
+    /**
+     * Whether the chunk's own flat-cache grid gives one of its functions another value than the region's programs compute. The CPU then
+     * generates the chunk.
+     */
+    public boolean ownGrid(ChunkPos pos) {
+        return !gridSites.isEmpty() && GridTests.differ(gridSites, new FlatGrid(pos.x << 2, pos.z << 2, 5), minY, height);
     }
 
     // ---- GPU thread ------------------------------------------------------------------------------------------------
@@ -1719,12 +1789,12 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         long ctx = device.context;
         int w = side, h = side, nchunks = w * h;
         int per = 16 / cellWidth;
-        int nqx = 4 * w + 1, nqz = 4 * h + 1, ncx = per * w + 1, ncz = per * h + 1, ncy = height / cellHeight + 1, nbx = 16 * w, nbz = 16 * h;
+        int ncx = per * w + 1, ncz = per * h + 1, ncy = height / cellHeight + 1, nbx = 16 * w, nbz = 16 * h;
         int nsx = 4 * w + 23, nsz = 4 * h + 15;
         long rw = ClApi.MEM_READ_WRITE;
         b = new RegionBuffers();
-        b.flat = cl.createBuffer(ctx, rw, (long) Math.max(1, g.flats.size()) * nqx * nqz * rsize);
-        b.hz = cl.createBuffer(ctx, rw, (long) Math.max(1, g.hoistCount()) * ncx * ncz * rsize);
+        b.flat = cl.createBuffer(ctx, rw, (long) Math.max(1, g.flats.size()) * g.flatColumns(w, h) * rsize);
+        b.hz = cl.createBuffer(ctx, rw, (long) Math.max(1, g.hoistCount()) * g.hoistColumns(w, h) * rsize);
         long regionCorners = (long) g.roots.size() * ncx * ncz * ncy;
         b.corners = cl.createBuffer(ctx, rw, g.perChunkCorners || certified ? 16 : regionCorners * rsize);
         if (certified) {
@@ -1733,8 +1803,8 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         }
         // nothing x/z-only at block level (vanilla): k_bhoist is not launched and the blocks never read it
         b.bh = cl.createBuffer(ctx, rw, g.blockHoisted.isEmpty() ? 16 : (long) nbx * nbz * g.blockHoisted.size() * rsize);
-        b.surf = cl.createBuffer(ctx, rw, (long) nsx * nsz * 4);
-        b.surfIn = cl.createBuffer(ctx, rw, (long) nchunks * 25 * 4);
+        b.surf = cl.createBuffer(ctx, rw, g.surfaceInts(nsx * nsz) * 4L);
+        b.surfIn = cl.createBuffer(ctx, rw, (long) nchunks * g.ownLevels() * 4);
         b.cells = cl.createBuffer(ctx, rw, (long) nchunks * g.cellsPerChunk * 5 * 4);
         b.levels = cl.createBuffer(ctx, rw, (long) nchunks * 4);
         if (g.c2dKind == ClEmitter.C2d.FLOODED) {
@@ -1928,8 +1998,14 @@ public final class GpuWorldgen implements GpuDevice.Pump {
                 }
             } else {
                 NoiseReq n = (NoiseReq) o;
-                region(n.pos);
-                pending.add(n);
+                Region r = region(n.pos);
+                if (n.cpu) {
+                    GRID_CPU.increment();
+                    answered(r, n.pos);
+                    n.future.complete(null);
+                } else {
+                    pending.add(n);
+                }
             }
         }
         // finished region readbacks and batches. Each readback is taken as it finishes. Regions on different queues finish out of order.
@@ -2364,7 +2440,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         long q = device.regionQueues[Math.floorMod(regionTurn++, device.regionQueues.length)];
         device.debugSpin(q, nchunks * 0.4);
         int a = common(kFlat, r, qx0, qz0, nqx, nqz);
-        long lastK = kFlat, last = cl.launch(q, kFlat, (long) nqx * nqz, 64);
+        long lastK = kFlat, last = cl.launch(q, kFlat, g.flatColumns(w, h), 64);
         if (biomeKernels()) {
             int quarts = nchunks * 16 * (height / 4);
             r.biomes = rb.biomes;
@@ -2447,7 +2523,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         cl.argInt(kHoist, a, ncz);
         prof(lastK, last);
         lastK = kHoist;
-        last = cl.launch(q, kHoist, (long) ncx * ncz, 64);
+        last = cl.launch(q, kHoist, g.hoistColumns(w, h), 64);
         if (!g.perChunkCorners && certified) {
             a = common(kCorner32, r, qx0, qz0, nqx, nqz);
             cl.argMem(kCorner32, a++, r.hz);
@@ -2499,8 +2575,13 @@ public final class GpuWorldgen implements GpuDevice.Pump {
                 cl.argInt(kSurfaceIn, a++, r.cx0);
                 cl.argInt(kSurfaceIn, a++, r.cz0);
                 cl.argInt(kSurfaceIn, a++, h);
-                cl.argInt(kSurfaceIn, a, nchunks);
-                prof(kSurfaceIn, cl.launch(q, kSurfaceIn, (long) nchunks * 25, 64));
+                cl.argInt(kSurfaceIn, a++, nchunks);
+                cl.argMem(kSurfaceIn, a++, r.surf);
+                cl.argInt(kSurfaceIn, a++, sqx0);
+                cl.argInt(kSurfaceIn, a++, sqz0);
+                cl.argInt(kSurfaceIn, a++, nsx);
+                cl.argInt(kSurfaceIn, a, nsz);
+                prof(kSurfaceIn, cl.launch(q, kSurfaceIn, (long) nchunks * g.ownLevels(), 64));
             }
             a = common(kStatus, r, qx0, qz0, nqx, nqz);
             cl.argMem(kStatus, a++, r.surf);
@@ -2749,7 +2830,7 @@ public final class GpuWorldgen implements GpuDevice.Pump {
 
     /** Completes a biome request from the region's host copy. */
     private void answer(Region r, BiomeReq b) {
-        if (!biomeKernels()) {
+        if (!biomeKernels() || b.cpu) {
             b.future.complete(null);
             return;
         }
@@ -3445,7 +3526,8 @@ public final class GpuWorldgen implements GpuDevice.Pump {
             case PREPARING -> "preparing (" + reason + ")";
             case FAILED -> "off (" + reason + ")";
             case READY -> "on, " + (certified ? "certified fp32 (cells in doubt rechecked in fp64)" : "fp64 (" + certifiedOff + ")") + ", "
-                + (gen.perChunkCorners ? "corners per chunk" : "shared corners") + noiseStatus() + ", biomes " + (biomesOff == null ? "on GPU" : handsBiomes ? "on CPU with the GPU's climate points and searches (" + biomesOff + ")"
+                + (gen.perChunkCorners ? "corners per chunk" : "shared corners") + (gen.chunkFlats ? ", flat caches per chunk" : "")
+                + (gen.surfaceWindow ? ", surface levels per chunk" : "") + noiseStatus() + ", biomes " + (biomesOff == null ? "on GPU" : handsBiomes ? "on CPU with the GPU's climate points and searches (" + biomesOff + ")"
                     : "on CPU (" + biomesOff + "; not handed: " + handOff + ")")
                 + ", surface " + (surfaces != null ? "on GPU" : "on CPU (" + surfaceOff + ")") + (terrainOff != null ? ", chunks keep their NoiseChunk (" + terrainOff + ")" : "")
                 + String.format(Locale.ROOT, ", program %,d chars built in %.1f s", sourceChars, buildMs / 1e3)

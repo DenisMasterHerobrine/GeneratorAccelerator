@@ -5,6 +5,7 @@ import dev.denismasterherobrine.generatoraccelerator2.dfc.DfcConfig;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.CellCacheOnce;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.CellVariants;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.CoordDeps;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.GridTests;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.RefCount;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.SkyBounds;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.SparseCorners;
@@ -250,10 +251,12 @@ public final class Compiler {
             }
         }
 
-        BorderColumnCache borderCache = column != null && DfcConfig.borderColumnCache() ? new BorderColumnCache(8192) : null;
+        // a corner column on a chunk border lies in the grids of all its chunks
+        GridTests.Sharing columnSharing = GridTests.sharing(interpolated, true);
+        BorderColumnCache borderCache = column != null && DfcConfig.borderColumnCache() && !columnSharing.never() ? new BorderColumnCache(8192) : null;
         long nanos = System.nanoTime() - t0;
         ProgramSet set = new ProgramSet(routerRoots, samplerRoots, builder.specs(), builder.blendedSpecs(), interpreter, column, List.copyOf(cells),
-            chunkSampler, globalSampler, surfaceLevels, borderCache, report, builder.internedNodeCount(), nanos, List.copyOf(externs), sky);
+            chunkSampler, globalSampler, surfaceLevels, borderCache, columnSharing, report, builder.internedNodeCount(), nanos, List.copyOf(externs), sky);
 
         report.mergeInto(CoverageReport.global());
         LOGGER.info("lowered {} router + {} sampler roots -> {} nodes, {} noise specs, {} blended; column: {} roots, {} externs; {} cell programs ({} ms)",

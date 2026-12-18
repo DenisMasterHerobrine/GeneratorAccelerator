@@ -3,6 +3,7 @@ package dev.denismasterherobrine.generatoraccelerator2.mixin.dfc;
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
 import dev.denismasterherobrine.generatoraccelerator2.aquifer.AquiferFastPath;
 import dev.denismasterherobrine.generatoraccelerator2.aquifer.SurfaceLevelCache;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.GridTests;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.StateDependence;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.Node;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.pipeline.Compiler;
@@ -25,6 +26,7 @@ import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -76,9 +78,13 @@ public abstract class RandomStateMixin implements Ga2RandomState {
                     : "neighbourhoods classified after surface levels (order dep: {})",
                 StateDependence.orderDependence(roots, AquiferFastPath.STATUS_FIELDS));
         }
-        SurfaceLevelCache.register((RandomState) (Object) this,
-            this.ga2$programs != null && StateDependence.chunkIndependent(this.ga2$programs.routerRoots(), "initial_density_without_jaggedness"));
+        // a chunk asks levels at columns outside its own grid too
+        SurfaceLevelCache.register((RandomState) (Object) this, roots != null && StateDependence.chunkIndependent(roots, ga2$LEVELS)
+            ? GridTests.sharing(List.of(roots.get(ga2$LEVELS)), false) : null);
     }
+
+    @Unique
+    private static final String ga2$LEVELS = "initial_density_without_jaggedness";
 
     @Override
     public ProgramSet ga2$programs() {

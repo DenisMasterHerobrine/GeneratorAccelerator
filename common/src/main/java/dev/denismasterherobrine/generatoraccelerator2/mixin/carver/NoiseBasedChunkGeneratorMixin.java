@@ -58,7 +58,8 @@ public abstract class NoiseBasedChunkGeneratorMixin {
             expected = copy;
         }
         if (CarverRunner.apply((NoiseBasedChunkGenerator) (Object) this, region::getChunk, region.registryAccess(), seed, randomState, biomeManager, chunk, step)) {
-            if (expected != null && CarverRunner.VERIFY.compare(expected, chunk) && AquiferDiag.ENABLED) {
+            if (expected != null && CarverRunner.VERIFY.compare(null, expected, chunk,
+                    CarverRunner.openTop((NoiseBasedChunkGenerator) (Object) this, randomState, biomeManager)) && AquiferDiag.ENABLED) {
                 NoiseChunk fill = ((ChunkAccessAccessor) chunk).ga2$noiseChunk();
                 NoiseChunk fresh = ((ChunkAccessAccessor) expected).ga2$noiseChunk();
                 if (fill != null && fresh != null && fill != fresh) {

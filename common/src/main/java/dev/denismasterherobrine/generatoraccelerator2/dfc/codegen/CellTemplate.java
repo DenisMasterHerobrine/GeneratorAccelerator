@@ -56,9 +56,11 @@ public final class CellTemplate {
         return scratchSize;
     }
 
-    public CellProgram instantiate(DensityFunction[] externs) {
+    public CellProgram instantiate(DensityFunction[] externs, FlatGrid grid) {
         try {
-            return (CellProgram) ctor.invoke(specs, blended, externs, splines, StateDesc.instantiate(states, specs, blended), scratchSize, 0);
+            CellProgram program = (CellProgram) ctor.invoke(specs, blended, externs, splines, StateDesc.instantiate(states, specs, blended), scratchSize, 0);
+            program.grid(grid);
+            return program;
         } catch (Throwable t) {
             throw new DfcCompileException("could not instantiate cell program", t);
         }

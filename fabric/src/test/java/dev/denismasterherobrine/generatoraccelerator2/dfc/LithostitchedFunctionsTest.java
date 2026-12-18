@@ -145,6 +145,16 @@ public class LithostitchedFunctionsTest {
         }
         f.put("cellular with a condition", new CellularDensityFunction(Optional.of(new CellularDensityFunction.CellCondition(t, new InclusiveRange<>(-0.2, 0.4),
             -1.0)), new CellularDensityFunction.GridDimensions(32, 0), 0.5f, CellularDensityFunction.ReturnType.DISTANCE_2_SUB, 5));
+        // a condition over caches, as Lithosphere's volcanoes have
+        DensityFunction cached = DensityFunctions.flatCache(DensityFunctions.cache2d(DensityFunctions.add(e, DensityFunctions.flatCache(c))));
+        for (CellularDensityFunction.ReturnType type : CellularDensityFunction.ReturnType.values()) {
+            f.put("cellular 2D with a cached condition " + type, new CellularDensityFunction(Optional.of(new CellularDensityFunction.CellCondition(cached,
+                new InclusiveRange<>(-0.2, 0.4), 4000.0)), new CellularDensityFunction.GridDimensions(1900, 0), 0.7f, type, 23784927));
+            f.put("cellular 3D with a cached condition " + type, new CellularDensityFunction(Optional.of(new CellularDensityFunction.CellCondition(
+                DensityFunctions.add(cached, t), new InclusiveRange<>(-0.3, 0.2), -50.0)), new CellularDensityFunction.GridDimensions(64, 40), 1.0f, type, 9));
+        }
+        f.put("shift of a flat_cache", shift(cached, DensityFunctions.constant(1.0), DensityFunctions.zero(), DensityFunctions.zero()));
+        f.put("shift of a flat_cache that reads y", shift(DensityFunctions.flatCache(t), e, DensityFunctions.constant(5.0), c));
         return f;
     }
 
@@ -173,14 +183,6 @@ public class LithostitchedFunctionsTest {
             }
         }
         System.out.println("[LithostitchedFunctionsTest] select: " + cases + " value and range pairs as compareTo decides");
-    }
-
-    /** A flat cache inside a shift returns the chunk's stored values inside the chunk. The shift keeps its own code. */
-    @Test
-    void shiftOverFlatCacheDeclines() {
-        String why = fallback(shift(DensityFunctions.flatCache(noise(Noises.EROSION, 1.0, 0.0)), DensityFunctions.constant(5.0), DensityFunctions.zero(),
-            DensityFunctions.zero()));
-        assertTrue(why != null && why.contains("flat_cache"), "expected a fallback naming flat_cache: " + why);
     }
 
     // ---- inside a NoiseChunk ---------------------------------------------------------------------
@@ -262,11 +264,11 @@ public class LithostitchedFunctionsTest {
             DensityFunctions.zero(), DensityFunctions.zero()), false);
     }
 
+    /** More positions and shared border columns: {@link FlatCacheElsewhereTest}. */
     @Test
-    void shiftOfAFlatCacheKeepsItsCodeAndMatchesVanilla() throws Exception {
+    void shiftOfAFlatCacheMatchesVanilla() throws Exception {
         DensityFunction e = noise(Noises.EROSION, 1.0, 0.0);
-        compareWithVanilla("shift of flat_cache (own code)", shift(DensityFunctions.flatCache(e), DensityFunctions.constant(5.0), DensityFunctions.zero(),
-            DensityFunctions.zero()), false);
+        compareWithVanilla("shift of flat_cache", shift(DensityFunctions.flatCache(e), DensityFunctions.constant(5.0), DensityFunctions.zero(), DensityFunctions.zero()), true);
     }
 
     @Test

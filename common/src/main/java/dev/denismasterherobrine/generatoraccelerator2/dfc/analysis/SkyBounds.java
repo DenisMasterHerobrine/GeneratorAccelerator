@@ -2,6 +2,7 @@ package dev.denismasterherobrine.generatoraccelerator2.dfc.analysis;
 
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.DfcCompileException;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.Emitter;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.FlatGrid;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.PointProgram;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.PointTemplate;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.ProgramCompiler;
@@ -115,9 +116,9 @@ public final class SkyBounds {
         return leaves == null ? new DensityFunction[0] : leaves.externTemplates;
     }
 
-    /** An evaluator for one chunk (one thread), with the leaves program bound to the chunk's own wrappers. */
-    public Column forChunk(DensityFunction[] externs) {
-        return new Column(leaves == null ? null : leaves.instantiate(externs), leaves == null ? 0 : leaves.scratchSize());
+    /** An evaluator for one chunk (one thread), with the leaves program bound to the chunk's own wrappers and flat-cache grid. */
+    public Column forChunk(DensityFunction[] externs, FlatGrid grid) {
+        return new Column(leaves == null ? null : leaves.instantiate(externs, grid), leaves == null ? 0 : leaves.scratchSize());
     }
 
     private static final class Builder {

@@ -1,5 +1,6 @@
 package dev.denismasterherobrine.generatoraccelerator2.dfc.runtime;
 
+import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.GridTests;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.SkyBounds;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.CellTemplate;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.ColumnTemplate;
@@ -33,7 +34,9 @@ public record ProgramSet(
     @Nullable PointTemplate globalSampler,
     /** {@code initial_density_without_jaggedness} for the surface level walk ({@link SurfaceLevels}), or null. */
     @Nullable SurfaceLevels.Templates surfaceLevels,
+    /** The border columns neighbouring chunks share, or null when they share none. {@link #columnSharing} says which chunks may. */
     @Nullable BorderColumnCache borderCache,
+    GridTests.Sharing columnSharing,
     CoverageReport report,
     int internedNodes,
     long compileNanos,

@@ -61,6 +61,7 @@ public final class RefCount {
             case Node.NoiseAt na -> { out.add(na.x()); out.add(na.y()); out.add(na.z()); }
             case Node.IntToDouble i -> intChildren(i.value(), out);
             case Node.RoundFloat r -> out.add(r.value());
+            case Node.InFlatGrid g -> { intChildren(g.x(), out); intChildren(g.z(), out); }
             default -> { }
         }
         return out;

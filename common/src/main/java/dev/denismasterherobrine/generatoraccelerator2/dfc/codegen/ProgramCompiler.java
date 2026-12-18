@@ -79,7 +79,7 @@ public final class ProgramCompiler {
     /** RandomState-level point program (markers transparent), instantiated with its own externs. */
     public static PointProgram compilePoint(String debugName, List<Node> roots, List<NoiseSpec> specs, List<BlendedSpec> blended) {
         PointTemplate t = compilePointTemplate(debugName, roots, specs, blended, Emitter.Mode.POINT);
-        return t.instantiate(t.externTemplates);
+        return t.instantiate(t.externTemplates, FlatGrid.NONE);
     }
 
     /**

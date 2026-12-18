@@ -68,9 +68,13 @@ public final class ColumnTemplate {
         return scratchSize;
     }
 
-    public ColumnProgram instantiate(DensityFunction[] externs) {
+    /** The program for one chunk, with the chunk's own externs and flat-cache grid. */
+    public ColumnProgram instantiate(DensityFunction[] externs, FlatGrid grid) {
         try {
-            return (ColumnProgram) ctor.invoke(specs, blended, externs, splines, StateDesc.instantiate(states, specs, blended), scratchSize, rootMarkers.size());
+            ColumnProgram program = (ColumnProgram) ctor.invoke(specs, blended, externs, splines, StateDesc.instantiate(states, specs, blended), scratchSize,
+                rootMarkers.size());
+            program.grid(grid);
+            return program;
         } catch (Throwable t) {
             throw new DfcCompileException("could not instantiate column program", t);
         }

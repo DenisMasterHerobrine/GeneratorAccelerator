@@ -89,6 +89,7 @@ public final class CoordDeps {
             case Node.NoiseAt na -> of(na.x()).join(of(na.y())).join(of(na.z()));
             case Node.IntToDouble i -> ofInt(i.value());
             case Node.RoundFloat r -> of(r.value());
+            case Node.InFlatGrid g -> Dep.XZ.join(ofInt(g.x())).join(ofInt(g.z()));
         };
     }
 

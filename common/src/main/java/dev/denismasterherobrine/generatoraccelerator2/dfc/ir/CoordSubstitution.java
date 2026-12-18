@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import javax.annotation.Nullable;
 
 /**
  * A lowered function evaluated at other block coordinates. Mods evaluate a child at a position of their own, e.g.
@@ -17,10 +18,10 @@ import java.util.Map;
  *
  * <p>Inside a {@code NoiseChunk}, the child's cache markers are the chunk's wrappers. A wrapper asked about another position
  * computes its function there ({@code interpolated}, {@code cache_once}, {@code cache_all_in_cell}). A {@code cache_2d} remembers
- * its last value by x and z, so it is transparent only over a function of x and z. A {@code flat_cache} returns the chunk's stored
- * value when the position lies in the chunk's grid. That needs the chunk's origin, so a function under one is not rewritten.
- * Neither is anything that reads chunk state at the position (blending, the beardifier) or has no explicit form. The caller then
- * keeps the original object.
+ * its last value by x and z, so it is transparent only over a function of x and z. A {@code flat_cache} answers a position in the
+ * chunk's grid with its stored value, which is its function at the position's quart corner at y 0. So its function is asked at that
+ * corner inside the grid and at the position itself elsewhere ({@link Node.InFlatGrid}). Anything that reads chunk state at the
+ * position (blending, the beardifier) or has no explicit form is not rewritten. The caller then keeps the original object.
  *
  * <p>Every rewritten node keeps the bounds of the node it replaces. Vanilla's {@code min} and {@code max} skip their second
  * argument by its bounds, so a parent must read the same bounds. Where the explicit form has other bounds, it is wrapped in
@@ -33,17 +34,35 @@ public final class CoordSubstitution {
     private final DensityFunctionLowering.Context ctx;
     private final INode x, y, z;
     private final Node xd, yd, zd;
+    /** The positions {@code (x, z)} can take, when they are known ahead. */
+    @Nullable
+    private final PointSites sites;
+    /** The position is already the one a {@code flat_cache} asks its function at ({@link #below}). */
+    private final boolean atCorner;
     private final Map<Node, Node> memo = new IdentityHashMap<>();
-    private final CoordDeps deps = new CoordDeps(false);
+    private final CoordDeps deps;
+    /** The functions below a {@code flat_cache}: those of x and z alone, then those that read y. */
+    private final CoordSubstitution[] corners = new CoordSubstitution[2];
 
-    private CoordSubstitution(DensityFunctionLowering.Context ctx, INode x, INode y, INode z) {
+    private CoordSubstitution(DensityFunctionLowering.Context ctx, INode x, INode y, INode z, @Nullable PointSites sites, boolean atCorner, CoordDeps deps) {
         this.ctx = ctx;
-        this.x = x;
-        this.y = y;
-        this.z = z;
+        this.sites = sites;
+        this.atCorner = atCorner;
+        this.deps = deps;
         this.xd = ctx.intern(new Node.IntToDouble(x));
         this.yd = ctx.intern(new Node.IntToDouble(y));
         this.zd = ctx.intern(new Node.IntToDouble(z));
+        this.x = shared(x, xd);
+        this.y = shared(y, yd);
+        this.z = shared(z, zd);
+    }
+
+    /**
+     * {@code v} to read many times. Int expressions are trees, computed again at each use, and a position below nested caches is
+     * read by the next one four times. A cast back from the position's double node ({@code asDouble}) is exact, and nodes are shared.
+     */
+    private static INode shared(INode v, Node asDouble) {
+        return v instanceof INode.IntCoord || v instanceof INode.IntConst || v instanceof INode.DoubleToInt ? v : new INode.DoubleToInt(asDouble);
     }
 
     /** Why a function could not be rewritten. */
@@ -59,7 +78,15 @@ public final class CoordSubstitution {
      * @throws Declined when a node of {@code n} has no exact form at another position
      */
     public static Node at(Node n, INode x, INode y, INode z, DensityFunctionLowering.Context ctx) throws Declined {
-        return new CoordSubstitution(ctx, x, y, z).node(n);
+        return at(n, x, y, z, null, ctx);
+    }
+
+    /**
+     * {@link #at(Node, INode, INode, INode, DensityFunctionLowering.Context)} for positions known ahead: {@code sites} holds every
+     * block column {@code (x, z)} can be, and tells where the result's use depends on the chunk's grid.
+     */
+    public static Node at(Node n, INode x, INode y, INode z, @Nullable PointSites sites, DensityFunctionLowering.Context ctx) throws Declined {
+        return new CoordSubstitution(ctx, x, y, z, sites, false, new CoordDeps(false)).node(n);
     }
 
     private Node node(Node n) throws Declined {
@@ -117,6 +144,12 @@ public final class CoordSubstitution {
             case Node.NoiseAt na -> ctx.intern(new Node.NoiseAt(na.spec(), node(na.x()), node(na.y()), node(na.z()), na.max()));
             case Node.IntToDouble i -> ctx.intern(new Node.IntToDouble(integer(i.value())));
             case Node.RoundFloat r -> ctx.intern(new Node.RoundFloat(node(r.value())));
+            case Node.InFlatGrid g -> {
+                // a function below asks at a position of its own. Its sites hold at any asking column, but may depend on the asking height
+                boolean sameHeight = y instanceof INode.IntCoord c && c.axis() == 1;
+                PointSites own = g.sites() == null || sameHeight ? g.sites() : g.sites().atAnyHeight();
+                yield ctx.intern(new Node.InFlatGrid(integer(g.x()), integer(g.z()), g.height(), own));
+            }
             case Node.Weird w -> throw new Declined("weird_scaled_sampler");
             case Node.Blended b -> throw new Declined("old_blended_noise");
             case Node.BlendDensity b -> throw new Declined("blend_density (reads the chunk's blending)");
@@ -138,8 +171,39 @@ public final class CoordSubstitution {
                 }
                 yield node(m.child());
             }
-            case FLAT_CACHE -> throw new Declined("flat_cache (inside the chunk's grid, the wrapper returns the chunk's stored value)");
+            case FLAT_CACHE -> {
+                boolean height = !deps.of(m.child()).isXzOrConst();
+                if (atCorner) {
+                    // below another flat_cache: the position is a quart corner of the grid at y 0, or outside the grid
+                    yield node(m.child());
+                }
+                if (!height && x instanceof INode.IntCoord cx && cx.axis() == 0 && z instanceof INode.IntCoord cz && cz.axis() == 2) {
+                    // the column is the point's own, and the function does not read the height: the wrapper's own value there
+                    yield m;
+                }
+                yield below(height).node(m.child());
+            }
         };
+    }
+
+    /**
+     * The functions a {@code flat_cache} asks, at the position it asks them. {@code height}: they read y. In the chunk's grid, that is
+     * the position's quart corner at y 0, where the chunk filled its stored values. Elsewhere it is the position itself.
+     */
+    private CoordSubstitution below(boolean height) {
+        int i = height ? 1 : 0;
+        if (corners[i] == null) {
+            Node test = ctx.intern(new Node.InFlatGrid(x, z, height, sites));
+            Node.Cond inside = new Node.Cond(Node.CmpKind.DCMPL, Node.JumpOp.NE, test, constant(0.0), null, null);
+            corners[i] = new CoordSubstitution(ctx, corner(inside, x), height ? new INode.SelectInt(inside, new INode.IntConst(0), y) : y, corner(inside, z),
+                sites, true, deps);
+        }
+        return corners[i];
+    }
+
+    /** {@code QuartPos.toBlock(QuartPos.fromBlock(v))} inside the grid, else {@code v}. */
+    private static INode corner(Node.Cond inside, INode v) {
+        return new INode.SelectInt(inside, new INode.IntBin(INode.IntOp.AND, v, new INode.IntConst(-4)), v);
     }
 
     private Node.SplineSpec spline(Node.SplineSpec s) throws Declined {

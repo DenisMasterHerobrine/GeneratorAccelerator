@@ -4,6 +4,7 @@ import com.google.common.collect.ImmutableList;
 import dev.denismasterherobrine.generatoraccelerator2.compat.gtceu.GtceuVeins;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.DfcConfig;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.CellBounds;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.FlatGrid;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.pipeline.Compiler;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.BoundSampler;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.ChunkBinding;
@@ -304,7 +305,7 @@ public abstract class NoiseChunkMixin implements Ga2NoiseChunk, FastFill.Rules {
         if (levels) {
             // before the chunk binding, which adds the chunk's beardifier to the pairing
             try {
-                this.ga2$levelProgram = SurfaceLevels.bind(set.surfaceLevels(), pairing);
+                this.ga2$levelProgram = SurfaceLevels.bind(set.surfaceLevels(), pairing, FlatGrid.of((NoiseChunk) (Object) this));
             } catch (RuntimeException e) {
                 if (DfcConfig.failOnCodegenError()) {
                     throw e;
@@ -438,7 +439,7 @@ public abstract class NoiseChunkMixin implements Ga2NoiseChunk, FastFill.Rules {
             return;
         }
         try {
-            BoundSampler bound = BoundSampler.bind(cir.getReturnValue(), set.chunkSampler(), this.ga2$randomState.router());
+            BoundSampler bound = BoundSampler.bind(cir.getReturnValue(), set.chunkSampler(), this.ga2$randomState.router(), FlatGrid.of((NoiseChunk) (Object) this));
             BoundSampler[] held = this.ga2$samplers;
             if (held == null) {
                 this.ga2$samplers = new BoundSampler[] { bound };

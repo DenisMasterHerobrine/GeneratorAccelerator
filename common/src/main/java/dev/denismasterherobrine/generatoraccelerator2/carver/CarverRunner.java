@@ -1,5 +1,6 @@
 package dev.denismasterherobrine.generatoraccelerator2.carver;
 
+import dev.denismasterherobrine.generatoraccelerator2.biome.SearchTies;
 import dev.denismasterherobrine.generatoraccelerator2.chunkio.ChunkBlocks;
 import dev.denismasterherobrine.generatoraccelerator2.chunkio.StepVerify;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
@@ -11,6 +12,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.BiFunction;
+import java.util.function.Predicate;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
 import net.minecraft.core.QuartPos;
@@ -116,6 +119,16 @@ public final class CarverRunner {
             DISABLED.set(prev);
             OVERRIDES.decrementAndGet();
         }
+    }
+
+    /**
+     * For {@link #VERIFY}: the blocks whose top material vanilla leaves open. It asks the biome source for the biome, and where two
+     * biomes are exactly as near, the thread's last search decides ({@link SearchTies}).
+     */
+    public static Predicate<BlockPos> openTop(NoiseBasedChunkGenerator generator, RandomState randomState, BiomeManager levelBiomes) {
+        BiomeSource source = generator.getBiomeSource();
+        BiomeManager biomes = levelBiomes.withDifferentSource((x, y, z) -> source.getNoiseBiome(x, y, z, randomState.sampler()));
+        return pos -> SearchTies.tied(() -> biomes.getBiome(pos));
     }
 
     /** @return false when vanilla must carve this chunk */

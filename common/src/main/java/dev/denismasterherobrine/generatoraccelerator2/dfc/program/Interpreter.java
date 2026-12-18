@@ -92,6 +92,7 @@ public final class Interpreter {
             case Node.NoiseAt n -> specs[n.spec()].getValue(eval(n.x(), ctx), eval(n.y(), ctx), eval(n.z(), ctx));
             case Node.IntToDouble i -> (double) evalInt(i.value(), ctx);
             case Node.RoundFloat r -> (double) (float) eval(r.value(), ctx);
+            case Node.InFlatGrid g -> 0.0; // no chunk, no grid
         };
     }
 

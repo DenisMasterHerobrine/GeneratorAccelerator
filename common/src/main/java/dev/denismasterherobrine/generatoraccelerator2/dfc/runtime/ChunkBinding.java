@@ -10,6 +10,7 @@ import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.CellProgram;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.CellTemplate;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.ColumnProgram;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.ColumnTemplate;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.FlatGrid;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.Node;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.pipeline.Compiler;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.dfc.NoiseChunkAccessor;
@@ -180,12 +181,13 @@ public final class ChunkBinding {
         // The chunk's final-density cache is add(finalDensity, BeardifierMarker) built by the NoiseChunk constructor,
         // outside the router, so the marker never appears in the router walk. Wire the marker to this chunk's beardifier.
         pairing.put(DensityFunctions.BeardifierMarker.INSTANCE, acc.ga2$beardifier());
+        FlatGrid grid = FlatGrid.of(chunk);
 
         ColumnTemplate columnTemplate = DfcConfig.columnPrograms() ? set.column() : null;
         ColumnProgram column = null;
         int columnRoots = 0;
         if (columnTemplate != null) {
-            column = columnTemplate.instantiate(resolve(pairing, columnTemplate.externTemplates));
+            column = columnTemplate.instantiate(resolve(pairing, columnTemplate.externTemplates), grid);
             columnRoots = columnTemplate.rootCount();
         }
         // Even without a column program the cell programs need the interpolator order of the router's markers.
@@ -197,7 +199,7 @@ public final class ChunkBinding {
         int[] cellScratch = new int[cells.length];
         CellBounds[] bounds = new CellBounds[cells.length];
         for (int i = 0; i < cells.length; i++) {
-            cells[i] = cellTemplates.get(i).instantiate(resolve(pairing, cellTemplates.get(i).externTemplates));
+            cells[i] = cellTemplates.get(i).instantiate(resolve(pairing, cellTemplates.get(i).externTemplates), grid);
             cellScratch[i] = cellTemplates.get(i).scratchSize();
             // the template's bounds object carries classification state. One per binding, as this binding is single-threaded
             bounds[i] = cellTemplates.get(i).bounds == null ? null : cellTemplates.get(i).bounds.fresh();
@@ -221,7 +223,7 @@ public final class ChunkBinding {
             for (int g = 0; g < n; g++) {
                 ColumnTemplate.Gated gated = columnTemplate.gates.get(g);
                 binding.gates[g] = gated.gate();
-                binding.gatePrograms[g] = gated.program().instantiate(resolve(pairing, gated.program().externTemplates));
+                binding.gatePrograms[g] = gated.program().instantiate(resolve(pairing, gated.program().externTemplates), grid);
                 binding.gateScratch[g] = new double[Math.max(1, gated.program().scratchSize())];
                 binding.gateOut[g] = new double[gated.gate().roots().length][binding.stride];
             }
@@ -238,15 +240,17 @@ public final class ChunkBinding {
         for (int i = 0; i < cells.length; i++) {
             CellTemplate variant = CELL_VARIANTS ? cellTemplates.get(i).variant : null;
             if (variant != null && bounds[i] != null) {
-                binding.variants[i] = variant.instantiate(resolve(pairing, variant.externTemplates));
+                binding.variants[i] = variant.instantiate(resolve(pairing, variant.externTemplates), grid);
                 binding.variantScratch[i] = new double[Math.max(1, variant.scratchSize())];
             }
         }
         // Column values are position-pure only without old-chunk blending, without order-sensitive markers and without the chunk's
         // structures inside them. A neighbour may see other pieces at the shared border, and vanilla keeps each chunk's own values.
         // A chunk filled to measure the terrain noise's cut computes its columns with a noise that may not stay (TerrainDetail).
+        // A chunk whose flat-cache grid changes a value keeps its columns too (GridTests).
         if (columnTemplate != null && DfcConfig.borderColumnCache() && chunk.getBlender() == Blender.empty()
-            && columnTemplate.statefulMarkers.isEmpty() && !columnTemplate.readsBeardifier && set.borderCache() != null && !TerrainDetail.measuringHere()) {
+            && columnTemplate.statefulMarkers.isEmpty() && !columnTemplate.readsBeardifier && set.borderCache() != null && !TerrainDetail.measuringHere()
+            && !set.columnSharing().own(grid, binding.cornerY(0), binding.cellCountY * binding.cellHeight)) {
             binding.borderCache = set.borderCache();
         }
         for (int r = 0; r < rootMarkers.size(); r++) {
@@ -313,7 +317,7 @@ public final class ChunkBinding {
         SkyBounds skyTemplate = set.sky();
         if (skyTemplate != null && SkyBounds.ENABLED && column != null && complete
             && binding.blenderEmpty && !beardEverywhere && cells.length == 1 && cellTemplates.get(0).marker == null && VERIFY_CELLS == 0) {
-            binding.sky = skyTemplate.forChunk(resolve(pairing, skyTemplate.externTemplates()));
+            binding.sky = skyTemplate.forChunk(resolve(pairing, skyTemplate.externTemplates()), grid);
         }
         return binding;
     }

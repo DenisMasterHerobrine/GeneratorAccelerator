@@ -17,8 +17,10 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.blueprint.Blueprint
 import dev.denismasterherobrine.generatoraccelerator2.compat.lithostitched.LithostitchedInjectors;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lithostitched.LithostitchedRegions;
 import dev.denismasterherobrine.generatoraccelerator2.compat.spelunkery.SpelunkeryCells;
+import dev.denismasterherobrine.generatoraccelerator2.compat.spelunkery.SpelunkeryMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.supplementaries.Barnacles;
 import dev.denismasterherobrine.generatoraccelerator2.compat.zeta.ZetaClusters;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.Compat;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.SurfaceLevels;
 import dev.denismasterherobrine.generatoraccelerator2.features.FeatureStats;
 import dev.denismasterherobrine.generatoraccelerator2.features.modded.FeatureCopies;
@@ -147,7 +149,7 @@ public final class StepsCommand {
         send(source, "POI bookkeeping left out for writes between states without a POI type: " + (FeatureStats.DETAILED
                 ? String.valueOf(PoiStates.SKIPPED.sum()) : "counted with -Dgeneratoraccelerator2.features.stats=true")
             + (HookTargets.allowed(HookTargets.STATE_POI_SKIP) ? "" : " (off: another mod changes it)"));
-        if (SpelunkeryCells.searched() > 0) {
+        if (Compat.isLoaded(SpelunkeryMixins.MOD_ID) && SpelunkeryCells.searched() > 0) {
             send(source, "Spelunkery stripes' cellular noise: points searched " + SpelunkeryCells.searched()
                 + ", answers taken from the other noise's search " + SpelunkeryCells.shared());
         }
@@ -229,7 +231,7 @@ public final class StepsCommand {
         if (biomePrograms > 0) {
             send(source, "surface rules compiled per biome: " + biomePrograms + " programs (shared by biomes with the same folded rules "
                 + SurfaceProgram.BIOME_PROGRAMS_SHARED.sum() + " times), picked "
-                + SurfaceProgram.BIOME_PICKS.sum() + " times; rules asked as a new sequence of known rules "
+                + SurfaceProgram.BIOME_PICKS.sum() + " times; known rules asked as new objects "
                 + SurfaceBuilder.SHAPE_HITS.sum() + " times");
         }
         long columnAnswers = FlatClimateTree.GROUP_ANSWERED.sum();

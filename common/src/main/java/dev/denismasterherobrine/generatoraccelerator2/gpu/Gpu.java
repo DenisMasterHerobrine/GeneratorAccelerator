@@ -408,6 +408,10 @@ public final class Gpu {
             out.add(String.format(Locale.ROOT, "  given back to the CPU: %,d chunks whose aquifer cells' order decides a cache_2d value",
                 GpuWorldgen.C2D_CPU.sum()));
         }
+        if (GpuWorldgen.GRID_CPU.sum() > 0) {
+            out.add(String.format(Locale.ROOT, "  left to the CPU: %,d chunks that hold a cell point whose condition reads the chunk's flat_cache",
+                GpuWorldgen.GRID_CPU.sum()));
+        }
         if (GpuSteps.ENHANCED_CHUNKS.sum() > 0) {
             out.add(String.format(Locale.ROOT, "  other mods' structure pieces (YUNG's API, Integrated API) filled on the GPU: %,d chunks", GpuSteps.ENHANCED_CHUNKS.sum()));
         }

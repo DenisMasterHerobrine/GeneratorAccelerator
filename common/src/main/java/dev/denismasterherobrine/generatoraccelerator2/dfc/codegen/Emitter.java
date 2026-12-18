@@ -43,8 +43,12 @@ public final class Emitter {
     private static final int[] METHOD_BUDGETS = { 5500, 2500, 1200 };
     private static final int[] SPLIT_MINS = { 900, 300, 120 };
     public static final int MAX_COMPACT = METHOD_BUDGETS.length - 1;
+    /** More places that compute a shared value than any accepted program has. Emission stops there, and the next compaction level is tried. */
+    private static final int MAX_COMPUTED = 1 << 16;
     private final int methodBudget;
     private final int splitMin;
+    private final int compact;
+    private int computed;
 
     // Vanilla classes and members called by the generated code, under the running game's names ({@link Names}).
     // On Fabric these are intermediary names.
@@ -189,6 +193,7 @@ public final class Emitter {
     public Emitter(ClassWriter cw, String className, List<NoiseSpec> specs, List<BlendedSpec> blended, Mode mode, CoordDeps deps, int compact) {
         this.methodBudget = METHOD_BUDGETS[compact];
         this.splitMin = SPLIT_MINS[compact];
+        this.compact = compact;
         this.cw = cw;
         this.className = className;
         this.specs = specs;
@@ -440,6 +445,7 @@ public final class Emitter {
             case Node.NoiseAt x -> childrenSafe(n);
             case Node.IntToDouble x -> childrenSafe(n);
             case Node.RoundFloat x -> childrenSafe(n);
+            case Node.InFlatGrid x -> childrenSafe(n);
             // anything else (externs, the beardifier, blending, y readers, node types added later) stays per block
             default -> false;
         };
@@ -546,6 +552,9 @@ public final class Emitter {
         if (h != null) {
             emitHelperCall(mv, l, h);
         } else {
+            if (++computed > MAX_COMPUTED) {
+                throw new DfcCompileException(className + " computes its shared values in more than " + MAX_COMPUTED + " places", null, true);
+            }
             emitInline(mv, l, n);
         }
     }
@@ -592,7 +601,9 @@ public final class Emitter {
             return 12;
         }
         if (slot.containsKey(c)) {
-            return 30;
+            // Every use that can be the first holds the code that computes the value. Small shared nodes that read each other add up
+            // that way. The first layout leaves it out, so programs that fit keep the methods they have.
+            return compact > 0 && !eager.containsKey(c) ? 45 + size.getOrDefault(c, 0) : 30;
         }
         return size.getOrDefault(c, 0);
     }
@@ -677,6 +688,7 @@ public final class Emitter {
             case Node.NoiseAt na -> 14;
             case Node.IntToDouble i -> 6;
             case Node.RoundFloat r -> 2;
+            case Node.InFlatGrid g -> 10;
         };
     }
 
@@ -1081,6 +1093,12 @@ public final class Emitter {
                 emit(mv, l, r.value());
                 mv.visitInsn(Opcodes.D2F);
                 mv.visitInsn(Opcodes.F2D);
+            }
+            case Node.InFlatGrid g -> {
+                mv.visitVarInsn(Opcodes.ALOAD, 0);
+                emitInt(mv, l, g.x());
+                emitInt(mv, l, g.z());
+                mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, CompiledProgram.INTERNAL, "inFlatGrid", "(II)D", false);
             }
         }
     }

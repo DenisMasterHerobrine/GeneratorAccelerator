@@ -21,6 +21,8 @@ public final class SearchTies {
     public static final class Watch {
         boolean on;
         boolean unsure;
+        /** A search GA2 does not see was among them. */
+        boolean unseen;
     }
 
     /** Starts this thread's watch, or returns null when it already watches (an inner lookup then counts for the outer one). */
@@ -32,6 +34,7 @@ public final class SearchTies {
         }
         w.on = true;
         w.unsure = false;
+        w.unseen = false;
         WATCHING.incrementAndGet();
         return w;
     }
@@ -41,6 +44,24 @@ public final class SearchTies {
         w.on = false;
         WATCHING.decrementAndGet();
         return !w.unsure;
+    }
+
+    /**
+     * Runs a lookup and says whether another leaf was exactly as near as its answer. The same lookup may then answer otherwise the next
+     * time, in vanilla too. False when GA2 did not see one of its searches, since nothing is known then.
+     */
+    public static boolean tied(Runnable lookup) {
+        Watch w = start();
+        if (w == null) {
+            return false;
+        }
+        boolean sure;
+        try {
+            lookup.run();
+        } finally {
+            sure = end(w);
+        }
+        return !sure && !w.unseen;
     }
 
     /** True when this thread watches. */
@@ -71,6 +92,7 @@ public final class SearchTies {
     static void unsure(Watch w, int reason) {
         if (w.on) {
             w.unsure = true;
+            w.unseen |= reason == UNSEEN;
             REASONS[reason].increment();
         }
     }

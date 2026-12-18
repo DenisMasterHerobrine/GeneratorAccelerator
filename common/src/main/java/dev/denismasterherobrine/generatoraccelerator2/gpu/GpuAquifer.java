@@ -191,7 +191,7 @@ public final class GpuAquifer implements Aquifer {
                 double d13 = this.barrier;
                 if (Double.isNaN(d13)) {
                     DensityFunction.FunctionContext context = this.barrierContext;
-                    double d14 = t.spec.barrier.compute(context != null ? context : new DensityFunction.SinglePointContext(this.bx, this.by, this.bz));
+                    double d14 = t.barrier().compute(context != null ? context : new DensityFunction.SinglePointContext(this.bx, this.by, this.bz));
                     this.barrier = d14;
                     d12 = d14;
                 } else {

@@ -35,9 +35,17 @@ public final class PointTemplate {
         return rootCount;
     }
 
-    public PointProgram instantiate(DensityFunction[] externs) {
+    /** Whether a program keeps the noises of the column it was last prepared for. One program then serves one column at a time. */
+    public boolean hasColumnStates() {
+        return states.length > 0;
+    }
+
+    /** The program with the given externs, for the chunk whose flat-cache grid is {@code grid} ({@link FlatGrid#NONE} for no chunk). */
+    public PointProgram instantiate(DensityFunction[] externs, FlatGrid grid) {
         try {
-            return (PointProgram) ctor.invoke(specs, blended, externs, splines, StateDesc.instantiate(states, specs, blended), scratchSize, rootCount);
+            PointProgram program = (PointProgram) ctor.invoke(specs, blended, externs, splines, StateDesc.instantiate(states, specs, blended), scratchSize, rootCount);
+            program.grid(grid);
+            return program;
         } catch (Throwable t) {
             throw new DfcCompileException("could not instantiate point program", t);
         }

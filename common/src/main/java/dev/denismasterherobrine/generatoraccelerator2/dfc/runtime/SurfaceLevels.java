@@ -2,6 +2,7 @@ package dev.denismasterherobrine.generatoraccelerator2.dfc.runtime;
 
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.CoordDeps;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.RefCount;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.FlatGrid;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.PointProgram;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.PointTemplate;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.Node;
@@ -61,13 +62,13 @@ public final class SurfaceLevels {
     }
 
     /** The templates bound to a chunk. The walk's externs resolve to the chunk's wrappers ({@code wrapped} is its mapped router). */
-    public static SurfaceLevels bind(Templates templates, NoiseRouter base, NoiseRouter wrapped) {
-        return bind(templates, MarkerPairing.of(base, wrapped));
+    public static SurfaceLevels bind(Templates templates, NoiseRouter base, NoiseRouter wrapped, FlatGrid grid) {
+        return bind(templates, MarkerPairing.of(base, wrapped), grid);
     }
 
-    /** {@link #bind(Templates, NoiseRouter, NoiseRouter)} with the chunk's router pairing already made ({@link MarkerPairing#of}). */
-    public static SurfaceLevels bind(Templates templates, MarkerPairing pairing) {
-        FlatColumn flats = templates.flats() == null ? null : new FlatColumn(templates.flats().instantiate(templates.flats().externTemplates));
+    /** {@link #bind(Templates, NoiseRouter, NoiseRouter, FlatGrid)} with the chunk's router pairing already made ({@link MarkerPairing#of}). */
+    public static SurfaceLevels bind(Templates templates, MarkerPairing pairing, FlatGrid grid) {
+        FlatColumn flats = templates.flats() == null ? null : new FlatColumn(templates.flats().instantiate(templates.flats().externTemplates, grid));
         PointTemplate walk = templates.walk();
         DensityFunction[] externs = new DensityFunction[walk.externTemplates.length];
         boolean pure = templates.flats() == null || templates.flats().externTemplates.length == 0;
@@ -76,7 +77,7 @@ public final class SurfaceLevels {
             externs[i] = flat != null ? new FlatValue(flats, flat) : pairing.resolve(walk.externTemplates[i]);
             pure &= flat != null;
         }
-        return new SurfaceLevels(walk.instantiate(externs), pure);
+        return new SurfaceLevels(walk.instantiate(externs, grid), pure);
     }
 
     /** Vanilla's {@code computePreliminarySurfaceLevel} for the quart-aligned column {@code (x, z)}. */
