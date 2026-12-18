@@ -13,6 +13,7 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.biomeswevegone.Biom
 import dev.denismasterherobrine.generatoraccelerator2.compat.biomeswevegone.BiomesWeveGoneSurface;
 import dev.denismasterherobrine.generatoraccelerator2.compat.biomeswevegone.BiomesWeveGoneTerrain;
 import dev.denismasterherobrine.generatoraccelerator2.compat.blueprint.BlueprintClimate;
+import dev.denismasterherobrine.generatoraccelerator2.compat.byepregen.ByePregenMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.c2me.C2MEMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.chunky.ChunkyRequests;
 import dev.denismasterherobrine.generatoraccelerator2.compat.citadel.CitadelMixins;
@@ -188,6 +189,9 @@ public final class CompatModules {
         }
         if (Compat.isLoaded(BetterChunkLoadingMixins.MOD_ID)) {
             BetterChunkLoadingMixins.register();
+        }
+        if (Compat.isLoaded(ByePregenMixins.MOD_ID)) {
+            ByePregenMixins.register();
         }
         if (Compat.isLoaded(PastelMixins.MOD_ID)) {
             PastelGeodes.register();

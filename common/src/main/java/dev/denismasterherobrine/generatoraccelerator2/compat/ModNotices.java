@@ -35,6 +35,10 @@ public final class ModNotices {
         new Entry("smoothchunk", true, "With its default settings, Smooth Chunk Save does not save unfinished chunks. Trees and structures can then be cut off at "
             + "chunk borders. It also unloads chunks slowly, so they can fill the memory during pregeneration. Remove it, or set disableProtoSave to false and "
             + "chunkUnloadLimit to 200 in config/smoothchunk.json."),
+        // ByePregen's Arena loses the blocks GA2 writes. Takeover cancels it and everything else GA2 does itself (byepregen.ByePregenMixins)
+        new Entry("byepregen", true, "Generator Accelerator 2 and ByePregen speed up the same parts of world generation. With both, ores and trees went "
+            + "missing, so Generator Accelerator 2 turns those parts of ByePregen off. You can remove ByePregen, unless you use its optional light "
+            + "engine or chunk ticking."),
         new Entry("scalablelux", false, "ScalableLux and Generator Accelerator 2 both speed up light. ScalableLux replaces the light engine, so the light "
             + "speedups of Generator Accelerator 2 do nothing while it is installed. Both mods work together, but you only need one of them for light."));
 

@@ -9,7 +9,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 import net.minecraft.core.BlockPos;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.levelgen.BitRandomSource;
+import net.minecraft.world.level.levelgen.PositionalRandomFactory;
 import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
 import net.minecraft.world.level.levelgen.feature.configurations.NoneFeatureConfiguration;
@@ -116,6 +120,163 @@ class FeatureSafetyScanTest {
         assertTrue(FeatureSafetyScan.perPlacementState(InheritsPositions.class), "a modded superclass's placement");
         assertFalse(FeatureSafetyScan.perPlacementState(FillsOwnSet.class), "a set kept across placements");
         assertFalse(FeatureSafetyScan.perPlacementState(ReadsFirst.class), "a set read before it is assigned");
+    }
+
+    abstract static class RandomFeature extends Feature<NoneFeatureConfiguration> {
+        RandomFeature() {
+            super(NoneFeatureConfiguration.CODEC);
+        }
+    }
+
+    /** Draws from a random source made with the feature. */
+    static final class KeepsRandom extends RandomFeature {
+        private final RandomSource rand = RandomSource.create();
+
+        @Override
+        public boolean place(FeaturePlaceContext<NoneFeatureConfiguration> context) {
+            return rand.nextInt(10) == 0;
+        }
+    }
+
+    /** Hands its random source to other code, which draws from it. */
+    static final class HandsRandomOn extends RandomFeature {
+        private final RandomSource rand = RandomSource.create(5L);
+
+        @Override
+        public boolean place(FeaturePlaceContext<NoneFeatureConfiguration> context) {
+            return BlockPos.randomInCube(rand, 1, context.origin(), 3).iterator().hasNext();
+        }
+    }
+
+    /** Draws from a random source of the class. */
+    static final class StaticRandom extends RandomFeature {
+        private static final RandomSource RANDOM = RandomSource.create();
+
+        @Override
+        public boolean place(FeaturePlaceContext<NoneFeatureConfiguration> context) {
+            return RANDOM.nextBoolean();
+        }
+    }
+
+    /** Draws from sources several threads may use. */
+    @SuppressWarnings("deprecation")
+    static final class ThreadSafeRandoms extends RandomFeature {
+        private static final RandomSource RANDOM = RandomSource.createThreadSafe();
+        private final RandomSource rand = RandomSource.createThreadSafe();
+
+        @Override
+        public boolean place(FeaturePlaceContext<NoneFeatureConfiguration> context) {
+            return RANDOM.nextBoolean() && rand.nextBoolean();
+        }
+    }
+
+    /** A mod's own source that keeps nothing: every draw goes to the thread's own random. */
+    static final class ThreadRandom implements BitRandomSource {
+        @Override
+        public RandomSource fork() {
+            return RandomSource.create();
+        }
+
+        @Override
+        public PositionalRandomFactory forkPositional() {
+            return RandomSource.create().forkPositional();
+        }
+
+        @Override
+        public void setSeed(long seed) {}
+
+        @Override
+        public int next(int bits) {
+            return ThreadLocalRandom.current().nextInt() >>> 32 - bits;
+        }
+
+        @Override
+        public double nextGaussian() {
+            return ThreadLocalRandom.current().nextGaussian();
+        }
+    }
+
+    /** Draws from a mod's source without state, as BCLib's {@code MHelper.RANDOM_SOURCE}. */
+    static final class StatelessRandom extends RandomFeature {
+        private static final RandomSource RANDOM = new ThreadRandom();
+
+        @Override
+        public boolean place(FeaturePlaceContext<NoneFeatureConfiguration> context) {
+            return RANDOM.nextBoolean();
+        }
+    }
+
+    /** A mod's own source without fields that hands every draw to one shared source. */
+    static final class Forwarding implements BitRandomSource {
+        private static final RandomSource SHARED = RandomSource.create();
+
+        @Override
+        public RandomSource fork() {
+            return SHARED.fork();
+        }
+
+        @Override
+        public PositionalRandomFactory forkPositional() {
+            return SHARED.forkPositional();
+        }
+
+        @Override
+        public void setSeed(long seed) {}
+
+        @Override
+        public int next(int bits) {
+            return SHARED.nextInt() >>> 32 - bits;
+        }
+
+        @Override
+        public double nextGaussian() {
+            return SHARED.nextGaussian();
+        }
+    }
+
+    /** Draws from a source without fields of its own that is still shared. */
+    static final class ForwardedRandom extends RandomFeature {
+        private static final RandomSource RANDOM = new Forwarding();
+
+        @Override
+        public boolean place(FeaturePlaceContext<NoneFeatureConfiguration> context) {
+            return RANDOM.nextBoolean();
+        }
+    }
+
+    /** Keeps the placement's own random source in a field while it places. */
+    static final class AssignsRandom extends RandomFeature {
+        private RandomSource rand;
+
+        @Override
+        public boolean place(FeaturePlaceContext<NoneFeatureConfiguration> context) {
+            this.rand = context.random();
+            return draw();
+        }
+
+        private boolean draw() {
+            return rand.nextBoolean();
+        }
+    }
+
+    /** Two placements drawing from one source at once stop the game, or change each other's draws. */
+    @Test
+    void keptRandomsAreShared() {
+        for (Class<?> type : new Class<?>[] { KeepsRandom.class, HandsRandomOn.class, StaticRandom.class, ForwardedRandom.class }) {
+            String why = FeatureSafetyScan.sharedState(type);
+            assertNotNull(why, type.getSimpleName());
+            assertTrue(why.startsWith("draws from the shared random "), why);
+            assertFalse(FeatureSafetyScan.perPlacementState(type), "a copy would hold the same source: " + type.getSimpleName());
+        }
+        assertNull(FeatureSafetyScan.sharedState(ThreadSafeRandoms.class), "thread-safe sources");
+        assertNull(FeatureSafetyScan.sharedState(StatelessRandom.class), "a source without state");
+    }
+
+    /** The field is written in every placement, so the feature shares state, but a copy per thread has its own. */
+    @Test
+    void randomsAssignedInEveryPlacementAllowCopies() {
+        assertNotNull(FeatureSafetyScan.sharedState(AssignsRandom.class));
+        assertTrue(FeatureSafetyScan.perPlacementState(AssignsRandom.class));
     }
 
     @Test

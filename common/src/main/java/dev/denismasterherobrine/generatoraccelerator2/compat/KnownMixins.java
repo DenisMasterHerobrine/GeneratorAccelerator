@@ -5,6 +5,7 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.bettercaves.BetterC
 import dev.denismasterherobrine.generatoraccelerator2.compat.betterchunkloading.BetterChunkLoadingMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.biolith.BiolithMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.biomeswevegone.BiomesWeveGoneMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.byepregen.ByePregenMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.c2me.C2MEMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.citadel.CitadelMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.cobblemon.CobblemonMixins;
@@ -118,6 +119,7 @@ public final class KnownMixins {
         all.addAll(TerraBlenderMixins.ENTRIES);
         all.addAll(AlexsCavesMixins.ENTRIES);
         all.addAll(BetterChunkLoadingMixins.ENTRIES);
+        all.addAll(ByePregenMixins.ENTRIES);
         all.addAll(GtceuMixins.ENTRIES);
         all.addAll(FtbChunksMixins.ENTRIES);
         all.addAll(StructurifyMixins.ENTRIES);

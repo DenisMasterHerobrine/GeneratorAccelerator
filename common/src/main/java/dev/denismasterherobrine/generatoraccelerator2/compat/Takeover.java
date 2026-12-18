@@ -2,6 +2,7 @@ package dev.denismasterherobrine.generatoraccelerator2.compat;
 
 import dev.denismasterherobrine.generatoraccelerator2.ConfigFiles;
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
+import dev.denismasterherobrine.generatoraccelerator2.compat.byepregen.ByePregenMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.modernfix.ModernFixMixins;
 import dev.denismasterherobrine.generatoraccelerator2.memory.ProtoDrops;
 import java.nio.file.Files;
@@ -11,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
+import javax.annotation.Nullable;
 import org.slf4j.Logger;
 
 /**
@@ -24,17 +26,30 @@ import org.slf4j.Logger;
  *
  * <p>Consulted while mixins are applied, before game classes load, so it must not reference
  * Minecraft types. Turned off by {@code takeOver = false} in
- * {@code config/generatoraccelerator2/compat.toml} or {@code -Dgeneratoraccelerator2.takeOver=false}.
+ * {@code config/generatoraccelerator2/compat.toml} or {@code -Dgeneratoraccelerator2.takeOver=false}. Rules marked {@code always} stay:
+ * without them the world comes out wrong.
  */
 public final class Takeover {
     private Takeover() {}
 
     private static final Logger LOGGER = Ga2Log.get("Compat");
 
-    /** A cancelled mixin (exact class name, or a package prefix ending in '.'), why GA2 replaces it, and when. */
-    private record Rule(String mod, String mixin, String reason, BooleanSupplier when) {
+    /**
+     * A cancelled mixin (exact class name, or a package prefix ending in '.'), why GA2 replaces it, and when.
+     *
+     * @param always cancelled with {@code takeOver = false} too, because the mixin breaks world generation next to GA2
+     */
+    private record Rule(String mod, String mixin, String reason, BooleanSupplier when, boolean always) {
         Rule(String mod, String mixin, String reason) {
-            this(mod, mixin, reason, () -> true);
+            this(mod, mixin, reason, () -> true, false);
+        }
+
+        Rule(String mod, String mixin, String reason, BooleanSupplier when) {
+            this(mod, mixin, reason, when, false);
+        }
+
+        static Rule always(String mod, String mixin, String reason) {
+            return new Rule(mod, mixin, reason, () -> true, true);
         }
 
         boolean matches(String className) {
@@ -119,7 +134,28 @@ public final class Takeover {
         // Noisium (NoisiumForked): Noisium's generator mixin replaces the fill's section writes, and GA2's fill and GPU noise hooks
         // stood down for it. The results are vanilla's either way. Noisium's material rule, biome section fill and cell size caches
         // also give vanilla's results. All of Noisium's mixins go
-        new Rule("noisium", "io.github.steveplays28.noisium.mixin.", "Replaced by GA2's faster terrain fill and GPU terrain."));
+        new Rule("noisium", "io.github.steveplays28.noisium.mixin.", "Replaced by GA2's faster terrain fill and GPU terrain."),
+        // ByePregen. Its Arena keeps a new chunk's blocks outside the palette GA2 writes to (see ByePregenMixins). The density columns and the
+        // biome fill are parts of the Arena: ByePregen's own worldgen.arena.enabled = false turns them off as well
+        Rule.always(ByePregenMixins.MOD_ID, ByePregenMixins.PACKAGE + "arena.",
+            "Replaced by GA2's faster terrain fill. With both, ores and trees went missing."),
+        Rule.always(ByePregenMixins.MOD_ID, ByePregenMixins.PACKAGE + "dfc.", "Replaced by GA2's compiled terrain shape."),
+        Rule.always(ByePregenMixins.MOD_ID, ByePregenMixins.PACKAGE + "worldgen.biome.", "Replaced by GA2's GPU biomes and faster biome search."),
+        // these mixins do jobs of GA2's and have no options of their own, or are on by default
+        new Rule(ByePregenMixins.MOD_ID, ByePregenMixins.PACKAGE + "worldgen.noise.", "Replaced by GA2's compiled terrain shape."),
+        new Rule(ByePregenMixins.MOD_ID, ByePregenMixins.PACKAGE + "climate.", "Replaced by GA2's exact biome search."),
+        new Rule(ByePregenMixins.MOD_ID, ByePregenMixins.PACKAGE + "surface.", "Replaced by GA2's compiled surface rules."),
+        // the section cache is only read by ByePregen's feature mixins
+        new Rule(ByePregenMixins.MOD_ID, ByePregenMixins.PACKAGE + "feature.", "Replaced by GA2's faster ores, trees and placement checks."),
+        new Rule(ByePregenMixins.MOD_ID, ByePregenMixins.PACKAGE + "worldgen.cache.", "Replaced by GA2's faster block reads during generation."),
+        // drops every leaf tick made during generation. GA2 only leaves out those that change nothing
+        new Rule(ByePregenMixins.MOD_ID, ByePregenMixins.PACKAGE + "worldgen.feature.LeavesBlockWorldgenTickMixin", "Replaced by GA2's exact leaf updates."),
+        // saves new chunks from ChunkMap.save's head, past ChunkSerializer.write and GA2's storage hooks
+        new Rule(ByePregenMixins.MOD_ID, ByePregenMixins.PACKAGE + "chunkio.", "Replaced by GA2's faster chunk saving and loading."),
+        new Rule(ByePregenMixins.MOD_ID, ByePregenMixins.PACKAGE + "postprocess.", "Replaced by GA2's version, which leaves out updates that change nothing."),
+        // both go together: the first makes all containers share one lock object, which only works while the second makes locking do nothing
+        new Rule(ByePregenMixins.MOD_ID, ByePregenMixins.PACKAGE + "palette.PalettedContainerThreadingDetectorMixin", "Replaced by GA2's lighter block storage locks."),
+        new Rule(ByePregenMixins.MOD_ID, ByePregenMixins.PACKAGE + "palette.PalettedContainerNoLithiumMixin", "Replaced by GA2's lighter block storage locks."));
 
     private static final Map<String, String> CANCELLED = new ConcurrentHashMap<>();
     private static volatile Boolean enabled;
@@ -133,21 +169,33 @@ public final class Takeover {
         if (mixinClassName.startsWith("dev.denismasterherobrine.generatoraccelerator2.")) {
             return false;
         }
-        if (!enabled()) {
+        Rule rule = rule(mixinClassName, enabled());
+        if (rule == null) {
             return false;
         }
+        if (mixinClassName.equals(ModernFixMixins.RELEASE_PROTOCHUNKS_MAP)) {
+            ProtoDrops.tookOver();
+        }
+        if (CANCELLED.putIfAbsent(mixinClassName, rule.mod + ": " + rule.reason) == null) {
+            LOGGER.info("takeover {}: cancelled {} on {} ({})", rule.mod, mixinClassName, targets, rule.reason);
+        }
+        return true;
+    }
+
+    /** The rule that cancels the mixin, or null. With {@code takeOver} off only the rules marked {@code always} count. */
+    @Nullable
+    private static Rule rule(String mixinClassName, boolean takeOver) {
         for (Rule rule : RULES) {
-            if (rule.matches(mixinClassName)) {
-                if (mixinClassName.equals(ModernFixMixins.RELEASE_PROTOCHUNKS_MAP)) {
-                    ProtoDrops.tookOver();
-                }
-                if (CANCELLED.putIfAbsent(mixinClassName, rule.mod + ": " + rule.reason) == null) {
-                    LOGGER.info("takeover {}: cancelled {} on {} ({})", rule.mod, mixinClassName, targets, rule.reason);
-                }
-                return true;
+            if ((takeOver || rule.always) && rule.matches(mixinClassName)) {
+                return rule;
             }
         }
-        return false;
+        return null;
+    }
+
+    /** Whether a mixin is cancelled with {@code takeOver} on or off (tests). */
+    static boolean cancels(String mixinClassName, boolean takeOver) {
+        return rule(mixinClassName, takeOver) != null;
     }
 
     /**

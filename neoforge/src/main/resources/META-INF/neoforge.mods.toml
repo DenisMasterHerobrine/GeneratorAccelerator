@@ -48,6 +48,18 @@ reason = "With its default settings, Smooth Chunk Save does not save unfinished 
 ordering = "NONE"
 side = "BOTH"
 
+[[dependencies.generatoraccelerator2]]
+modId = "byepregen"
+type = "discouraged"
+reason = "Generator Accelerator 2 and ByePregen speed up the same parts of world generation. With both, ores and trees went missing, so Generator Accelerator 2 turns those parts of ByePregen off. You can remove ByePregen, unless you use its optional light engine or chunk ticking."
+ordering = "NONE"
+side = "BOTH"
+
+# Read by ByePregen 1.2.0 and later: options it turns off next to GA2. Its Arena loses the blocks GA2 writes.
+# GA2 also cancels the Arena itself (compat.Takeover), for older versions and for an option set to True by hand.
+[byepregen]
+conflict = ["worldgen.arena.enabled"]
+
 # The mod is built for Java 21. Older Java stops the game at load with a clear message.
 [features.generatoraccelerator2]
 javaVersion = "[21,)"
@@ -79,6 +91,9 @@ config = "generatoraccelerator2.compat.supplementaries.mixins.json"
 
 [[mixins]]
 config = "generatoraccelerator2.compat.gtceu.mixins.json"
+
+[[mixins]]
+config = "generatoraccelerator2.compat.byepregen.mixins.json"
 
 [[mixins]]
 config = "generatoraccelerator2.compat.chunky.mixins.json"

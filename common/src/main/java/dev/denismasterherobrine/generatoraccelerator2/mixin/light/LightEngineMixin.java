@@ -1,5 +1,6 @@
 package dev.denismasterherobrine.generatoraccelerator2.mixin.light;
 
+import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import dev.denismasterherobrine.generatoraccelerator2.light.FastLight;
 import dev.denismasterherobrine.generatoraccelerator2.light.Ga2LightEngine;
 import dev.denismasterherobrine.generatoraccelerator2.light.Ga2LightStorage;
@@ -28,7 +29,6 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
@@ -69,10 +69,13 @@ public abstract class LightEngineMixin implements Ga2LightEngine {
         return keys;
     }
 
-    /** The increase and decrease queues keep their arrays from batch to batch ({@link LightQueue}). */
-    @Redirect(method = "<init>", require = 0,
+    /**
+     * The increase and decrease queues keep their arrays from batch to batch ({@link LightQueue}). Not a redirect: that would push out
+     * ByePregen's redirects of the same two constructors, and the game would not start with its light engine on.
+     */
+    @ModifyExpressionValue(method = "<init>", require = 0,
         at = @At(value = "NEW", target = "()Lit/unimi/dsi/fastutil/longs/LongArrayFIFOQueue;"))
-    private LongArrayFIFOQueue ga2$lightQueue() {
+    private LongArrayFIFOQueue ga2$lightQueue(LongArrayFIFOQueue vanilla) {
         return new LightQueue();
     }
 

@@ -51,6 +51,7 @@
   "conflicts": {
     "noisium": "*",
     "zfastnoise": "*",
-    "smoothchunk": "*"
+    "smoothchunk": "*",
+    "byepregen": "*"
   }
 }

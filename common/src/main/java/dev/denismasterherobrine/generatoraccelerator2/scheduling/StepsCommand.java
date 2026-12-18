@@ -9,6 +9,7 @@ import dev.denismasterherobrine.generatoraccelerator2.biome.SearchTies;
 import dev.denismasterherobrine.generatoraccelerator2.carver.CarverPaths;
 import dev.denismasterherobrine.generatoraccelerator2.carver.CarverRunner;
 import dev.denismasterherobrine.generatoraccelerator2.carver.CarvingMaskRelease;
+import dev.denismasterherobrine.generatoraccelerator2.carver.ModdedCarvers;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
 import dev.denismasterherobrine.generatoraccelerator2.compat.biolith.BiolithSearch;
 import dev.denismasterherobrine.generatoraccelerator2.compat.biomeswevegone.ArchShape;
@@ -137,7 +138,8 @@ public final class StepsCommand {
         send(source, "carver runner: GA2 " + CarverRunner.CHUNKS_FAST.sum() + ", vanilla "
             + CarverRunner.CHUNKS_VANILLA.sum() + "; starts replayed "
             + CarverRunner.CARVES_REPLAYED.sum() + ", other carvers "
-            + CarverRunner.CARVES_FOREIGN.sum() + "; paths simulated "
+            + CarverRunner.CARVES_FOREIGN.sum() + "; carves one at a time (the carver keeps state) "
+            + ModdedCarvers.SERIALIZED.sum() + "; paths simulated "
             + CarverPaths.SIMULATED.sum() + ", reused " + CarverPaths.HITS.sum()
             + "; top materials from rules built once per chunk " + CarverRunner.topReused()
             + ", built per call (vanilla's) " + CarverRunner.topVanilla());
