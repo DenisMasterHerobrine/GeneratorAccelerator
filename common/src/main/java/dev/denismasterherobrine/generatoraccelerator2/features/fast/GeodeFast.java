@@ -72,11 +72,12 @@ public final class GeodeFast {
         return l;
     }
 
-    /** A thread's buffers for {@link #place}: a z slab's noise values, the points' distance terms of a block, a column of the noise. */
+    /** A thread's buffers for {@link #place}: a z slab's noise values and sums, the points' distance terms of a block, a column of the noise. */
     private static final class Scratch {
         private static final ThreadLocal<Scratch> MINE = ThreadLocal.withInitial(Scratch::new);
         double[] slab = new double[0];
         double[] inv = new double[0];
+        double[] sums = new double[0];
         NoiseSpec spec;
         NoiseSpec.Column column;
 
@@ -84,6 +85,7 @@ public final class GeodeFast {
             Scratch s = MINE.get();
             if (s.slab.length < slabSize) {
                 s.slab = new double[slabSize];
+                s.sums = new double[slabSize];
             }
             if (s.inv.length < points) {
                 s.inv = new double[points];
@@ -104,6 +106,75 @@ public final class GeodeFast {
             }
         }
         return true;
+    }
+
+    /**
+     * The points' sum d6 of every block of a z slab, or negative infinity where the bound rules the block out. Returns how many reach the
+     * outer layer. Pure arithmetic in methods of its own: a geode configuration not met before makes the JIT drop the compiled
+     * {@link #place}, and these loops must not go with it. Until the JIT is done again, all workers count into the same profile:
+     * in Terralith's skylands, whose islands are geodes, a chunk then held its locks for seconds.
+     */
+    private static int sums(NoiseSpec.Column column, double[] slab, double[] inv, double[] sums, BlockPos[] pointPos, int[] pointOffset, int points, double slack,
+                            double d4, double noiseMultiplier, int x0, int x1, int y0, int y1, int z) {
+        int nx = x1 - x0 + 1;
+        int hits = 0;
+        boolean slabMade = false;
+        for (int y = y0; y <= y1; y++) {
+            for (int x = x0; x <= x1; x++) {
+                double base = 0.0;
+                for (int i = 0; i < points; i++) {
+                    BlockPos p = pointPos[i];
+                    double dx = (double) x - (double) p.getX();
+                    double dy = (double) y - (double) p.getY();
+                    double dz = (double) z - (double) p.getZ();
+                    double v = Mth.invSqrt(dx * dx + dy * dy + dz * dz + (double) pointOffset[i]);
+                    inv[i] = v;
+                    base += v;
+                }
+                int at = (y - y0) * nx + (x - x0);
+                if (base + slack + 1.0E-9 * (Math.abs(base) + slack + 1.0) < d4) {
+                    sums[at] = Double.NEGATIVE_INFINITY;
+                    continue;
+                }
+                if (!slabMade) {
+                    noiseSlab(column, slab, x0, x1, y0, y1, z);
+                    slabMade = true;
+                }
+                double d8 = slab[at] * noiseMultiplier;
+                double d6 = 0.0;
+                for (int i = 0; i < points; i++) {
+                    d6 += inv[i] + d8;
+                }
+                sums[at] = d6;
+                if (!(d6 < d4)) {
+                    hits++;
+                }
+            }
+        }
+        return hits;
+    }
+
+    /**
+     * The noise of a z slab, made column by column. The octaves' lattice terms are kept down a column. With vanilla's settings the
+     * bound never holds (its slack exceeds the outer layer), so the noise is asked at every block of the box.
+     */
+    private static void noiseSlab(NoiseSpec.Column column, double[] slab, int x0, int x1, int y0, int y1, int z) {
+        int nx = x1 - x0 + 1;
+        for (int x = x0; x <= x1; x++) {
+            column.prepare((double) x, (double) z);
+            for (int y = y0; y <= y1; y++) {
+                slab[(y - y0) * nx + (x - x0)] = column.value((double) y);
+            }
+        }
+    }
+
+    /** The first block from {@code from} on that reaches the outer layer, or {@code size}. */
+    private static int nextHit(double[] sums, int from, int size, double d4) {
+        int at = from;
+        while (at < size && sums[at] < d4) {
+            at++;
+        }
+        return at;
     }
 
     public static boolean place(Feature<?> feature, FeaturePlaceContext<?> ctx, Ga2Region region) {
@@ -173,73 +244,55 @@ public final class GeodeFast {
         int az = origin.getZ() + minOffset, bz = origin.getZ() + maxOffset;
         int x0 = Math.min(ax, bx), x1 = Math.max(ax, bx), y0 = Math.min(ay, by), y1 = Math.max(ay, by), z0 = Math.min(az, bz), z1 = Math.max(az, bz);
         int nx = x1 - x0 + 1;
-        // with vanilla's settings the bound above never holds (its slack exceeds the outer layer), so the noise is asked at every block
-        // of the box. A z slab's values are made column by column, on first need. The octaves' lattice terms are kept down a column.
+        int slabSize = nx * (y1 - y0 + 1);
+        // each z slab's sums first, in methods of their own (see sums), then the blocks that reach the outer layer in vanilla's order
         Scratch scratch = Scratch.of(lastNoise.spec, nx * (y1 - y0 + 1), points);
         double[] slab = scratch.slab;
         double[] inv = scratch.inv;
+        double[] sums = scratch.sums;
         NoiseSpec.Column column = scratch.column;
         for (int z = z0; z <= z1; z++) {
+            int hits = sums(column, slab, inv, sums, pointPos, pointOffset, points, slack, d4, config.noiseMultiplier, x0, x1, y0, y1, z);
+            if (hits == 0) {
+                continue;
+            }
             BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
-            boolean slabMade = false;
-            for (int y = y0; y <= y1; y++) {
-                for (int x = x0; x <= x1; x++) {
-                    pos.set(x, y, z);
-                    double base = 0.0;
-                    for (int i = 0; i < points; i++) {
-                        double v = Mth.invSqrt(pos.distSqr(pointPos[i]) + (double) pointOffset[i]);
-                        inv[i] = v;
-                        base += v;
-                    }
-                    if (base + slack + 1.0E-9 * (Math.abs(base) + slack + 1.0) < d4) {
-                        continue;
-                    }
-                    if (!slabMade) {
-                        for (int cx = x0; cx <= x1; cx++) {
-                            column.prepare((double) cx, (double) z);
-                            for (int cy = y0; cy <= y1; cy++) {
-                                slab[(cy - y0) * nx + (cx - x0)] = column.value((double) cy);
+            for (int at = nextHit(sums, 0, slabSize, d4); at < slabSize; at = nextHit(sums, at + 1, slabSize, d4)) {
+                int y = y0 + at / nx;
+                int x = x0 + at % nx;
+                pos.set(x, y, z);
+                double d6 = sums[at];
+                double d8 = slab[at] * config.noiseMultiplier;
+                double d7 = 0.0;
+                for (BlockPos c : crackPos) {
+                    d7 += Mth.invSqrt(pos.distSqr(c) + crackOffset) + d8;
+                }
+                if (!(d6 < d4)) {
+                    if (crack && d7 >= d5 && d6 < d1) {
+                        Fast.safeSetBlock(cursor, pos, Blocks.AIR.defaultBlockState(), predicate);
+                        for (Direction direction : DIRECTIONS) {
+                            BlockPos neighbour = pos.relative(direction);
+                            FluidState fluid = cursor.readFluid(neighbour);
+                            if (!fluid.isEmpty()) {
+                                level.scheduleTick(neighbour, fluid.getType(), 0);
                             }
                         }
-                        slabMade = true;
-                    }
-                    // NormalNoise.getValue at the block, as the spec's column computes it. Each point's term is the bound's term.
-                    double d8 = slab[(y - y0) * nx + (x - x0)] * config.noiseMultiplier;
-                    double d6 = 0.0;
-                    double d7 = 0.0;
-                    for (int i = 0; i < points; i++) {
-                        d6 += inv[i] + d8;
-                    }
-                    for (BlockPos c : crackPos) {
-                        d7 += Mth.invSqrt(pos.distSqr(c) + crackOffset) + d8;
-                    }
-                    if (!(d6 < d4)) {
-                        if (crack && d7 >= d5 && d6 < d1) {
-                            Fast.safeSetBlock(cursor, pos, Blocks.AIR.defaultBlockState(), predicate);
-                            for (Direction direction : DIRECTIONS) {
-                                BlockPos neighbour = pos.relative(direction);
-                                FluidState fluid = cursor.readFluid(neighbour);
-                                if (!fluid.isEmpty()) {
-                                    level.scheduleTick(neighbour, fluid.getType(), 0);
-                                }
-                            }
-                        } else if (d6 >= d1) {
-                            Fast.safeSetBlock(cursor, pos, blocks.fillingProvider.getState(random, pos), predicate);
-                        } else if (d6 >= d2) {
-                            boolean alternate = (double) random.nextFloat() < config.useAlternateLayer0Chance;
-                            if (alternate) {
-                                Fast.safeSetBlock(cursor, pos, blocks.alternateInnerLayerProvider.getState(random, pos), predicate);
-                            } else {
-                                Fast.safeSetBlock(cursor, pos, blocks.innerLayerProvider.getState(random, pos), predicate);
-                            }
-                            if ((!config.placementsRequireLayer0Alternate || alternate) && (double) random.nextFloat() < config.usePotentialPlacementsChance) {
-                                placements.add(pos.immutable());
-                            }
-                        } else if (d6 >= d3) {
-                            Fast.safeSetBlock(cursor, pos, blocks.middleLayerProvider.getState(random, pos), predicate);
-                        } else if (d6 >= d4) {
-                            Fast.safeSetBlock(cursor, pos, blocks.outerLayerProvider.getState(random, pos), predicate);
+                    } else if (d6 >= d1) {
+                        Fast.safeSetBlock(cursor, pos, blocks.fillingProvider.getState(random, pos), predicate);
+                    } else if (d6 >= d2) {
+                        boolean alternate = (double) random.nextFloat() < config.useAlternateLayer0Chance;
+                        if (alternate) {
+                            Fast.safeSetBlock(cursor, pos, blocks.alternateInnerLayerProvider.getState(random, pos), predicate);
+                        } else {
+                            Fast.safeSetBlock(cursor, pos, blocks.innerLayerProvider.getState(random, pos), predicate);
                         }
+                        if ((!config.placementsRequireLayer0Alternate || alternate) && (double) random.nextFloat() < config.usePotentialPlacementsChance) {
+                            placements.add(pos.immutable());
+                        }
+                    } else if (d6 >= d3) {
+                        Fast.safeSetBlock(cursor, pos, blocks.middleLayerProvider.getState(random, pos), predicate);
+                    } else if (d6 >= d4) {
+                        Fast.safeSetBlock(cursor, pos, blocks.outerLayerProvider.getState(random, pos), predicate);
                     }
                 }
             }

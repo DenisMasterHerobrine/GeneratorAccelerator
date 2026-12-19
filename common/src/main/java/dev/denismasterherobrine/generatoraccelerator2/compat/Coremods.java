@@ -6,12 +6,14 @@ import dev.denismasterherobrine.generatoraccelerator2.platform.Platform;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.Handle;
@@ -107,13 +109,22 @@ public final class Coremods {
      * class. Classes whose bytes cannot be read are skipped (logged once).
      */
     public static void inspect(String className, ClassNode current) {
+        InspectionJournal.begin(className);
+        try {
+            inspectClass(className, current);
+        } finally {
+            InspectionJournal.end();
+        }
+    }
+
+    private static void inspectClass(String className, ClassNode current) {
         String internal = className.replace('.', '/');
         if (CHANGES.containsKey(internal)) {
             return;
         }
         Map<String, Change> changed = new HashMap<>();
         try {
-            ClassNode original = original(internal);
+            ClassNode original = original(internal, current);
             if (original == null) {
                 LOGGER.debug("{}: no jar bytes -> coremod check skipped", className);
             } else {
@@ -136,12 +147,24 @@ public final class Coremods {
         } catch (RuntimeException | IOException e) {
             LOGGER.warn("{}: jar bytes compare failed -> coremod check skipped", className, e);
         }
-        if (CHANGES.putIfAbsent(internal, Map.copyOf(changed)) == null && !changed.isEmpty()) {
-            for (Map.Entry<String, Change> e : changed.entrySet()) {
-                LOGGER.info("{}.{} modified outside Mixin by {} (calls {})", className, e.getKey(), e.getValue().mixin(),
+        InspectionJournal.coremods(internal, changed);
+        put(internal, changed);
+    }
+
+    /** Stores what {@link #inspect} found in a class (also when a class cache repeats it, see {@link InspectionJournal}). */
+    static void put(String internal, Map<String, Change> changed) {
+        // sorted: the hooks' lists of changes come out in the same order on every start
+        if (CHANGES.putIfAbsent(internal, Collections.unmodifiableMap(new TreeMap<>(changed))) == null && !changed.isEmpty()) {
+            for (Map.Entry<String, Change> e : new TreeMap<>(changed).entrySet()) {
+                LOGGER.info("{}.{} modified outside Mixin by {} (calls {})", internal.replace('/', '.'), e.getKey(), e.getValue().mixin(),
                     e.getValue().merged());
             }
         }
+    }
+
+    /** A getter Forge's coremod did not put in ({@link #forgeGetterMissing}). */
+    static void getterMissing(String fieldKey) {
+        FORGE_GETTERS_MISSING.add(fieldKey);
     }
 
     /** The changes coremods made to {@code method} (name + descriptor, or a bare name for every method of that name) of the class. Empty when none. */
@@ -200,7 +223,7 @@ public final class Coremods {
         return CHANGES.containsKey(internalName);
     }
 
-    private static ClassNode original(String internal) throws IOException {
+    private static ClassNode original(String internal, ClassNode loaded) throws IOException {
         byte[] bytes = null;
         for (ClassLoader loader : new ClassLoader[] { Coremods.class.getClassLoader(), Thread.currentThread().getContextClassLoader() }) {
             if (loader == null) {
@@ -219,13 +242,31 @@ public final class Coremods {
         ClassNode node = new ClassNode();
         new ClassReader(bytes).accept(node, ClassReader.SKIP_FRAMES);
         if (FORGE) {
-            applyForge(node);
+            applyForge(node, loaded);
         }
         return node;
     }
 
-    /** Forge's own coremods, applied to the jar's copy the way Forge applies them to the loaded class. */
-    static void applyForge(ClassNode node) {
+    /**
+     * Fields whose getter Forge's {@code field_to_method} coremod did not put in, as "class.field" (Mojang field names). The
+     * coremod refuses a field that is not private. Another mod's access transformer can widen one ({@code Biome.climateSettings} in
+     * ATM9), and then the class keeps reading the field.
+     */
+    private static final Set<String> FORGE_GETTERS_MISSING = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Whether the loaded class still reads {@code field} directly where Forge's coremod puts its getter. Its methods then see the
+     * unmodified value, and so must GA2. Known once a GA2 mixin's target class was inspected.
+     */
+    public static boolean forgeGetterMissing(String internalName, String mojangField) {
+        return FORGE_GETTERS_MISSING.contains(internalName + "." + mojangField);
+    }
+
+    /**
+     * Forge's own coremods, applied to the jar's copy the way Forge applied them to {@code loaded}, the class as the transformers
+     * left it (null: as Forge applies them when nothing stops it). A getter the loaded class lacks is left out.
+     */
+    static void applyForge(ClassNode node, ClassNode loaded) {
         Map<String, String> getters = FORGE_GETTERS.get(node.name);
         if (getters != null) {
             for (Map.Entry<String, String> g : getters.entrySet()) {
@@ -241,8 +282,15 @@ public final class Coremods {
                 }
                 String getterDesc = "()" + fieldDesc;
                 String getter = Names.runtimeMethod(node.name, g.getValue(), Names.mojangDesc(getterDesc));
+                if (loaded != null && readsField(loaded, field, getterDesc)) {
+                    InspectionJournal.getterMissing(node.name + "." + g.getKey());
+                    getterMissing(node.name + "." + g.getKey());
+                    InspectionJournal.info(LOGGER, "{}.{} is not read through Forge's {} (the field is not private) -> read as the class reads it",
+                        node.name.replace('/', '.'), g.getKey(), g.getValue());
+                    continue;
+                }
                 for (MethodNode m : node.methods) {
-                    if (m.name.equals(getter) && m.desc.equals(getterDesc) || m.desc.equals(getterDesc)) {
+                    if (m.desc.equals(getterDesc)) {
                         continue; // Forge skips the getter and every method with its descriptor
                     }
                     for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
@@ -269,6 +317,22 @@ public final class Coremods {
                 }
             }
         }
+    }
+
+    /** Whether a method of {@code loaded} reads {@code field} of its own class where Forge's getter would. */
+    private static boolean readsField(ClassNode loaded, String field, String getterDesc) {
+        for (MethodNode m : loaded.methods) {
+            if (m.desc.equals(getterDesc)) {
+                continue;
+            }
+            for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                if (insn.getOpcode() == Opcodes.GETFIELD && insn instanceof FieldInsnNode f && f.owner.equals(loaded.name)
+                    && f.name.equals(field)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** The change from {@code original} to {@code current}, or null when they are the same code. */

@@ -5,6 +5,7 @@ import dev.denismasterherobrine.generatoraccelerator2.chunkio.SectionWrites;
 import dev.denismasterherobrine.generatoraccelerator2.compat.CompatAdapters;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
 import dev.denismasterherobrine.generatoraccelerator2.compat.Reflect;
+import dev.denismasterherobrine.generatoraccelerator2.state.SectionWriteHeads;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
@@ -26,6 +27,8 @@ public final class BlockSwapSections {
 
     public static void register() {
         CompatAdapters.register(HookTargets.NOISE_SECTION_WRITES, BlockSwapMixins.SECTION, BlockSwapSections::setUp);
+        // GA2's own section write runs Block Swap's head injection itself
+        CompatAdapters.register(HookTargets.SECTION_WRITE, BlockSwapMixins.SECTION, () -> SectionWriteHeads.BLOCK_SWAP != null);
     }
 
     private static synchronized boolean setUp() {

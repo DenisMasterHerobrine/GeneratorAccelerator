@@ -45,6 +45,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  *     <li>{@link Place#BEFORE_RULES}: after the eroded badlands extension, before the heightmap read that starts the rule walk.</li>
  *     <li>{@link Place#FROZEN}: after the walk, at the frozen ocean test ({@code holder.is(FROZEN_OCEAN)}). Code before the
  *     test runs first, then at most one wrapper of the test.</li>
+ *     <li>{@link Place#DEEP_FROZEN}: after that test answered false, before the deep frozen ocean test
+ *     ({@code holder.is(DEEP_FROZEN_OCEAN)}).</li>
  *     <li>{@link Place#END}: once, at the return of {@code buildSurface}, after the loop.</li>
  * </ul>
  * Handlers that share values through MixinExtras' {@code @Share} get references that live for one build ({@link Frame#shared}).
@@ -52,7 +54,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public final class ColumnHooks {
     private ColumnHooks() {}
 
-    public enum Place { START, TOP, BEFORE_RULES, FROZEN, END }
+    public enum Place { START, TOP, BEFORE_RULES, FROZEN, DEEP_FROZEN, END }
 
     /** What vanilla's column loop holds where the hooks run: the method's arguments and the column's locals. One per build. */
     public static final class Frame {
@@ -339,6 +341,7 @@ public final class ColumnHooks {
         List<Hook> top = new ArrayList<>();
         List<Hook> rules = new ArrayList<>();
         List<Hook> frozen = new ArrayList<>();
+        List<Hook> deepFrozen = new ArrayList<>();
         Hook topWrapper = null;
         Hook frozenWrapper = null;
         boolean local = true;
@@ -411,10 +414,16 @@ public final class ColumnHooks {
                         frozen.add(h);
                     }
                 }
+                case DEEP_FROZEN -> {
+                    if (h.wrapper()) {
+                        throw new IllegalStateException("a wrapper of the deep frozen ocean test");
+                    }
+                    deepFrozen.add(h);
+                }
             }
         }
         return new Resolved(start.toArray(new Hook[0]), top.toArray(new Hook[0]), topWrapper, rules.toArray(new Hook[0]), frozen.toArray(new Hook[0]), frozenWrapper,
-            end.toArray(new Hook[0]), local, context, true);
+            deepFrozen.toArray(new Hook[0]), end.toArray(new Hook[0]), local, context, true);
     }
 
     private static String handlerName(String nameAndDesc) {
@@ -423,10 +432,15 @@ public final class ColumnHooks {
     }
 
     /** Every hook by place, in execution order. */
-    public record Resolved(Hook[] start, Hook[] top, Hook topWrapper, Hook[] rules, Hook[] frozen, Hook frozenWrapper, Hook[] end, boolean columnLocal,
-                           boolean needsRuleContext, boolean valid) {
-        static final Resolved NONE = new Resolved(new Hook[0], new Hook[0], null, new Hook[0], new Hook[0], null, new Hook[0], true, false, true);
-        static final Resolved INVALID = new Resolved(new Hook[0], new Hook[0], null, new Hook[0], new Hook[0], null, new Hook[0], true, false, false);
+    public record Resolved(Hook[] start, Hook[] top, Hook topWrapper, Hook[] rules, Hook[] frozen, Hook frozenWrapper, Hook[] deepFrozen, Hook[] end,
+                           boolean columnLocal, boolean needsRuleContext, boolean valid) {
+        static final Resolved NONE = empty(true);
+        static final Resolved INVALID = empty(false);
+
+        private static Resolved empty(boolean valid) {
+            Hook[] none = new Hook[0];
+            return new Resolved(none, none, null, none, none, null, none, none, true, false, valid);
+        }
 
         private static final Test PLAIN = Holder::is;
 
@@ -452,7 +466,7 @@ public final class ColumnHooks {
 
         /** Whether some hook may read the NoiseChunk ({@link Hook#readsNoiseChunk}). */
         boolean readsNoiseChunk() {
-            for (Hook[] hooks : new Hook[][] { start, top, rules, frozen, end, { topWrapper, frozenWrapper } }) {
+            for (Hook[] hooks : new Hook[][] { start, top, rules, frozen, deepFrozen, end, { topWrapper, frozenWrapper } }) {
                 for (Hook h : hooks) {
                     if (h != null && h.readsNoiseChunk()) {
                         return true;
@@ -464,7 +478,7 @@ public final class ColumnHooks {
 
         /** Whether some hook keeps a build's values in the surface system ({@link Hook#keepsSystemState}). */
         boolean keepsSystemState() {
-            for (Hook[] hooks : new Hook[][] { start, top, rules, frozen, end, { topWrapper, frozenWrapper } }) {
+            for (Hook[] hooks : new Hook[][] { start, top, rules, frozen, deepFrozen, end, { topWrapper, frozenWrapper } }) {
                 for (Hook h : hooks) {
                     if (h != null && h.keepsSystemState()) {
                         return true;
@@ -526,6 +540,11 @@ public final class ColumnHooks {
             } catch (Throwable t) {
                 throw rethrow(t);
             }
+        }
+
+        /** The hooks before the deep frozen ocean test. Vanilla asks that test only when the frozen ocean test answered false. */
+        public void deepFrozen(Frame f) {
+            run(deepFrozen, f);
         }
 
         static RuntimeException rethrow(Throwable t) {

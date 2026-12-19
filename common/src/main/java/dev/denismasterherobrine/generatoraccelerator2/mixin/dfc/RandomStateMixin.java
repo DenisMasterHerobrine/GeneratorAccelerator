@@ -3,12 +3,14 @@ package dev.denismasterherobrine.generatoraccelerator2.mixin.dfc;
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
 import dev.denismasterherobrine.generatoraccelerator2.aquifer.AquiferFastPath;
 import dev.denismasterherobrine.generatoraccelerator2.aquifer.SurfaceLevelCache;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.GridTests;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.StateDependence;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.Node;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.pipeline.Compiler;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.BoundSampler;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.Ga2RandomState;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.ProgramSet;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.TerrainDetail;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.levelgen.DensityFunction;
@@ -24,6 +26,7 @@ import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -43,6 +46,7 @@ public abstract class RandomStateMixin implements Ga2RandomState {
     @Inject(method = "<init>", at = @At("TAIL"))
     private void ga2$compile(NoiseGeneratorSettings settings, HolderGetter<NormalNoise.NoiseParameters> noises, long seed, CallbackInfo ci) {
         this.ga2$programs = Compiler.compile(this.router, this.sampler);
+        TerrainDetail.plan((RandomState) (Object) this, settings, seed, this.ga2$programs);
         if (this.ga2$programs != null && this.ga2$programs.globalSampler() != null) {
             this.ga2$sharedSampler = BoundSampler.bindShared(this.sampler, this.ga2$programs.globalSampler());
         }
@@ -74,12 +78,30 @@ public abstract class RandomStateMixin implements Ga2RandomState {
                     : "neighbourhoods classified after surface levels (order dep: {})",
                 StateDependence.orderDependence(roots, AquiferFastPath.STATUS_FIELDS));
         }
-        SurfaceLevelCache.register((RandomState) (Object) this,
-            this.ga2$programs != null && StateDependence.chunkIndependent(this.ga2$programs.routerRoots(), "initial_density_without_jaggedness"));
+        // a chunk asks levels at columns outside its own grid too
+        SurfaceLevelCache.register((RandomState) (Object) this, roots != null && StateDependence.chunkIndependent(roots, ga2$LEVELS)
+            ? GridTests.sharing(List.of(roots.get(ga2$LEVELS)), false) : null);
     }
+
+    @Unique
+    private static final String ga2$LEVELS = "initial_density_without_jaggedness";
 
     @Override
     public ProgramSet ga2$programs() {
         return this.ga2$programs;
+    }
+
+    /** {@code HeightProbes}' table. Its fields are final, so a thread that reads it sees it whole. */
+    @Unique
+    private Object ga2$heightProbes;
+
+    @Override
+    public Object ga2$heightProbes() {
+        return this.ga2$heightProbes;
+    }
+
+    @Override
+    public void ga2$setHeightProbes(Object table) {
+        this.ga2$heightProbes = table;
     }
 }

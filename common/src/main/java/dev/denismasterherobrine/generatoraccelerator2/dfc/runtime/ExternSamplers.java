@@ -118,8 +118,12 @@ public final class ExternSamplers {
     public record GpuForm(int kind, int[] ints, float[] floats, float[] table) {
         /** FastNoiseLite's cellular noise in 3D ({@code fnl_cellular}). */
         public static final int FNL_CELLULAR = 1;
-        /** Lithostitched's {@code cellular} density function without a condition ({@code litho_cellular}). */
+        /** The walk of Lithostitched's {@code cellular} density function ({@code litho_cellular}). */
         public static final int LITHO_CELLULAR = 2;
+        /** The same walk, giving where a winning cell's point lies ({@code litho_cellular}). Those values need all of a double. */
+        public static final int LITHO_CELL_POINT = 3;
+        /** FastNoiseLite's simplex and Perlin noises in 3D, with their fractals ({@code fnl_gradient}). */
+        public static final int FNL_GRADIENT = 4;
     }
 
     private static final Map<Integer, GpuForm> GPU = new ConcurrentHashMap<>();

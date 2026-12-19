@@ -2,6 +2,7 @@ package dev.denismasterherobrine.generatoraccelerator2.storage;
 
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
 import dev.denismasterherobrine.generatoraccelerator2.chunkio.VerifyCounter;
+import dev.denismasterherobrine.generatoraccelerator2.chunkload.RangeFutures;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
 import dev.denismasterherobrine.generatoraccelerator2.memory.MemoryPressure;
 import java.util.Arrays;
@@ -238,6 +239,9 @@ public final class SavePrep {
      */
     @Nullable
     private static ChunkAccess chunkToSave(ChunkHolder holder) {
+        if (holder instanceof RangeFutures.Holder waits && waits.ga2$openSaveWait() != null) {
+            return null;
+        }
         CompletableFuture<ChunkAccess> future = holder.getChunkToSave();
         return future.isDone() && !future.isCompletedExceptionally() ? future.getNow(null) : null;
     }

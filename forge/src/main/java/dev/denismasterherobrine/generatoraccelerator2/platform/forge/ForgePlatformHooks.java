@@ -1,5 +1,7 @@
 package dev.denismasterherobrine.generatoraccelerator2.platform.forge;
 
+import dev.denismasterherobrine.generatoraccelerator2.compat.Coremods;
+import dev.denismasterherobrine.generatoraccelerator2.mixin.features.ClimateInspectMixin;
 import dev.denismasterherobrine.generatoraccelerator2.platform.PlatformHooks;
 import java.lang.reflect.Method;
 import java.util.function.BiConsumer;
@@ -27,14 +29,15 @@ public final class ForgePlatformHooks implements PlatformHooks.Service {
     }
 
     // Looking a method up resolves every method signature of the class. A mod's block may declare methods with client-only
-    // types, which a dedicated server does not have, so the lookup fails with a LinkageError. Such a class is asked as Forge
-    // asks it.
+    // types, which a dedicated server does not have, so the lookup fails. FML's RuntimeDistCleaner throws a plain
+    // RuntimeException for those ("Attempted to load class ... for invalid dist DEDICATED_SERVER"), a missing class is a
+    // LinkageError. Such a class is asked as Forge asks it.
     @Override
     public boolean positionalLightEmission(Class<?> blockClass) {
         try {
             Method m = blockClass.getMethod("getLightEmission", BlockState.class, BlockGetter.class, BlockPos.class);
             return m.getDeclaringClass() != IForgeBlock.class;
-        } catch (NoSuchMethodException | LinkageError e) {
+        } catch (NoSuchMethodException | LinkageError | RuntimeException e) {
             return true;
         }
     }
@@ -50,7 +53,7 @@ public final class ForgePlatformHooks implements PlatformHooks.Service {
         try {
             Method m = chunkClass.getMethod("findBlocks", BiPredicate.class, BiConsumer.class);
             return m.getDeclaringClass() == ChunkAccess.class;
-        } catch (NoSuchMethodException | LinkageError e) {
+        } catch (NoSuchMethodException | LinkageError | RuntimeException e) {
             return false;
         }
     }
@@ -60,9 +63,18 @@ public final class ForgePlatformHooks implements PlatformHooks.Service {
         return DungeonHooks.getRandomDungeonMob(random);
     }
 
+    /**
+     * As {@code Biome}'s own methods read it: through Forge's getter, with biome modifiers, or the plain field where Forge's coremod
+     * could not put the getter in ({@link Coremods#forgeGetterMissing}).
+     */
     @Override
     public Biome.ClimateSettings climateSettings(Biome biome) {
-        return biome.getModifiedClimateSettings();
+        return RawClimate.READ ? ((ClimateInspectMixin) (Object) biome).ga2$climateSettings() : biome.getModifiedClimateSettings();
+    }
+
+    /** Decided at the first biome. {@code Biome} was inspected when it loaded. */
+    private static final class RawClimate {
+        static final boolean READ = Coremods.forgeGetterMissing("net/minecraft/world/level/biome/Biome", "climateSettings");
     }
 
     /** Forge's {@code processBlockInfos} calls {@code process}, which hands the template on and by default calls {@code processBlock}. */

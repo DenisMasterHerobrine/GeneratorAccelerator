@@ -141,6 +141,9 @@ public final class SelfTest {
         StructureManager structures = heights instanceof ServerLevel level ? level.structureManager() : null;
         Beardifier none = BeardExtras.withEmptyLists(new Beardifier(new ObjectArrayList<Beardifier.Rigid>().iterator(),
             new ObjectArrayList<JigsawJunction>().iterator()));
+        // Another mod's change to the fill can keep the noise on the CPU. Then only the biomes are compared and no chunk is filled here.
+        // Older Better Caves stops its work on liquids after such a fill, which runs outside a worldgen region.
+        boolean noise = GpuSteps.noiseHooksOff() == null;
         int compared = 0;
         for (int[] c : CHUNKS) {
             ChunkPos pos = new ChunkPos(c[0], c[1]);
@@ -170,18 +173,20 @@ public final class SelfTest {
                     GpuSteps.cpuOnly(() -> generator.createBiomes(Runnable::run, randomState, Blender.empty(), structures, gpu)).join();
                 }
             }
-            // no structures, but the chunk's Better Caves liquid regions, which the CPU's aquifer applies too
-            int[] liquids = GpuSteps.liquids(wg, randomState, pos);
-            if (liquids == GpuSteps.LIQUID_WITHOUT_ID) {
-                continue;
-            }
-            GpuWorldgen.Beard beard = liquids == null ? GpuWorldgen.Beard.NONE : new GpuWorldgen.Beard(new int[0], new int[0], liquids);
-            GpuWorldgen.NoiseResult n = wg.noise(pos, beard).get(60, TimeUnit.SECONDS);
-            if (n == null) {
-                continue; // Handed to the CPU, as in game: a recheck list overflow, or aquifer cells whose order decides a value.
-            }
-            if (!Apply.noise(wg, gpu, n)) {
-                return "GPU blocks not applicable to chunk " + pos;
+            if (noise) {
+                // no structures, but the chunk's Better Caves liquid regions, which the CPU's aquifer applies too
+                int[] liquids = GpuSteps.liquids(wg, randomState, pos);
+                if (liquids == GpuSteps.LIQUID_WITHOUT_ID) {
+                    continue;
+                }
+                GpuWorldgen.Beard beard = liquids == null ? GpuWorldgen.Beard.NONE : new GpuWorldgen.Beard(new int[0], new int[0], liquids);
+                GpuWorldgen.NoiseResult n = wg.noise(pos, beard).get(60, TimeUnit.SECONDS);
+                if (n == null) {
+                    continue; // Handed to the CPU, as in game: a recheck list overflow, or aquifer cells whose order decides a value.
+                }
+                if (!Apply.noise(wg, gpu, n)) {
+                    return "GPU blocks not applicable to chunk " + pos;
+                }
             }
             ProtoChunk cpu = new ProtoChunk(pos, UpgradeData.EMPTY, heights, biomes, null);
             if (start != null) {
@@ -189,8 +194,10 @@ public final class SelfTest {
             }
             cpu.getOrCreateNoiseChunk(ch -> NoiseChunk.forChunk(ch, randomState, none, settings.value(), picker.get(), Blender.empty()));
             GpuSteps.cpuOnly(() -> generator.createBiomes(Runnable::run, randomState, Blender.empty(), structures, cpu)).join();
-            GpuSteps.cpuOnly(() -> generator.fillFromNoise(Runnable::run, Blender.empty(), randomState, structures, cpu)).join();
-            String diff = ChunkCompare.blocks(cpu, gpu);
+            if (noise) {
+                GpuSteps.cpuOnly(() -> generator.fillFromNoise(Runnable::run, Blender.empty(), randomState, structures, cpu)).join();
+            }
+            String diff = noise ? ChunkCompare.blocks(cpu, gpu) : null;
             if (diff == null && b != null) {
                 diff = ChunkCompare.biomes(cpu, gpu, b::tie);
             } else if (diff == null && start != null) {

@@ -79,7 +79,7 @@ class CarverExactnessTest {
                 TerrainHarness.ChunkLookup lookup = TerrainHarness.carverNeighbourhood(w, actual);
                 long before = CarverRunner.CHUNKS_FAST.sum();
                 boolean ran = CarverRunner.apply(w.generator, lookup::get, w.registries.access, w.seed, w.randomState,
-                    new BiomeManager((x, y, z) -> { throw new IllegalStateException("level biome source used"); }, w.zoomSeed), actual, GenerationStep.Carving.AIR);
+                    new BiomeManager((x, y, z) -> { throw new IllegalStateException("level biome source used"); }, w.zoomSeed), actual, GenerationStep.Carving.AIR, null);
                 assertTrue(ran, "GA2 carver runner declined " + preset + " " + at[0] + "," + at[1]);
                 assertEquals(before + 1, CarverRunner.CHUNKS_FAST.sum());
                 List<String> diff = FeatureCompare.compare(expected, actual, 12);

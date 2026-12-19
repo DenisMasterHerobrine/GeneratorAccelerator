@@ -75,6 +75,9 @@ out.add(na.x()); out.add(na.y()); out.add(na.z());
             intChildren(i.value(), out);
         } else if (n instanceof Node.RoundFloat r) {
             out.add(r.value());
+        } else if (n instanceof Node.InFlatGrid g) {
+            intChildren(g.x(), out);
+            intChildren(g.z(), out);
         }
         return out;
     }

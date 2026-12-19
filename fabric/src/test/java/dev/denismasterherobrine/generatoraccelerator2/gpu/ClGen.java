@@ -1085,6 +1085,8 @@ final class ClGen {
                 return tmp(sb, "(R) (double) (" + evInt(i.value(), sb) + ")");
             } else if (n instanceof Node.RoundFloat r) {
                 return tmp(sb, "(R) (float) " + ev(r.value(), sb));
+            } else if (n instanceof Node.InFlatGrid g) {
+                throw new Unsupported("a flat_cache read at another position");
             } else {
                 throw new IllegalStateException(String.valueOf(n));
             }

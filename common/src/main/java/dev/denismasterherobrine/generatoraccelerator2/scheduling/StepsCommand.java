@@ -8,12 +8,17 @@ import dev.denismasterherobrine.generatoraccelerator2.biome.FusedLookup;
 import dev.denismasterherobrine.generatoraccelerator2.biome.SearchTies;
 import dev.denismasterherobrine.generatoraccelerator2.carver.CarverPaths;
 import dev.denismasterherobrine.generatoraccelerator2.carver.CarverRunner;
+import dev.denismasterherobrine.generatoraccelerator2.carver.CarvingMaskRelease;
+import dev.denismasterherobrine.generatoraccelerator2.carver.ModdedCarvers;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
 import dev.denismasterherobrine.generatoraccelerator2.compat.biolith.BiolithSearch;
+import dev.denismasterherobrine.generatoraccelerator2.compat.biomeswevegone.ArchShape;
 import dev.denismasterherobrine.generatoraccelerator2.compat.blueprint.BlueprintClimate;
 import dev.denismasterherobrine.generatoraccelerator2.compat.spelunkery.SpelunkeryCells;
+import dev.denismasterherobrine.generatoraccelerator2.compat.spelunkery.SpelunkeryMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.supplementaries.Barnacles;
 import dev.denismasterherobrine.generatoraccelerator2.compat.zeta.ZetaClusters;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.Compat;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.SurfaceLevels;
 import dev.denismasterherobrine.generatoraccelerator2.features.FeatureStats;
 import dev.denismasterherobrine.generatoraccelerator2.features.placement.EveryLayer;
@@ -22,16 +27,24 @@ import dev.denismasterherobrine.generatoraccelerator2.features.region.RegionRead
 import dev.denismasterherobrine.generatoraccelerator2.light.FastLight;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.scheduling.ChunkMapHoldersAccessor;
 import dev.denismasterherobrine.generatoraccelerator2.state.PoiStates;
+import dev.denismasterherobrine.generatoraccelerator2.storage.ExternalChunks;
+import dev.denismasterherobrine.generatoraccelerator2.storage.FastCount;
 import dev.denismasterherobrine.generatoraccelerator2.storage.FastPack;
+import dev.denismasterherobrine.generatoraccelerator2.storage.IoDrain;
 import dev.denismasterherobrine.generatoraccelerator2.storage.LoadPrep;
 import dev.denismasterherobrine.generatoraccelerator2.storage.Precompress;
 import dev.denismasterherobrine.generatoraccelerator2.storage.RegionScan;
 import dev.denismasterherobrine.generatoraccelerator2.storage.RegionSync;
 import dev.denismasterherobrine.generatoraccelerator2.storage.SavePrep;
+import dev.denismasterherobrine.generatoraccelerator2.storage.WriteBatches;
 import dev.denismasterherobrine.generatoraccelerator2.structure.HeightProbes;
+import dev.denismasterherobrine.generatoraccelerator2.structure.JigsawRepeats;
+import dev.denismasterherobrine.generatoraccelerator2.structure.PlacementLocks;
 import dev.denismasterherobrine.generatoraccelerator2.structure.TemplatePlacement;
 import dev.denismasterherobrine.generatoraccelerator2.compat.yungscavebiomes.FrostedCaves;
 import dev.denismasterherobrine.generatoraccelerator2.features.modded.FeatureCopies;
+import dev.denismasterherobrine.generatoraccelerator2.structure.HeightWalk;
+import dev.denismasterherobrine.generatoraccelerator2.structure.JigsawSpace;
 import dev.denismasterherobrine.generatoraccelerator2.surface.LoopRules;
 import dev.denismasterherobrine.generatoraccelerator2.surface.NoiseBiomeMemo;
 import dev.denismasterherobrine.generatoraccelerator2.surface.SurfaceBuilder;
@@ -126,14 +139,16 @@ public final class StepsCommand {
         send(source, "carver runner: GA2 " + CarverRunner.CHUNKS_FAST.sum() + ", vanilla "
             + CarverRunner.CHUNKS_VANILLA.sum() + "; starts replayed "
             + CarverRunner.CARVES_REPLAYED.sum() + ", other carvers "
-            + CarverRunner.CARVES_FOREIGN.sum() + "; paths simulated "
+            + CarverRunner.CARVES_FOREIGN.sum() + "; carves one at a time (the carver keeps state) "
+            + ModdedCarvers.SERIALIZED.sum() + "; paths simulated "
             + CarverPaths.SIMULATED.sum() + ", reused " + CarverPaths.HITS.sum()
             + "; top materials from rules built once per chunk " + CarverRunner.topReused()
             + ", built per call (vanilla's) " + CarverRunner.topVanilla());
+        send(source, CarvingMaskRelease.stats());
         send(source, "POI bookkeeping left out for writes between states without a POI type: " + (FeatureStats.DETAILED
                 ? String.valueOf(PoiStates.SKIPPED.sum()) : "counted with -Dgeneratoraccelerator2.features.stats=true")
             + (HookTargets.allowed(HookTargets.STATE_POI_SKIP) ? "" : " (off: another mod changes it)"));
-        if (SpelunkeryCells.searched() > 0) {
+        if (Compat.isLoaded(SpelunkeryMixins.MOD_ID) && SpelunkeryCells.searched() > 0) {
             send(source, "Spelunkery stripes' cellular noise: points searched " + SpelunkeryCells.searched()
                 + ", answers taken from the other noise's search " + SpelunkeryCells.shared());
         }
@@ -146,6 +161,11 @@ public final class StepsCommand {
             send(source, "Supplementaries' barnacles searched once per direction: " + Barnacles.PLACEMENTS.sum()
                 + " placements, rounds left out " + Barnacles.ROUNDS_SKIPPED.sum());
         }
+        if (ArchShape.BALLS.sum() > 0) {
+            send(source, "Oh The Biomes We've Gone's arches: balls walked inside the piece's box " + ArchShape.BALLS.sum() + " (out of its reach "
+                + ArchShape.OUT_OF_REACH.sum() + "); placements beside another chunk's " + PlacementLocks.UNLOCKED.sum()
+                + (HookTargets.allowed(HookTargets.BWG_ARCH_PLACEMENT) ? "" : " (off: one chunk at a time)"));
+        }
         send(source, "random patch tries whose inner feature only reads: " + PatchRepeats.TRIED.sum()
             + ", answered from an earlier try at the same position " + PatchRepeats.SKIPPED.sum()
             + (HookTargets.allowed(HookTargets.PATCH_REPEATS) ? "" : " (off: another mod changes it)"));
@@ -156,12 +176,25 @@ public final class StepsCommand {
             + ", chunks compressed on the pool " + Precompress.USED.sum()
             + ", by the IO thread " + Precompress.INLINE.sum()
             + " (pool tasks taken back " + Precompress.SKIPPED.sum()
-            + ", waited for " + Precompress.WAITED.sum() + ")"
+            + ", waited for " + Precompress.WAITED.sum()
+            + ", handed to the pool after a burst " + Precompress.TOPPED_UP.sum() + ")"
+            + ", entity and POI saves compressed by their IO threads " + Precompress.INLINE_OTHER.sum()
             + ", region old-chunk scans " + RegionScan.SCANS.sum());
         send(source, SavePrep.stats());
+        send(source, "decorations' keys taken up front: the 3x3 alone " + ParallelSteps.FEATURES_TIGHT.sum() + ", the square of the guard radius "
+            + ParallelSteps.FEATURES_WIDE.sum() + (FarReads.onDemand() ? "" : " (far chunks are not taken as they are read: off, or the region's lookup not seen yet)"));
+        send(source, AreaLocks.farStats() + "; decorations' regions watched " + FarReads.REGIONS.sum() + ", lookups 2 or more chunks away they reported "
+            + FarReads.REPORTED.sum());
+        send(source, PlacementLocks.stats());
+        send(source, WriteBatches.stats());
+        send(source, IoDrain.stats());
         send(source, RegionSync.stats());
+        send(source, ExternalChunks.stats());
         send(source, TemplatePlacement.stats());
+        send(source, JigsawRepeats.stats());
+        send(source, JigsawSpace.stats());
         send(source, LoadPrep.stats());
+        send(source, FastCount.stats());
         long aliased = BlueprintClimate.ALIASED.sum();
         if (aliased > 0) {
             long verified = BlueprintClimate.VERIFIED.sum();
@@ -172,7 +205,7 @@ public final class StepsCommand {
         if (probes > 0) {
             send(source, "structure height probes: " + probes + " asked, " + HeightProbes.REMEMBERED.sum()
                 + " answered from earlier probes of the same column; surface levels by the compiled walk "
-                + SurfaceLevels.COLUMNS.sum());
+                + SurfaceLevels.COLUMNS.sum() + "; " + HeightWalk.stats());
         }
         long outsideAsked = BiomeAnswers.ASKED.sum();
         if (outsideAsked > 0) {
@@ -197,14 +230,14 @@ public final class StepsCommand {
         if (biomePrograms > 0) {
             send(source, "surface rules compiled per biome: " + biomePrograms + " programs (shared by biomes with the same folded rules "
                 + SurfaceProgram.BIOME_PROGRAMS_SHARED.sum() + " times), picked "
-                + SurfaceProgram.BIOME_PICKS.sum() + " times; rules asked as a new sequence of known rules "
+                + SurfaceProgram.BIOME_PICKS.sum() + " times; known rules asked as new objects "
                 + SurfaceBuilder.SHAPE_HITS.sum() + " times");
         }
         long columnAnswers = FlatClimateTree.GROUP_ANSWERED.sum();
         if (columnAnswers > 0 || ClimateSearch.VERIFIED.get() > 0) {
             long fills = FlatClimateTree.GROUP_FILLS.sum();
-            send(source, String.format(Locale.ROOT, "climate searches answered per quart column: %,d (walked for shared distances %,d, trees without groups %,d, out of range %,d; columns filled %,d, %.1f nodes each; turned off for a while %,d times)",
-                columnAnswers, FlatClimateTree.GROUP_WALKED.sum(),
+            send(source, String.format(Locale.ROOT, "climate searches answered per quart column: %,d (shared distances settled from the column %,d, walked %,d, trees without groups %,d, out of range %,d; columns filled %,d, %.1f nodes each; turned off for a while %,d times)",
+                columnAnswers, FlatClimateTree.TIES_SETTLED.sum(), FlatClimateTree.GROUP_WALKED.sum(),
                 FlatClimateTree.WALK_NO_GROUPS.sum(), FlatClimateTree.WALK_OUT_OF_RANGE.sum(), fills,
                 fills == 0 ? 0.0 : (double) FlatClimateTree.FILL_NODES.sum() / fills, FlatClimateTree.COLUMNS_OFF.sum())
                 + (ClimateSearch.VERIFIED.get() > 0 ? "; verified against the walk "

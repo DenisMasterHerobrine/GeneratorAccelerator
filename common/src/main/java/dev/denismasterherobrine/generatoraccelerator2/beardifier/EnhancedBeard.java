@@ -69,7 +69,7 @@ public final class EnhancedBeard {
      */
     public record Adaptation(Kind kind, int size, float[] kernel, int topMod, int bottomMod, boolean carves, boolean beards, boolean inverted,
                              int overrideKind, @Nullable BlockState overrideState, boolean exactRoot) {
-        /** With {@code Mth.fastInvSqrt}, as the 1.21 versions of the mods take the root. */
+        /** With {@code Mth.fastInvSqrt} (data made without the mods' classes, as in tests). */
         public Adaptation(Kind kind, int size, float[] kernel, int topMod, int bottomMod, boolean carves, boolean beards, boolean inverted,
                           int overrideKind, @Nullable BlockState overrideState) {
             this(kind, size, kernel, topMod, bottomMod, carves, beards, inverted, overrideKind, overrideState, false);
@@ -275,6 +275,9 @@ public final class EnhancedBeard {
         /** The mod's factor takes {@code Mth.invSqrt} (1 / sqrt), not {@code Mth.fastInvSqrt}. */
         final boolean exactRoot;
         final Object none;
+        /** YUNG's API 6 keeps NONE as a class of its own ({@code NoneAdaptation}), null before. */
+        @Nullable
+        final Class<?> noneClass;
         final Class<?> overrideNone, overrideSolidify, overrideReplace;
         final MethodHandle overrideState;
         /** Adaptations read so far, by identity: the same object every chunk. */
@@ -300,7 +303,20 @@ public final class EnhancedBeard {
             junctionAdaptation = lookup.unreflect(junctionClass.getMethod("pieceTerrainAdaptation")).asType(MethodType.methodType(Object.class, Object.class));
             kernelSize = lookup.unreflect(adapt.getMethod("getKernelSize")).asType(MethodType.methodType(int.class, Object.class));
             kernel = lookup.unreflect(adapt.getMethod("getKernel")).asType(MethodType.methodType(float[].class, Object.class));
-            none = adapt.getField("NONE").get(null);
+            Object noneValue;
+            Class<?> noneType = null;
+            try {
+                noneValue = adapt.getField("NONE").get(null);
+            } catch (NoSuchFieldException e) {
+                if (kind != Kind.YUNG) {
+                    throw e;
+                }
+                // YUNG's API 6: the NONE adaptation is a class of its own with one instance, and its factor is 0
+                noneType = Class.forName(pkg + "adaptations.NoneAdaptation", false, cl);
+                noneValue = noneType.getField("INSTANCE").get(null);
+            }
+            none = noneValue;
+            noneClass = noneType;
             exactRoot = exactRoot(adapt);
             if (kind == Kind.YUNG) {
                 bottomOffset = lookup.unreflect(adapt.getMethod("getBottomOffset")).asType(MethodType.methodType(double.class, Object.class));
@@ -355,7 +371,7 @@ public final class EnhancedBeard {
         /** The adaptation record of the mod's object, or null for the mod's NONE. */
         @Nullable
         Adaptation adaptation(Object o) throws Throwable {
-            if (o == none) {
+            if (o == none || noneClass != null && noneClass.isInstance(o)) {
                 return null;
             }
             Adaptation a = adaptations.get(o);

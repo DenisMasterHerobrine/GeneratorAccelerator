@@ -18,8 +18,18 @@ public final class AlexsCavesMixins {
 
     public static final String MOD_ID = "alexscaves";
     public static final String FLOWING_FLUID = "com.github.alexmodguy.alexscaves.mixin.FlowingFluidMixin";
+    /**
+     * At the head of {@code MultiNoiseBiomeSource.getNoiseBiome(x, y, z, sampler)}: an Alex's Caves biome where the quart is in a
+     * rare biome cell of the mod's Voronoi map and the climate fits. Reads the seed and dimension the source learnt at the head of
+     * the level's first chunk step, and the mod's biome map and config, set while the server starts
+     * ({@code AlexsCavesRules.registerBiomeAnswers}).
+     */
+    public static final String BIOME_SOURCE = "com.github.alexmodguy.alexscaves.mixin.MultiNoiseBiomeSourceMixin";
 
     public static final List<KnownMixins.Entry> ENTRIES = List.of(
         new KnownMixins.Entry(MOD_ID, HookTargets.FLUID_POST_PROCESS, FLOWING_FLUID, Set.of("ac_canHoldFluid", "ac_spreadTo"),
-            "Alex's Caves' fluids still stay out of waterloggable blocks. Water that cannot flow anywhere never gets that far, so GA2 still leaves its tick out."));
+            "Alex's Caves' fluids still stay out of waterloggable blocks. Water that cannot flow anywhere never gets that far, so GA2 still leaves its tick out."),
+        new KnownMixins.Entry(MOD_ID, HookTargets.BIOME_ANSWERS, BIOME_SOURCE, Set.of("citadel_getNoiseBiomeCoords"),
+            "Alex's Caves' biomes still appear. A biome that other mods ask for outside the chunks being decorated is looked up once "
+                + "with Alex's Caves' code, after the mod has set up, and kept."));
 }

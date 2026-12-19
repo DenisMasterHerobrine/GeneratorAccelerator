@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.denismasterherobrine.generatoraccelerator2.compat.byepregen.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "plugin": "dev.denismasterherobrine.generatoraccelerator2.compat.CompatMixinPlugin",
+  "mixins": [
+    "GcFreeCompatMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

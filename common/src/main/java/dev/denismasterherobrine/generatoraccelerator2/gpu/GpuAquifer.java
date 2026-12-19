@@ -33,6 +33,15 @@ public final class GpuAquifer implements Aquifer {
         this.shouldScheduleFluidUpdate = t.fillFlag();
     }
 
+    /**
+     * Better Caves' object for the liquid regions of the chunk's dimension, or null. The mod's carver asks the aquifer for it through the
+     * mod's own interface, which {@code compat.bettercaves.BetterCavesMixins} adds to this class.
+     */
+    @Nullable
+    public Object liquidRegions() {
+        return t.liquidRegions;
+    }
+
     private int index(int gx, int gy, int gz) {
         return ((gy - minGridY) * 3 + (gz - minGridZ)) * 3 + (gx - minGridX);
     }
@@ -191,7 +200,7 @@ public final class GpuAquifer implements Aquifer {
                 double d13 = this.barrier;
                 if (Double.isNaN(d13)) {
                     DensityFunction.FunctionContext context = this.barrierContext;
-                    double d14 = t.spec.barrier.compute(context != null ? context : new DensityFunction.SinglePointContext(this.bx, this.by, this.bz));
+                    double d14 = t.barrier().compute(context != null ? context : new DensityFunction.SinglePointContext(this.bx, this.by, this.bz));
                     this.barrier = d14;
                     d12 = d14;
                 } else {

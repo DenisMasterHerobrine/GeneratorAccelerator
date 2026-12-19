@@ -2,8 +2,10 @@ package dev.denismasterherobrine.generatoraccelerator2.compat.spectrum;
 
 import dev.denismasterherobrine.generatoraccelerator2.compat.CompatAdapters;
 import dev.denismasterherobrine.generatoraccelerator2.compat.FeatureTargets;
+import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
 import dev.denismasterherobrine.generatoraccelerator2.compat.Reflect;
 import dev.denismasterherobrine.generatoraccelerator2.features.fast.FeatureWraps;
+import dev.denismasterherobrine.generatoraccelerator2.state.PoiStates;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Method;
@@ -23,6 +25,11 @@ public final class SpectrumGeodes {
 
     public static void register() {
         CompatAdapters.register(FeatureTargets.compatKey("geode"), SpectrumMixins.GEODE_ORES, SpectrumGeodes::bindTail);
+        // Spectrum's block change event acts on the server thread only. There, the POI skip then keeps the call.
+        CompatAdapters.register(HookTargets.STATE_POI_SKIP, SpectrumMixins.SERVER_LEVEL, () -> {
+            PoiStates.keepOnServerThread();
+            return true;
+        });
     }
 
     /** Binds the merged gemstone ore handler as the geode's tail. There must be exactly one such handler. */

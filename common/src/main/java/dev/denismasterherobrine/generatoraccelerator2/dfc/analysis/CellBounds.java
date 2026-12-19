@@ -1,5 +1,6 @@
 package dev.denismasterherobrine.generatoraccelerator2.dfc.analysis;
 
+import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.INode;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.Node;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.NoiseSpec;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.program.Interpreter;
@@ -30,7 +31,7 @@ import javax.annotation.Nullable;
  * covered by the bounds vanilla computes for it, widened by two ulps on each side.
  *
  * <p>Noise leaves evaluated per block (datapack terrain: Terralith's caves, Tectonic's ridges) are first bounded by the
- * noise's own maximum, as vanilla's MIN/MAX short cuts bound them. That rarely bounds a cell away from zero. A cell that
+ * noise's own bound ({@link NoiseSpec#bound}). That rarely bounds a cell away from zero. A cell that
  * stays mixed is then bounded again with each noise bounded over the cell itself ({@link NoiseBounds}), when the tree
  * has such leaves. The second pass costs about as much as a few blocks of the per-block fill, so it is kept only while it
  * decides cells: after 4096 tries with fewer than 2% decided it pauses for 32768 mixed cells ({@link Gate}).
@@ -40,6 +41,11 @@ public final class CellBounds {
     public static final int MIXED = 0;
     public static final int SKY = 1;
     public static final int SOLID = 2;
+    /**
+     * No block of the cell is solid by the bounds, but the aquifer may keep fluid in it. The noise fill asks the aquifer per block
+     * and fills the cell's densities only if the aquifer needs their values ({@code FastFill}). Never an answer of {@link #classify}.
+     */
+    public static final int NONPOSITIVE = 3;
 
     /** Not final so a bench can compare both ways. */
     public static boolean TIGHT = !"false".equals(System.getProperty("generatoraccelerator2.dfc.noiseBounds"));
@@ -109,6 +115,22 @@ public final class CellBounds {
     /** The bounds of the last {@link #classify}, for diagnostics. */
     public double lastLo;
     public double lastHi;
+    /** The minimum or maximum whose operands' bounds are compared for {@link #firstOperandWins}, or null ({@link CellVariants}). */
+    @Nullable private Node.Ap2 variantNode;
+    private boolean firstWins;
+
+    /** Watches {@code node} from now on. Set on the template's prototype before any binding takes a copy. */
+    public void watch(Node.Ap2 node) {
+        this.variantNode = node;
+    }
+
+    /**
+     * Whether the last {@link #classify} proved that the watched node's first operand wins at every block of the cell: strictly
+     * below the second for a minimum, strictly above for a maximum. A bound that is NaN proves nothing.
+     */
+    public boolean firstOperandWins() {
+        return firstWins;
+    }
 
     private CellBounds(Node root, Map<Node.Marker, Integer> lerpIndex, NoiseSpec[] specs, boolean hasNoise, Gate gate) {
         this.root = root;
@@ -180,7 +202,9 @@ public final class CellBounds {
 
     /** An instance of the same tree for one chunk binding (one thread at a time). */
     public CellBounds fresh() {
-        return new CellBounds(root, lerpIndex, specs, hasNoise, gate);
+        CellBounds copy = new CellBounds(root, lerpIndex, specs, hasNoise, gate);
+        copy.variantNode = variantNode;
+        return copy;
     }
 
     /** Whether the tree has noise leaves the second pass could tighten. */
@@ -236,6 +260,9 @@ public final class CellBounds {
         } else if (n instanceof Node.Beardifier x) {
             // only cells no structure piece reaches are classified, where the beardifier adds exactly 0.0
             return true;
+        } else if (n instanceof Node.IntToDouble i) {
+            // a block coordinate as a double (Lithostitched's axis function, lifted bytecode)
+            return intCovered(i.value());
         } else if (n instanceof Node.Marker m) {
             return switch (m.type()) {
             // an interpolated marker without corners is filled the vanilla way. The cell program never sees that cell
@@ -298,6 +325,7 @@ public final class CellBounds {
         this.z1 = z0 + w - 1;
         this.blenderEmpty = blenderEmpty;
         this.tight = false;
+        this.firstWins = false;
         int cls = pass();
         if (cls == MIXED && TIGHT && hasNoise && gate.allows()) {
             this.tight = true;
@@ -407,6 +435,10 @@ public final class CellBounds {
             if (!eval(a.b())) {
                 return false;
             }
+            if (a == variantNode) {
+                // strict, so the two operands differ at every block and the order of a signed zero never matters
+                firstWins = a.type() == Node.Ap2Type.MIN ? ahi < lo : alo > hi;
+            }
             switch (a.type()) {
                 case ADD -> set(alo + lo, ahi + hi);
                 case MUL -> mul(alo, ahi, lo, hi);
@@ -463,11 +495,11 @@ public final class CellBounds {
             // noise.getValue(blockX * xzScale, blockY * yScale, blockZ * xzScale)
             if (!tight || !noiseOver(x.spec(), scaled(x0, x1, x.xzScale()), ilo, ihi, scaled(y0, y1, x.yScale()), ilo, ihi,
                 scaled(z0, z1, x.xzScale()), ilo, ihi, 1.0)) {
-                set(-x.max(), x.max());
+                noiseBound(x.spec(), 1.0);
             }
         } else if (n instanceof Node.ShiftedNoise x) {
             if (!tight) {
-                set(-x.max(), x.max());
+                noiseBound(x.spec(), 1.0);
             } else {
                 // noise.getValue(blockX * xzScale + shiftX, blockY * yScale + shiftY, blockZ * xzScale + shiftZ)
                 if (!eval(x.shiftX())) {
@@ -489,23 +521,23 @@ public final class CellBounds {
                 scaled(z0, z1, x.xzScale());
                 double zl = ilo + szl, zh = ihi + szh;
                 if (!noiseOver(x.spec(), 0, xl, xh, 0, yl, yh, 0, zl, zh, 1.0)) {
-                    set(-x.max(), x.max());
+                    noiseBound(x.spec(), 1.0);
                 }
             }
         } else if (n instanceof Node.ShiftA x) {
             // noise.getValue(blockX * 0.25, 0.0, blockZ * 0.25) * 4.0
             if (!tight || !noiseOver(x.spec(), scaled(x0, x1, 0.25), ilo, ihi, 0, 0.0, 0.0, scaled(z0, z1, 0.25), ilo, ihi, 4.0)) {
-                set(-x.max(), x.max());
+                noiseBound(x.spec(), 4.0);
             }
         } else if (n instanceof Node.ShiftB x) {
             // noise.getValue(blockZ * 0.25, blockX * 0.25, 0.0) * 4.0
             if (!tight || !noiseOver(x.spec(), scaled(z0, z1, 0.25), ilo, ihi, scaled(x0, x1, 0.25), ilo, ihi, 0, 0.0, 0.0, 4.0)) {
-                set(-x.max(), x.max());
+                noiseBound(x.spec(), 4.0);
             }
         } else if (n instanceof Node.Shift x) {
             // noise.getValue(blockX * 0.25, blockY * 0.25, blockZ * 0.25) * 4.0
             if (!tight || !noiseOver(x.spec(), scaled(x0, x1, 0.25), ilo, ihi, scaled(y0, y1, 0.25), ilo, ihi, scaled(z0, z1, 0.25), ilo, ihi, 4.0)) {
-                set(-x.max(), x.max());
+                noiseBound(x.spec(), 4.0);
             }
         } else if (n instanceof Node.Weird x) {
             set(x.min(), x.max());
@@ -533,6 +565,12 @@ public final class CellBounds {
             set(0.0, 0.0);
         } else if (n instanceof Node.Beardifier x) {
             set(0.0, 0.0);
+        } else if (n instanceof Node.IntToDouble i) {
+            // an int converts to a double exactly, so the int range is the double range
+            if (!evalInt(i.value())) {
+                return false;
+            }
+            set((double) intLo, (double) intHi);
         } else if (n instanceof Node.Marker m) {
             Integer r = m.type() == Node.MarkerType.INTERPOLATED ? lerpIndex.get(m) : null;
             if (r != null && rootLo != null) {
@@ -556,6 +594,87 @@ public final class CellBounds {
             return false;
         }
         return true;
+    }
+
+    /** The last {@link #evalInt} interval. */
+    private long intLo;
+    private long intHi;
+
+    /**
+     * Sets {@link #intLo}/{@link #intHi} to the range of an integer expression over the cell's blocks. Covered: constants, the
+     * block coordinates, negation, and sums, differences and products, shifts right and divisions by a positive constant. Each
+     * is monotone in its arguments or bounded by its corner cases. False when a value could leave the int range: the program's
+     * int arithmetic would wrap there, and wrapping is not monotone.
+     */
+    private boolean evalInt(INode n) {
+        if (n instanceof INode.IntConst c) {
+            intLo = c.value();
+            intHi = c.value();
+        } else if (n instanceof INode.IntCoord c) {
+            intLo = c.axis() == 0 ? x0 : c.axis() == 1 ? y0 : z0;
+            intHi = c.axis() == 0 ? x1 : c.axis() == 1 ? y1 : z1;
+        } else if (n instanceof INode.IntNeg g) {
+            if (!evalInt(g.a())) {
+                return false;
+            }
+            long l = -intHi;
+            intHi = -intLo;
+            intLo = l;
+        } else if (n instanceof INode.IntBin b) {
+            if (!evalInt(b.a())) {
+                return false;
+            }
+            long al = intLo, ah = intHi;
+            if (!evalInt(b.b())) {
+                return false;
+            }
+            long bl = intLo, bh = intHi;
+            switch (b.op()) {
+                case ADD -> {
+                    intLo = al + bl;
+                    intHi = ah + bh;
+                }
+                case SUB -> {
+                    intLo = al - bh;
+                    intHi = ah - bl;
+                }
+                case MUL -> {
+                    long p = al * bl, q = al * bh, r = ah * bl, s = ah * bh;
+                    intLo = Math.min(Math.min(p, q), Math.min(r, s));
+                    intHi = Math.max(Math.max(p, q), Math.max(r, s));
+                }
+                case SHR, DIV -> {
+                    // a constant right operand: arithmetic shift and truncating division by a positive number never decrease
+                    if (bl != bh || bl <= 0 || b.op() == INode.IntOp.SHR && bl > 31) {
+                        return false;
+                    }
+                    intLo = b.op() == INode.IntOp.SHR ? al >> bl : al / bl;
+                    intHi = b.op() == INode.IntOp.SHR ? ah >> bl : ah / bl;
+                }
+                default -> {
+                    return false;
+                }
+            }
+        } else {
+            return false;
+        }
+        return intLo >= Integer.MIN_VALUE && intHi <= Integer.MAX_VALUE;
+    }
+
+    /** Whether {@link #evalInt} covers the expression's node kinds. */
+    private static boolean intCovered(INode n) {
+        if (n instanceof INode.IntConst || n instanceof INode.IntCoord) {
+            return true;
+        } else if (n instanceof INode.IntNeg g) {
+            return intCovered(g.a());
+        } else if (n instanceof INode.IntBin b) {
+            return switch (b.op()) {
+                case ADD, SUB, MUL -> intCovered(b.a()) && intCovered(b.b());
+                case SHR, DIV -> intCovered(b.a()) && b.b() instanceof INode.IntConst;
+                default -> false;
+            };
+        }
+        return false;
     }
 
     /** The last {@link #scaled} interval. */
@@ -591,6 +710,12 @@ public final class CellBounds {
     private void set(double lo, double hi) {
         this.lo = lo;
         this.hi = hi;
+    }
+
+    /** A noise leaf between its own bounds ({@link NoiseSpec#bound}), about half of vanilla's, times {@code factor}. */
+    private void noiseBound(int spec, double factor) {
+        double bound = specs[spec].bound() * factor;
+        set(-bound, bound);
     }
 
     private void mul(double alo, double ahi, double blo, double bhi) {

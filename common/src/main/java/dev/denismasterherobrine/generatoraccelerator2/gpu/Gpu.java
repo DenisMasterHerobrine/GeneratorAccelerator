@@ -18,6 +18,7 @@ import dev.denismasterherobrine.generatoraccelerator2.platform.Names;
 import dev.denismasterherobrine.generatoraccelerator2.platform.Platform;
 import dev.denismasterherobrine.generatoraccelerator2.scheduling.JvmStalls;
 import dev.denismasterherobrine.generatoraccelerator2.scheduling.ParallelSteps;
+import dev.denismasterherobrine.generatoraccelerator2.scheduling.ThreadPriorities;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -34,6 +35,7 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
@@ -68,7 +70,9 @@ public final class Gpu {
         t.setDaemon(true);
         // The driver compiles on this thread while every worker generates chunks on the CPU. At the lowest priority, a cold build
         // took two to three times as long under load (36-39 s instead of about 15 s for vanilla).
-        t.setPriority(Thread.NORM_PRIORITY + 3);
+        // Normal priority takes about 1.5 times as long as 8, once per program, and leaves the processor to the game. threadPriorities
+        // on high builds at 8.
+        t.setPriority(ThreadPriorities.gpuBuild());
         return t;
     });
 
@@ -235,6 +239,20 @@ public final class Gpu {
         return wg;
     }
 
+    /**
+     * A pregenerator asked for {@code pos} in {@code level} (server thread). The dimension's GPU path launches the chunk's region ahead
+     * when it has room ({@code GpuWorldgen.hint}). Nothing when the dimension has no GPU path yet.
+     */
+    public static void hint(ServerLevel level, ChunkPos pos) {
+        GpuWorldgen wg;
+        synchronized (WORLDS) {
+            wg = WORLDS.get(level.getChunkSource().randomState());
+        }
+        if (wg != null) {
+            wg.hint(pos);
+        }
+    }
+
     /** The server level a chunk was made for, or null (a chunk made outside a level, as in tests). */
     public static ServerLevel level(ChunkAccess chunk) {
         return ((ChunkAccessAccessor) chunk).ga2$levelHeightAccessor() instanceof ServerLevel l ? l : null;
@@ -390,6 +408,10 @@ public final class Gpu {
             out.add(String.format(Locale.ROOT, "  YUNG's Frosted Caves water: %,d GPU answers kept, %,d given back to the CPU (a cell to turn to water, or a biome tie)",
                 FrostedCaves.GPU_KEPT.sum(), FrostedCaves.GPU_BACK.sum()));
         }
+        if (GpuWorldgen.GRID_CPU.sum() > 0) {
+            out.add(String.format(Locale.ROOT, "  left to the CPU: %,d chunks that hold a cell point whose condition reads the chunk's flat_cache",
+                GpuWorldgen.GRID_CPU.sum()));
+        }
         if (GpuSteps.ENHANCED_CHUNKS.sum() > 0) {
             out.add(String.format(Locale.ROOT, "  other mods' structure pieces (YUNG's API, Integrated API) filled on the GPU: %,d chunks", GpuSteps.ENHANCED_CHUNKS.sum()));
         }
@@ -399,8 +421,10 @@ public final class Gpu {
         out.add(String.format(Locale.ROOT, "  surface on the GPU: %,d asked, %,d written, %,d left to the CPU, %,d late; %,d batches %s%s",
             GpuSurfaceJob.ASKED.sum(), GpuSurfaceJob.APPLIED.sum(), GpuSurfaceJob.CPU.sum(), GpuSurfaceJob.LATE.sum(),
             SurfaceBatches.BATCHES.sum(), SurfaceBatches.BATCH_LAT.describe(), declines.isEmpty() ? "" : "; not asked: " + declines));
-        out.add(String.format(Locale.ROOT, "  answers later than %d ms (the CPU did those chunks): %,d; dimensions paused for a while (GPU busy elsewhere): %,d",
-            GpuWorldgen.ANSWER_MS, GpuWorldgen.LATE_ANSWERS.sum(), GpuWorldgen.PAUSES.sum()));
+        out.add(String.format(Locale.ROOT, "  answers later than %d ms (the CPU did those chunks): %,d, and %,d more that waited for their region"
+                + " (not counted against the GPU); pauses for a while (GPU busy elsewhere): %,d; regions launched ahead from Chunky's requests %,d",
+            GpuWorldgen.ANSWER_MS, GpuWorldgen.LATE_ANSWERS.sum(), GpuWorldgen.LATE_FOR_REGION.sum(), GpuWorldgen.PAUSES.sum(),
+            GpuWorldgen.HINTED.sum()));
         out.add(String.format(Locale.ROOT, "  waits for answers made longer while the whole JVM stood still: %,d (it stood still %.1f s in all)",
             JvmStalls.STRETCHED.sum(),
             JvmStalls.total() / 1e9));

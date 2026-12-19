@@ -20,6 +20,8 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.level.chunk.LinearPalette;
+import net.minecraft.world.level.chunk.HashMapPalette;
 import net.minecraft.world.phys.shapes.BooleanOp;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
@@ -40,12 +42,14 @@ public class StateShortcutsTest {
     @Test
     void shortcutsAreOn() {
         HarnessWorld.registries();
+        // a hook is decided when its class loads and is inspected
+        List.of(LevelChunkSection.class, LinearPalette.class, HashMapPalette.class);
         assertTrue(StateFast.ENABLED, "run with the shortcuts on");
         for (String key : new String[] { HookTargets.TAG_BITS, HookTargets.SECTION_WRITE, HookTargets.PALETTE, HookTargets.FLUID_EMPTY, HookTargets.FULL_BLOCK_SHAPE }) {
             if (key.equals(HookTargets.SECTION_WRITE) && HookTargets.foreign(key).equals(List.of(FABRIC_API_SECTION))) {
                 continue;
             }
-            assertTrue(HookTargets.hook(key).allowed(), key + " is not in use (another mod's change, or not inspected)");
+            assertTrue(HookTargets.hook(key).allowed(), key + " is not in use (another mod's change, or not inspected): " + HookTargets.foreign(key));
         }
     }
 

@@ -99,13 +99,15 @@ public final class Interpreter {
                     default -> a % b;
                 };
             }
-            return (double) StaticCalls.invoke(c.owner(), c.name(), c.desc(), callArgs(c.args(), ctx));
+            return call(c.owner(), c.name(), c.desc(), c.args(), ctx);
         } else if (node instanceof Node.NoiseAt n) {
             return specs[n.spec()].getValue(eval(n.x(), ctx), eval(n.y(), ctx), eval(n.z(), ctx));
         } else if (node instanceof Node.IntToDouble i) {
             return (double) evalInt(i.value(), ctx);
         } else if (node instanceof Node.RoundFloat r) {
             return (double) (float) eval(r.value(), ctx);
+        } else if (node instanceof Node.InFlatGrid g) {
+            return 0.0; // no chunk, no grid
         } else {
             throw new IllegalStateException(String.valueOf(node));
         }
@@ -137,7 +139,7 @@ public final class Interpreter {
         } else if (node instanceof INode.DoubleToInt d) {
             return (int) eval(d.value(), ctx);
         } else if (node instanceof INode.IntStaticCall c) {
-            return (int) StaticCalls.invoke(c.owner(), c.name(), c.desc(), callArgs(c.args(), ctx));
+            return (int) call(c.owner(), c.name(), c.desc(), c.args(), ctx);
         } else if (node instanceof INode.SelectInt s) {
             return jumps(s.cond(), ctx) ? evalInt(s.whenJump(), ctx) : evalInt(s.whenFall(), ctx);
         } else {
@@ -145,13 +147,18 @@ public final class Interpreter {
         }
     }
 
-    private Object[] callArgs(List<Object> args, DensityFunction.FunctionContext ctx) {
-        Object[] out = new Object[args.size()];
-        for (int i = 0; i < out.length; i++) {
-            Object a = args.get(i);
-            out[i] = a instanceof Node n ? (Object) eval(n, ctx) : (Object) evalInt((INode) a, ctx);
+    /** A whitelisted static call. An int result comes back as a double and casts back exactly. */
+    private double call(String owner, String name, String desc, List<Object> args, DensityFunction.FunctionContext ctx) {
+        return StaticCalls.invoke(owner, name, desc, arg(args, 0, ctx), arg(args, 1, ctx), arg(args, 2, ctx), arg(args, 3, ctx), arg(args, 4, ctx));
+    }
+
+    /** Argument {@code i} widened to a double, or 0 past the last one. */
+    private double arg(List<Object> args, int i, DensityFunction.FunctionContext ctx) {
+        if (i >= args.size()) {
+            return 0.0;
         }
-        return out;
+        Object a = args.get(i);
+        return a instanceof Node n ? eval(n, ctx) : evalInt((INode) a, ctx);
     }
 
     /** Evaluates a lifted condition exactly like the JVM: compare, then apply the jump opcode to the result. */

@@ -3,6 +3,8 @@ package dev.denismasterherobrine.generatoraccelerator2.aquifer;
 import com.google.common.collect.MapMaker;
 import dev.denismasterherobrine.generatoraccelerator2.compat.MixinTargets;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.DfcConfig;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.GridTests;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.FlatGrid;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.DfcHooks;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
@@ -10,6 +12,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.LongAdder;
 import net.minecraft.server.level.ColumnPos;
+import net.minecraft.world.level.levelgen.NoiseChunk;
 import net.minecraft.world.level.levelgen.NoiseSettings;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.blending.Blender;
@@ -22,7 +25,8 @@ import net.minecraft.world.level.levelgen.blending.Blender;
  *
  * <p>Values are shared only between chunks of the same RandomState and vertical layout, without
  * old-chunk blending. They are shared only when {@code initial_density_without_jaggedness} cannot
- * depend on the chunk (see {@code StateDependence.chunkIndependent}). Each slot of a direct-mapped
+ * depend on the chunk (see {@code StateDependence.chunkIndependent}), and not by a chunk whose flat-cache
+ * grid changes a value ({@link GridTests.Sharing}). Each slot of a direct-mapped
  * table holds the quart column and its level in one long, written atomically. A racing reader thus
  * sees either the whole entry or a different column. A collision only costs a recomputation.
  */
@@ -48,20 +52,21 @@ public final class SurfaceLevelCache {
     private SurfaceLevelCache() {}
 
     private static final class PerState {
-        final boolean shareable;
+        final GridTests.Sharing sharing;
         final ConcurrentHashMap<Long, SurfaceLevelCache> byLayout = new ConcurrentHashMap<>();
 
-        PerState(boolean shareable) {
-            this.shareable = shareable;
+        PerState(GridTests.Sharing sharing) {
+            this.sharing = sharing;
         }
     }
 
-    public static void register(RandomState state, boolean shareable) {
-        STATES.put(state, new PerState(shareable));
+    /** @param sharing which chunks may share the levels, or null for none */
+    public static void register(RandomState state, GridTests.Sharing sharing) {
+        STATES.put(state, new PerState(sharing));
     }
 
     /** The cache a new NoiseChunk should use, or null when its levels must stay private to it. */
-    public static SurfaceLevelCache forChunk(RandomState state, NoiseSettings settings, Blender blender) {
+    public static SurfaceLevelCache forChunk(NoiseChunk chunk, RandomState state, NoiseSettings settings, Blender blender) {
         if (blender != Blender.empty() || !DfcHooks.enabled()) {
             return null;
         }
@@ -73,7 +78,7 @@ public final class SurfaceLevelCache {
             return null;
         }
         PerState per = STATES.get(state);
-        if (per == null || !per.shareable) {
+        if (per == null || per.sharing == null || per.sharing.own(FlatGrid.of(chunk), settings.minY(), settings.height())) {
             return null;
         }
         long layout = ((long) settings.minY() << 40) ^ ((long) settings.height() << 16) ^ settings.getCellHeight();

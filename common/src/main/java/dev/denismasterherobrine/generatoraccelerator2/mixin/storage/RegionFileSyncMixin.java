@@ -1,6 +1,7 @@
 package dev.denismasterherobrine.generatoraccelerator2.mixin.storage;
 
 import dev.denismasterherobrine.generatoraccelerator2.storage.RegionSync;
+import dev.denismasterherobrine.generatoraccelerator2.storage.WriteBatches;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
@@ -39,7 +40,10 @@ public abstract class RegionFileSyncMixin implements RegionSync.Batched {
 
     @Inject(method = "write(Lnet/minecraft/world/level/ChunkPos;Ljava/nio/ByteBuffer;)V", at = @At("TAIL"))
     private void ga2$written(ChunkPos pos, ByteBuffer data, CallbackInfo ci) {
-        RegionSync.written(this);
+        // a save of a group is in the file only at the group's end, which counts the group's saves then
+        if (((WriteBatches.File) this).ga2$deferred() == null) {
+            RegionSync.written(this);
+        }
     }
 
     @Inject(method = "clear", at = @At("TAIL"))

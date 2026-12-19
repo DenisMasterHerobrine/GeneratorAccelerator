@@ -247,6 +247,7 @@ public final class ChunkBlocks {
                 }
             }
         }
+        // Lithium counts the section's blocks again when it next asks
         LithiumSections.forgetCounts(section);
     }
 

@@ -27,3 +27,4 @@ build/
 *.bak
 /fabric/.ga2
 /forge/.ga2
+/logs/

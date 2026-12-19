@@ -3,6 +3,7 @@ package dev.denismasterherobrine.generatoraccelerator2.dfc.codegen;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.CellBounds;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.CoordDeps;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.RefCount;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.SettledSums;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.BlendedSpec;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.Node;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.NoiseSpec;
@@ -12,8 +13,10 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.SortedSet;
@@ -76,7 +79,7 @@ public final class ProgramCompiler {
     /** RandomState-level point program (markers transparent), instantiated with its own externs. */
     public static PointProgram compilePoint(String debugName, List<Node> roots, List<NoiseSpec> specs, List<BlendedSpec> blended) {
         PointTemplate t = compilePointTemplate(debugName, roots, specs, blended, Emitter.Mode.POINT);
-        return t.instantiate(t.externTemplates);
+        return t.instantiate(t.externTemplates, FlatGrid.NONE);
     }
 
     /**
@@ -171,38 +174,92 @@ public final class ProgramCompiler {
      * Externs are RandomState-level objects. {@link ColumnTemplate#instantiate} binds chunk instances.
      */
     public static ColumnTemplate compileColumn(String debugName, List<Node.Marker> rootMarkers, List<NoiseSpec> specs, List<BlendedSpec> blended) {
-        return compacting(compact -> compileColumn(debugName, rootMarkers, specs, blended, compact));
+        return compileColumn(debugName, rootMarkers, new BitSet(), false, specs, blended);
     }
 
-    private static ColumnTemplate compileColumn(String debugName, List<Node.Marker> rootMarkers, List<NoiseSpec> specs, List<BlendedSpec> blended, int compact) {
+    /**
+     * {@link #compileColumn(String, List, List, List)} that leaves out the roots in {@code skip}: nothing of them is computed, and
+     * their rows of {@code out} are not written. With {@code gated}, the program is one that computes a gate's roots at chosen
+     * corners ({@code SparseCorners}): it also gets {@code fillMore}, and it does not move the chunk's corner position.
+     */
+    public static ColumnTemplate compileColumn(String debugName, List<Node.Marker> rootMarkers, BitSet skip, boolean gated, List<NoiseSpec> specs,
+                                               List<BlendedSpec> blended) {
+        return compacting(compact -> compileColumn(debugName, rootMarkers, skip, gated, specs, blended, compact));
+    }
+
+    private static ColumnTemplate compileColumn(String debugName, List<Node.Marker> rootMarkers, BitSet skip, boolean gated, List<NoiseSpec> specs,
+                                                List<BlendedSpec> blended, int compact) {
         String name = HiddenClassLoader.GENERATED_PREFIX + "Column" + COUNTER.incrementAndGet();
         SafeClassWriter cw = new SafeClassWriter();
         cw.visit(Opcodes.V17, Opcodes.ACC_PUBLIC | Opcodes.ACC_FINAL | Opcodes.ACC_SUPER, name, null, ColumnProgram.INTERNAL, null);
 
+        // by root index, null for a root this program leaves out
+        List<Node> rootAt = new ArrayList<>(rootMarkers.size());
         List<Node> roots = new ArrayList<>(rootMarkers.size());
-        for (Node.Marker m : rootMarkers) {
-            roots.add(m.child());
+        for (int r = 0; r < rootMarkers.size(); r++) {
+            Node child = skip.get(r) ? null : rootMarkers.get(r).child();
+            rootAt.add(child);
+            if (child != null) {
+                roots.add(child);
+            }
         }
         Emitter emitter = new Emitter(cw, name, specs, blended, Emitter.Mode.COLUMN, new CoordDeps(true), compact);
+        Map<Node, SettledSums.Guard> settled = SettledSums.of(roots, specs, blended);
+        emitter.setSettled(settled);
+        if (compact == 0) {
+            for (SettledSums.Guard g : settled.values()) {
+                Compiler.LOGGER.info("column program ({}): blended noise skipped where the rest of its sum reaches {} -> deep corners", debugName,
+                    String.format(Locale.ROOT, "%.4f", g.threshold() + g.bound()));
+            }
+        }
         emitter.plan(roots);
         if (compact > 0) {
             emitter.forceHelpers(roots);
         }
 
+        emitFill(cw, emitter, rootAt, "fillColumn", true, !gated);
+        if (gated) {
+            // the same corners loop for another stretch of the column the last fillColumn prepared
+            emitFill(cw, emitter, rootAt, "fillMore", false, false);
+        }
+
+        emitter.emitHelpers();
+        emitConstructor(cw, ColumnProgram.INTERNAL);
+        cw.visitEnd();
+
+        MethodHandles.Lookup lookup = HiddenClassLoader.define(cw, "column-" + debugName);
+        try {
+            MethodHandle mh = lookup.findConstructor(lookup.lookupClass(), CTOR_TYPE);
+            return new ColumnTemplate(mh, specs.toArray(new NoiseSpec[0]), blended.toArray(new BlendedSpec[0]),
+                emitter.splines().toArray(new SplineRt[0]), emitter.stateDescriptors(), emitter.slotCount(),
+                emitter.externs().toArray(new DensityFunction[0]), List.copyOf(rootMarkers), emitter.statefulMarkers());
+        } catch (Throwable t) {
+            throw new DfcCompileException("could not resolve the constructor of generated column program " + debugName, t);
+        }
+    }
+
+    /**
+     * Emits a column method: every root of {@code rootAt} at the corners {@code 0..cellCountY}. {@code fresh} starts a column (the
+     * slots are reset and the column's own values computed). {@code position} tells the chunk each corner's height, as vanilla's
+     * slice filling does.
+     */
+    private static void emitFill(SafeClassWriter cw, Emitter emitter, List<Node> rootAt, String method, boolean fresh, boolean position) {
         // fillColumn(ctx, scratch, out, blockX, blockZ, cellNoiseMinY, cellHeight, cellCountY)
         // locals: 0 this, 1 ctx, 2 scratch, 3 out, 4 blockX, 5 blockZ, 6 cellNoiseMinY, 7 cellHeight, 8 cellCountY,
         //         9 y, 10 yIndex, 11-12 tmp, 13-14 tmp2
-        MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC, "fillColumn", ColumnProgram.FILL_DESC, null, null);
+        MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC, method, ColumnProgram.FILL_DESC, null, null);
         mv.visitCode();
         Emitter.Locals l = new Emitter.Locals(1, 2, 4, 9, 5, 11, 13, 15);
         final int Y = 9, YI = 10, OUT = 3, MIN_Y = 6, CELL_H = 7, COUNT_Y = 8;
-        Emitter.emitReset(mv, l, 0, emitter.slotCount());
         // (x,z)-only values that are always needed: computed once per column, before the corner loop
         mv.visitVarInsn(Opcodes.ILOAD, MIN_Y);
         mv.visitVarInsn(Opcodes.ILOAD, CELL_H);
         mv.visitInsn(Opcodes.IMUL);
         mv.visitVarInsn(Opcodes.ISTORE, Y);
-        emitter.emitPrologue(mv, l, true);
+        if (fresh) {
+            Emitter.emitReset(mv, l, 0, emitter.slotCount());
+            emitter.emitPrologue(mv, l, true);
+        }
         mv.visitInsn(Opcodes.ICONST_0);
         mv.visitVarInsn(Opcodes.ISTORE, YI);
         Label loop = new Label();
@@ -220,20 +277,25 @@ public final class ProgramCompiler {
         mv.visitInsn(Opcodes.IMUL);
         mv.visitVarInsn(Opcodes.ISTORE, Y);
         // if (ctx instanceof Ga2NoiseChunk) ctx.ga2$setSliceY(y, yIndex)
-        mv.visitVarInsn(Opcodes.ALOAD, l.ctx());
-        mv.visitTypeInsn(Opcodes.INSTANCEOF, GA2_NOISE_CHUNK);
-        mv.visitJumpInsn(Opcodes.IFEQ, skipCtx);
-        mv.visitVarInsn(Opcodes.ALOAD, l.ctx());
-        mv.visitTypeInsn(Opcodes.CHECKCAST, GA2_NOISE_CHUNK);
-        mv.visitVarInsn(Opcodes.ILOAD, Y);
-        mv.visitVarInsn(Opcodes.ILOAD, YI);
-        mv.visitMethodInsn(Opcodes.INVOKEINTERFACE, GA2_NOISE_CHUNK, "ga2$setSliceY", "(II)V", true);
-        mv.visitLabel(skipCtx);
+        if (position) {
+            mv.visitVarInsn(Opcodes.ALOAD, l.ctx());
+            mv.visitTypeInsn(Opcodes.INSTANCEOF, GA2_NOISE_CHUNK);
+            mv.visitJumpInsn(Opcodes.IFEQ, skipCtx);
+            mv.visitVarInsn(Opcodes.ALOAD, l.ctx());
+            mv.visitTypeInsn(Opcodes.CHECKCAST, GA2_NOISE_CHUNK);
+            mv.visitVarInsn(Opcodes.ILOAD, Y);
+            mv.visitVarInsn(Opcodes.ILOAD, YI);
+            mv.visitMethodInsn(Opcodes.INVOKEINTERFACE, GA2_NOISE_CHUNK, "ga2$setSliceY", "(II)V", true);
+            mv.visitLabel(skipCtx);
+        }
         // per-corner slots are recomputed for every y. Hoisted (x,z)-only slots persist across the column
         emitter.emitResetBeforePrologue(mv, l, emitter.hoistEnd(), emitter.slotCount(), false);
         emitter.emitPrologue(mv, l, false);
-        for (int r = 0; r < roots.size(); r++) {
-            emitter.emit(mv, l, roots.get(r));
+        for (int r = 0; r < rootAt.size(); r++) {
+            if (rootAt.get(r) == null) {
+                continue;
+            }
+            emitter.emit(mv, l, rootAt.get(r));
             mv.visitVarInsn(Opcodes.DSTORE, l.tmp());
             mv.visitVarInsn(Opcodes.ALOAD, OUT);
             Emitter.pushInt(mv, r);
@@ -248,20 +310,6 @@ public final class ProgramCompiler {
         mv.visitInsn(Opcodes.RETURN);
         mv.visitMaxs(0, 0);
         mv.visitEnd();
-
-        emitter.emitHelpers();
-        emitConstructor(cw, ColumnProgram.INTERNAL);
-        cw.visitEnd();
-
-        MethodHandles.Lookup lookup = HiddenClassLoader.define(cw, "column-" + debugName);
-        try {
-            MethodHandle mh = lookup.findConstructor(lookup.lookupClass(), CTOR_TYPE);
-            return new ColumnTemplate(mh, specs.toArray(new NoiseSpec[0]), blended.toArray(new BlendedSpec[0]),
-                emitter.splines().toArray(new SplineRt[0]), emitter.stateDescriptors(), emitter.slotCount(),
-                emitter.externs().toArray(new DensityFunction[0]), List.copyOf(rootMarkers), emitter.statefulMarkers());
-        } catch (Throwable t) {
-            throw new DfcCompileException("could not resolve the constructor of generated column program " + debugName, t);
-        }
     }
 
     /**

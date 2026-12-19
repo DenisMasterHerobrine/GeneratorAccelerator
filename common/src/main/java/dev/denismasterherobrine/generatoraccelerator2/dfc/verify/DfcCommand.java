@@ -2,21 +2,25 @@ package dev.denismasterherobrine.generatoraccelerator2.dfc.verify;
 
 import com.mojang.brigadier.CommandDispatcher;
 import dev.denismasterherobrine.generatoraccelerator2.chunkload.ChunkLoadCommand;
+import dev.denismasterherobrine.generatoraccelerator2.aquifer.AquiferFastPath;
 import dev.denismasterherobrine.generatoraccelerator2.compat.CompatCommand;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.CellBounds;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.NoiseBounds;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.SkyBounds;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.HiddenClassLoader;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.BlendedSpec;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.pipeline.CoverageReport;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.BoundSampler;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.ChunkBinding;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.FastFill;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.Ga2RandomState;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.ProgramSet;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.TerrainDetail;
 import dev.denismasterherobrine.generatoraccelerator2.features.FeaturesCommand;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.light.GpuLight;
 import dev.denismasterherobrine.generatoraccelerator2.light.FastLight;
 import dev.denismasterherobrine.generatoraccelerator2.light.LightLayers;
+import dev.denismasterherobrine.generatoraccelerator2.light.LightSectionSync;
 import dev.denismasterherobrine.generatoraccelerator2.light.LightSnapshot;
 import dev.denismasterherobrine.generatoraccelerator2.light.LightTasks;
 import dev.denismasterherobrine.generatoraccelerator2.parallellight.ParallelLight;
@@ -60,6 +64,9 @@ public final class DfcCommand {
             source.sendSuccess(() -> Component.literal(line), false);
         }
         for (String line : LightLayers.statusLines()) {
+            source.sendSuccess(() -> Component.literal(line), false);
+        }
+        for (String line : LightSectionSync.statusLines()) {
             source.sendSuccess(() -> Component.literal(line), false);
         }
         for (String line : LightSnapshot.statusLines()) {
@@ -114,6 +121,25 @@ public final class DfcCommand {
             + ChunkBinding.SKY_CORNERS_COMPLETED.sum() + " filled later for the aquifer"
             + (SkyBounds.ENABLED ? "" : " (off: -Dgeneratoraccelerator2.dfc.skyCorners=false)");
         source.sendSuccess(() -> Component.literal(sky), false);
+        String sparse = "gated corners: " + ChunkBinding.SPARSE_PLANS.sum() + " chunks planned, " + ChunkBinding.SPARSE_COMPUTED.sum() + " values computed, "
+            + ChunkBinding.SPARSE_LEFT_OUT.sum() + " left out; cells filled by the shorter program " + ChunkBinding.CELLS_SHORTER.sum()
+            + "; cells asked without their densities " + FastFill.CELLS_DEFERRED.sum() + ", filled after all " + FastFill.CELLS_DEFERRED_FILLED.sum()
+            + "; aquifer boxes compared cell by cell " + AquiferFastPath.PAIR_TRIED.sum() + ", answered " + AquiferFastPath.PAIR_WON.sum();
+        source.sendSuccess(() -> Component.literal(sparse), false);
+        for (ServerLevel level : source.getServer().getAllLevels()) {
+            ProgramSet set = ((Ga2RandomState) (Object) level.getChunkSource().randomState()).ga2$programs();
+            if (set == null) {
+                continue;
+            }
+            for (BlendedSpec spec : set.blendedSpecs()) {
+                String detail = level.dimension().location() + ": old blended noise " + (spec.pending != null ? "not measured yet"
+                    : spec.limitOctavesSkipped() == 0 ? "whole" : "without its " + spec.limitOctavesSkipped() + " weakest limit octaves");
+                source.sendSuccess(() -> Component.literal(detail), false);
+            }
+        }
+        for (String line : TerrainDetail.decisions()) {
+            source.sendSuccess(() -> Component.literal(line), false);
+        }
         CompilationMXBean jit = ManagementFactory.getCompilationMXBean();
         String classes = "generated classes defined: " + HiddenClassLoader.DEFINED.sum()
             + " (surface rules per biome shared " + SurfaceProgram.BIOME_PROGRAMS_SHARED.sum()

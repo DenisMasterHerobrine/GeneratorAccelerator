@@ -1,14 +1,19 @@
 package dev.denismasterherobrine.generatoraccelerator2.scheduling;
 
+import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
+import dev.denismasterherobrine.generatoraccelerator2.features.modded.ModdedFeatures;
 import dev.denismasterherobrine.generatoraccelerator2.features.region.RegionRefs;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.GpuSurfaceJob;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.GpuTerrain;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.runtime.Lat;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.scheduling.ChunkAccessAccessor;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.scheduling.ChunkGeneratorStructureStateAccessor;
+import dev.denismasterherobrine.generatoraccelerator2.structure.PlacementLocks;
 import dev.denismasterherobrine.generatoraccelerator2.structure.RingBounds;
 import dev.denismasterherobrine.generatoraccelerator2.surface.SurfaceCopies;
+import it.unimi.dsi.fastutil.longs.LongIterator;
+import it.unimi.dsi.fastutil.longs.LongSet;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -35,7 +40,10 @@ import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.blending.Blender;
 import javax.annotation.Nullable;
+import net.minecraft.world.level.levelgen.structure.Structure;
+import net.minecraft.world.level.levelgen.structure.StructureStart;
 import net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStructurePlacement;
+import org.slf4j.Logger;
 
 /**
  * Runs the SURFACE and CARVERS chunk steps on the worker pool, the way vanilla already runs NOISE.
@@ -59,6 +67,8 @@ import net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStr
  */
 public final class ParallelSteps {
     private ParallelSteps() {}
+
+    private static final Logger LOGGER = Ga2Log.get("Scheduling");
 
     public static final LongAdder SURFACE_ASYNC = new LongAdder();
     public static final LongAdder SURFACE_INLINE = new LongAdder();
@@ -106,7 +116,7 @@ public final class ParallelSteps {
         StepHandlers.Frame frame = new StepHandlers.Frame(call, level, region);
         SURFACE_ASYNC.increment();
         SURFACE_TAKEN.increment();
-        return CompletableFuture.supplyAsync(Util.wrapThreadWithTaskName("wgen_surface", () -> {
+        return onceSurfaceIsIn(chunk, Util.wrapThreadWithTaskName("wgen_surface", () -> {
             run(() -> {
                 StepHandlers.run(handlers, frame, false);
                 StepThreads.withBlender(blender, () -> generator.buildSurface(region, structures, randomState, chunk));
@@ -114,6 +124,19 @@ public final class ParallelSteps {
             }, call);
             return chunk;
         }), StepLane.executor(StepLane.level(call)));
+    }
+
+    /**
+     * Runs a SURFACE step's body on {@code executor}. The GPU's surface may still be on its way. The body then runs once the surface is
+     * in (or the wait for it is over), instead of a worker waiting for it.
+     */
+    private static CompletableFuture<ChunkAccess> onceSurfaceIsIn(ChunkAccess chunk, Supplier<ChunkAccess> body, Executor executor) {
+        CompletableFuture<Void> gpu = GpuSurfaceJob.whenReady(chunk);
+        if (gpu != null) {
+            SURFACE_DEFERRED.increment();
+            return gpu.thenApplyAsync(v -> body.get(), executor);
+        }
+        return CompletableFuture.supplyAsync(body, executor);
     }
 
     /**
@@ -154,15 +177,7 @@ public final class ParallelSteps {
             run(work, call);
             return chunk;
         });
-        Executor executor = StepLane.executor(StepLane.level(call));
-        // the GPU's surface may still be on its way. The step then runs once the surface is in (or the wait for it is over),
-        // instead of a worker waiting for it
-        CompletableFuture<Void> gpu = GpuSurfaceJob.whenReady(chunk);
-        if (gpu != null) {
-            SURFACE_DEFERRED.increment();
-            return gpu.thenApplyAsync(v -> body.get(), executor);
-        }
-        return CompletableFuture.supplyAsync(body, executor);
+        return onceSurfaceIsIn(chunk, body, StepLane.executor(StepLane.level(call)));
     }
 
     /** SURFACE steps run once the GPU's surface was in, rather than waiting for it on a worker. */
@@ -187,7 +202,7 @@ public final class ParallelSteps {
      */
     public static CompletableFuture<ChunkAccess> carvers(StepCall call, ChunkGenerator generator, Runnable generatorCall) {
         ChunkAccess chunk = call.chunk();
-        if (!SchedulingConfig.parallelCarvers() || !StepThreads.onVanillaMailbox() || !HookTargets.unchanged(HookTargets.CARVER_STEP)) {
+        if (!SchedulingConfig.parallelCarvers() || !StepThreads.onVanillaMailbox() || !HookTargets.allowed(HookTargets.CARVER_STEP)) {
             CARVERS_INLINE.increment();
             return null;
         }
@@ -197,8 +212,9 @@ public final class ParallelSteps {
             return null;
         }
         CARVERS_ASYNC.increment();
+        Runnable work = StepNotes.CARVERS.carry(generatorCall);
         return CompletableFuture.supplyAsync(Util.wrapThreadWithTaskName("wgen_carvers", () -> {
-            run(generatorCall, call);
+            run(work, call);
             return chunk;
         }), StepLane.executor(StepLane.level(call)));
     }
@@ -240,8 +256,9 @@ public final class ParallelSteps {
         }
         STARTS_ASYNC.increment();
         MinecraftServer server = call.level().getServer();
+        Runnable work = StepNotes.STRUCTURE_STARTS.carry(() -> StepThreads.vanilla(call::runVanilla).join());
         Supplier<ChunkAccess> body = Util.wrapThreadWithTaskName("wgen_structure_starts", () -> StepThreads.guarded(server, () -> {
-            run(() -> StepThreads.vanilla(call::runVanilla).join(), call);
+            run(work, call);
             return chunk;
         }));
         Executor executor = StepLane.executor(StepLane.level(call));
@@ -325,7 +342,13 @@ public final class ParallelSteps {
         }
         FEATURES_ASYNC.increment();
         CompletableFuture<ChunkAccess> result = new CompletableFuture<>();
-        AreaLocks.Request request = AreaLocks.features(chunk.getPos(), SchedulingConfig.featuresGuardRadius(), StepLane.level(call));
+        // With far chunks taken as they are read, the 3x3 is all a decoration holds up front. One that may place something under
+        // a placement lock keeps the guard radius: it would not wait for a far chunk while it holds that lock.
+        boolean onDemand = FarReads.onDemand();
+        boolean tight = onDemand && !mayHoldPlacementLock(call);
+        (tight ? FEATURES_TIGHT : FEATURES_WIDE).increment();
+        AreaLocks.Request request = AreaLocks.features(chunk.getPos(), tight ? 1 : SchedulingConfig.featuresGuardRadius(), StepLane.level(call));
+        request.onDemand = onDemand;
         MinecraftServer server = call.level().getServer();
         Runnable granted = dispatcher("wgen_features", server, locks, request, call, result);
         long scheduled = System.nanoTime();
@@ -339,6 +362,47 @@ public final class ParallelSteps {
             FEATURES_WAITED.increment();
         }
         return result;
+    }
+
+    /** Decorations that took the 3x3 alone up front, and those that took the square of the guard radius. */
+    public static final LongAdder FEATURES_TIGHT = new LongAdder();
+    public static final LongAdder FEATURES_WIDE = new LongAdder();
+
+    /**
+     * Whether the decoration of {@code chunk} may place something under one of GA2's placement locks: a structure start that one
+     * chunk at a time places (every start but a plain jigsaw one, a mineshaft or a reviewed one), or a modded feature placed under its class's
+     * lock. The starts are those the chunk's structure references name, as the placement finds them. On the mailbox thread, where
+     * the references and the starts within 8 chunks are complete.
+     */
+    private static boolean mayHoldPlacementLock(StepCall call) {
+        if (ModdedFeatures.locksUsed()) {
+            return true;
+        }
+        Map<Structure, LongSet> references = call.chunk().getAllReferences();
+        if (references.isEmpty()) {
+            return false;
+        }
+        List<ChunkAccess> chunks = call.neighbors();
+        ChunkPos first = chunks.get(0).getPos();
+        ChunkPos last = chunks.get(chunks.size() - 1).getPos();
+        int side = last.x - first.x + 1;
+        for (Map.Entry<Structure, LongSet> e : references.entrySet()) {
+            LongIterator starts = e.getValue().iterator();
+            while (starts.hasNext()) {
+                long pos = starts.nextLong();
+                int x = ChunkPos.getX(pos);
+                int z = ChunkPos.getZ(pos);
+                if (x < first.x || x > last.x || z < first.z || z > last.z) {
+                    return true;
+                }
+                // the order of vanilla's WorldGenRegion
+                StructureStart start = chunks.get(x - first.x + (z - first.z) * side).getStartForStructure(e.getKey());
+                if (start != null && start.isValid() && PlacementLocks.locked(start)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -395,13 +459,18 @@ public final class ParallelSteps {
     private static Runnable dispatcher(String taskName, MinecraftServer server, AreaLocks locks, AreaLocks.Request request, StepCall call,
                                        CompletableFuture<ChunkAccess> result) {
         boolean features = taskName.equals("wgen_features");
+        Runnable locked = () -> runLocked(locks, request, call, result);
+        Runnable work = features ? StepNotes.FEATURES.carry(locked) : locked;
         return () -> {
             long granted = System.nanoTime();
             try {
                 // the step holds its locks from here on, so it runs before steps that hold none
                 StepLane.executeHolding(Util.wrapThreadWithTaskName(taskName, () -> {
                     long started = System.nanoTime();
-                    StepThreads.guarded(server, () -> runLocked(locks, request, call, result));
+                    StepThreads.guarded(server, () -> {
+                        work.run();
+                        return null;
+                    });
                     if (features) {
                         // the locks are released at the end of runLocked
                         long released = System.nanoTime();
@@ -422,14 +491,24 @@ public final class ParallelSteps {
     private static Void runLocked(AreaLocks locks, AreaLocks.Request request, StepCall call,
                                   CompletableFuture<ChunkAccess> result) {
         CompletableFuture<ChunkAccess> inner;
+        if (request.decoration) {
+            // the thread decorates under the area locks from here, and with onDemand the region the step makes reports its far chunks
+            FarReads.enter(locks, request, call.chunk().getPos());
+        }
         try {
             CompletableFuture<ChunkAccess>[] holder = new CompletableFuture[1];
             run(() -> holder[0] = StepThreads.vanilla(call::runVanilla), call);
             inner = holder[0];
         } catch (Throwable t) {
+            if (request.decoration) {
+                FarReads.exit();
+            }
             locks.release(request);
             result.completeExceptionally(t);
             return null;
+        }
+        if (request.decoration) {
+            FarReads.exit();
         }
         locks.release(request);
         inner.whenComplete((done, failure) -> {
@@ -457,9 +536,12 @@ public final class ParallelSteps {
         try {
             work.run();
         } catch (ReportedException e) {
+            // vanilla reports a failed step on the server thread. A step that fails on a worker only fails its future
+            LOGGER.error("{} step failed at {}", call.status(), chunk.getPos(), e);
             throw e;
         } catch (Exception exception) {
             ChunkPos pos = chunk.getPos();
+            LOGGER.error("{} step failed at {}", call.status(), pos, exception);
             CrashReport report = CrashReport.forThrowable(exception, "Exception generating new chunk");
             CrashReportCategory category = report.addCategory("Chunk to be generated");
             category.setDetail("Status being generated", () -> call.status().toString());

@@ -45,6 +45,27 @@ public class ClimateSearchTest {
         }
     }
 
+    /** Bounds beyond vanilla's range, and beyond {@code FlatClimateTree.SMALL}, where the walk sums every term. */
+    @Test
+    void wideListsMatchVanilla() {
+        Random r = new Random(9);
+        for (long scale : new long[] { 5, 40_000_000 }) {
+            for (int size : new int[] { 3, 60, 700 }) {
+                List<Pair<Climate.ParameterPoint, Integer>> entries = new ArrayList<>();
+                for (int i = 0; i < size; i++) {
+                    Climate.ParameterPoint p = randomPoint(r);
+                    entries.add(Pair.of(new Climate.ParameterPoint(scaled(p.temperature(), scale), scaled(p.humidity(), scale), scaled(p.continentalness(), scale),
+                        scaled(p.erosion(), scale), scaled(p.depth(), scale), scaled(p.weirdness(), scale), p.offset() * scale), i));
+                }
+                compare(new Climate.ParameterList<>(entries), 20_000);
+            }
+        }
+    }
+
+    private static Climate.Parameter scaled(Climate.Parameter p, long scale) {
+        return new Climate.Parameter(p.min() * scale, p.max() * scale);
+    }
+
     /** {@code FlatClimateTree.alone} against a count of the leaves at the nearest distance, ties included. */
     @Test
     void aloneMatchesLeafCount() {
@@ -153,6 +174,29 @@ public class ClimateSearchTest {
             p[d] = Climate.Parameter.span(a, b);
         }
         return new Climate.ParameterPoint(p[0], p[1], p[2], p[3], p[4], p[5], r.nextInt(3) == 0 ? Climate.quantizeCoord(r.nextFloat() * 0.5f) : 0L);
+    }
+
+    /** A quiet search ({@link ClimateSearch#quietly}) answers as a plain one and leaves the thread's last result where it was. */
+    @Test
+    void quietSearchKeepsLastResult() {
+        Climate.ParameterList<Holder<Biome>> list = new MultiNoiseBiomeSourceParameterList(MultiNoiseBiomeSourceParameterList.Preset.OVERWORLD,
+            HarnessWorld.registries().biomes.asLookup()).parameters();
+        Climate.RTree<Holder<Biome>> tree = list.index;
+        List<Climate.RTree.Leaf<Holder<Biome>>> leaves = new ArrayList<>();
+        collect(tree.root, leaves);
+        Random r = new Random(77);
+        for (int it = 0; it < 2_000; it++) {
+            Climate.TargetPoint target = new Climate.TargetPoint((r.nextInt(9) - 4) * 2500L, (r.nextInt(9) - 4) * 2500L, (r.nextInt(9) - 4) * 2500L,
+                (r.nextInt(9) - 4) * 2500L, (r.nextInt(9) - 4) * 2500L, (r.nextInt(9) - 4) * 2500L);
+            Climate.RTree.Leaf<Holder<Biome>> start = leaves.get(r.nextInt(leaves.size()));
+            tree.lastResult.set(start);
+            Holder<Biome> plain = list.findValue(target);
+            tree.lastResult.set(start);
+            Holder<Biome> quiet = ClimateSearch.quietly(() -> list.findValue(target));
+            assertSame(plain, quiet, "value of query " + it);
+            assertSame(start, tree.lastResult.get(), "last result after quiet query " + it);
+        }
+        Assertions.assertFalse(ClimateSearch.quiet(), "the quiet flag was left on");
     }
 
     private static <T> void compare(Climate.ParameterList<T> list, int perMode) {

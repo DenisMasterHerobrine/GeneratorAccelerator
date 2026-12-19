@@ -1,9 +1,13 @@
 package dev.denismasterherobrine.generatoraccelerator2.mixin.state;
 
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
+import dev.denismasterherobrine.generatoraccelerator2.compat.Reflect;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lithium.LithiumSections;
+import dev.denismasterherobrine.generatoraccelerator2.state.SectionWriteHeads;
+import dev.denismasterherobrine.generatoraccelerator2.platform.PlatformHooks;
 import dev.denismasterherobrine.generatoraccelerator2.state.StateFast;
 import dev.denismasterherobrine.generatoraccelerator2.state.StateFlags;
+import java.lang.invoke.MethodHandle;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
@@ -12,6 +16,7 @@ import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
  * {@code LevelChunkSection.setBlockState} that reads the counted properties of both states from their flags ({@link StateFlags}).
@@ -38,6 +43,19 @@ public abstract class SectionWriteMixin {
     /** The body of {@code setBlockState(x, y, z, state, useLocks)}. Reads counted properties from both states' flags. Same counts. */
     @Unique
     private BlockState ga2$setBlockState(int x, int y, int z, BlockState state, boolean useLocks) {
+        MethodHandle head = SectionWriteHeads.BLOCK_SWAP;
+        if (head != null) {
+            // Block Swap's head injection, run as Mixin runs it: it writes its replacement and cancels
+            CallbackInfoReturnable<BlockState> cir = new CallbackInfoReturnable<>("setBlockState", true);
+            try {
+                head.invoke((LevelChunkSection) (Object) this, x, y, z, state, useLocks, cir);
+            } catch (Throwable t) {
+                throw Reflect.unchecked(t);
+            }
+            if (cir.isCancelled()) {
+                return cir.getReturnValue();
+            }
+        }
         BlockState old = useLocks ? this.states.getAndSet(x, y, z, state) : this.states.getAndSetUnchecked(x, y, z, state);
         // Lithium's counter update runs right after the swap in vanilla's method, so it runs here too
         LithiumSections.afterSwap((LevelChunkSection) (Object) this, x, y, z, state, useLocks, old);

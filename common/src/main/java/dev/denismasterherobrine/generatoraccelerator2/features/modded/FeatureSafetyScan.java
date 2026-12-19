@@ -9,6 +9,13 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nullable;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.levelgen.BitRandomSource;
+import net.minecraft.world.level.levelgen.LegacyRandomSource;
+import net.minecraft.world.level.levelgen.SingleThreadedRandomSource;
+import net.minecraft.world.level.levelgen.ThreadSafeLegacyRandomSource;
+import net.minecraft.world.level.levelgen.WorldgenRandom;
+import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.Handle;
 import org.objectweb.asm.Opcodes;
@@ -16,6 +23,7 @@ import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FieldInsnNode;
+import org.objectweb.asm.tree.FieldNode;
 import org.objectweb.asm.tree.InvokeDynamicInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
@@ -32,6 +40,9 @@ import org.objectweb.asm.tree.analysis.SourceValue;
  * a JDK collection's mutating call, or the array of an element store, traced back through locals to a static field. A
  * feature is one object for every placement, so the same counts for the fields of its own class and its modded
  * superclasses outside their constructors (Blueprint's trees keep their log positions in such fields).
+ * A vanilla random source kept in such a field, own or static, counts too when it is read. Every draw moves its seed, and
+ * vanilla's {@code LegacyRandomSource} throws when two threads draw at once (Twilight Forest 4.3's cave carver on 1.20.1).
+ * The carvers and structures this scan checks are one shared object each as well.
  * Decorations run on several threads at once, each in its own part of the world. So a feature that keeps such state can
  * see another placement's half-done changes. Vanilla ran all decorations on one thread. The scan reads only the bytecode.
  * It covers the feature's own methods and those of its modded superclasses. It then follows the calls (and lambdas) into
@@ -53,6 +64,16 @@ public final class FeatureSafetyScan {
     private static final Set<String> MUTATORS = Set.of("add", "addAll", "put", "putAll", "putIfAbsent", "remove", "removeAll", "removeIf", "retainAll",
         "clear", "set", "replace", "replaceAll", "compute", "computeIfAbsent", "computeIfPresent", "merge", "offer", "poll", "push", "pop",
         "addFirst", "addLast", "removeFirst", "removeLast", "sort");
+
+    /**
+     * Vanilla's random sources that only one thread may draw from. {@code ThreadSafeLegacyRandomSource} is not one of them, and
+     * neither is a {@code PositionalRandomFactory}, which makes a new source for every position.
+     */
+    private static final Set<String> RANDOMS = Set.of(Type.getDescriptor(RandomSource.class), Type.getDescriptor(BitRandomSource.class),
+        Type.getDescriptor(LegacyRandomSource.class), Type.getDescriptor(SingleThreadedRandomSource.class),
+        Type.getDescriptor(WorldgenRandom.class), Type.getDescriptor(XoroshiroRandomSource.class));
+    private static final String RANDOM_SOURCE = Type.getInternalName(RandomSource.class);
+    private static final String THREAD_SAFE_RANDOM = Type.getInternalName(ThreadSafeLegacyRandomSource.class);
 
     /** Why the feature's placements would share state, or null when the scan found none. */
     @Nullable
@@ -85,10 +106,13 @@ public final class FeatureSafetyScan {
         }
     }
 
-    /** The shared object's own fields a scan met outside constructors: the ones written, and the collections and arrays read. */
+    /**
+     * The shared object's own fields a scan met outside constructors: the ones written, and the ones read that hold changeable
+     * contents (collections, arrays, random sources).
+     */
     private static final class OwnFields {
         final Set<String> written = new HashSet<>();
-        final Set<String> containersRead = new HashSet<>();
+        final Set<String> contentsRead = new HashSet<>();
     }
 
     private static final String PLACE = "place(Lnet/minecraft/world/level/levelgen/feature/FeaturePlaceContext;)Z";
@@ -111,7 +135,7 @@ public final class FeatureSafetyScan {
                 return false;
             }
             Set<String> needed = new HashSet<>(ownFields.written);
-            needed.addAll(ownFields.containersRead);
+            needed.addAll(ownFields.contentsRead);
             Set<String> assigned = assignedFirst(type);
             return !needed.isEmpty() && assigned != null && assigned.containsAll(needed);
         } finally {
@@ -174,8 +198,8 @@ public final class FeatureSafetyScan {
     }
 
     /**
-     * @param ownFields where the writes of the shared object's own fields and the reads of its own collections go, instead of
-     *                  counting as shared state; null to count them
+     * @param ownFields where the writes of the shared object's own fields and the reads of its own collections and random sources
+     *                  go, instead of counting as shared state; null to count them
      */
     @Nullable
     private static String scan(Class<?> type, boolean followInstantiated, int maxMethods, boolean capIsShared, Set<String> ignored,
@@ -225,11 +249,20 @@ public final class FeatureSafetyScan {
                         }
                         return "writes its own field " + simple(f.owner) + "." + f.name + " (in " + simple(declaring[0].name) + "." + method.name + ")";
                     }
+                    if (readsSharedRandom(f, own, method, loader) && !ignored.contains(f.owner + "." + f.name)) {
+                        boolean isStatic = f.getOpcode() == Opcodes.GETSTATIC;
+                        if (ownFields != null && !isStatic) {
+                            // a copy of the object would hold the same source. Only one assigned anew in every placement is its own
+                            ownFields.contentsRead.add(f.name);
+                            continue;
+                        }
+                        return "draws from the shared random " + simple(f.owner) + "." + f.name + " (in " + simple(declaring[0].name) + "." + method.name + ")";
+                    }
                     if (f.getOpcode() == Opcodes.GETSTATIC && sharedContainer(f)) {
                         readsContainer = true;
                     } else if (f.getOpcode() == Opcodes.GETFIELD && own.contains(f.owner) && container(f.desc) && !method.name.equals("<init>")) {
                         if (ownFields != null) {
-                            ownFields.containersRead.add(f.name);
+                            ownFields.contentsRead.add(f.name);
                         } else {
                             readsContainer = true;
                         }
@@ -270,6 +303,88 @@ public final class FeatureSafetyScan {
     }
 
     /**
+     * True when the instruction reads a vanilla random source kept in a modded class's static field or in a field of the shared
+     * object, outside the code that fills it. Any read counts, because a source is often handed to vanilla code that draws from it.
+     */
+    private static boolean readsSharedRandom(FieldInsnNode f, Set<String> own, MethodNode method, ClassLoader loader) {
+        if (!RANDOMS.contains(f.desc)) {
+            return false;
+        }
+        if (f.getOpcode() == Opcodes.GETSTATIC) {
+            return !method.name.equals("<clinit>") && !isVanillaOrLibrary(f.owner.replace('/', '.')) && !threadSafeRandom(f, Set.of(f.owner), loader);
+        }
+        return f.getOpcode() == Opcodes.GETFIELD && own.contains(f.owner) && !method.name.equals("<init>") && !threadSafeRandom(f, own, loader);
+    }
+
+    /**
+     * True when every store to the field in {@code owners} keeps a new thread-safe source: {@code RandomSource.createThreadSafe()}, or
+     * a mod's own source without state (BCLib's {@code MHelper.RANDOM_SOURCE} draws from the thread's {@code ThreadLocalRandom}).
+     */
+    private static boolean threadSafeRandom(FieldInsnNode field, Set<String> owners, ClassLoader loader) {
+        boolean safe = false;
+        for (String name : owners) {
+            ClassNode owner = node(name, loader);
+            if (owner == null) {
+                return false;
+            }
+            for (MethodNode m : owner.methods) {
+                for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                    if (!(insn instanceof FieldInsnNode put) || put.getOpcode() != Opcodes.PUTSTATIC && put.getOpcode() != Opcodes.PUTFIELD
+                        || !owners.contains(put.owner) || !put.name.equals(field.name) || !put.desc.equals(field.desc)) {
+                        continue;
+                    }
+                    if (!(storedValue(put) instanceof MethodInsnNode made)) {
+                        return false;
+                    }
+                    boolean ok = made.getOpcode() == Opcodes.INVOKESTATIC && made.owner.equals(RANDOM_SOURCE)
+                        && Names.mojangMethod(made.name).equals("createThreadSafe")
+                        || made.getOpcode() == Opcodes.INVOKESPECIAL && made.name.equals("<init>")
+                        && (made.owner.equals(THREAD_SAFE_RANDOM) || stateless(made.owner, loader));
+                    if (!ok) {
+                        return false;
+                    }
+                    safe = true;
+                }
+            }
+        }
+        return safe;
+    }
+
+    /**
+     * True for a modded class directly below {@code Object} whose objects have no fields, or only {@code ThreadLocal} ones, and whose
+     * code reads no random source from a static field.
+     */
+    private static boolean stateless(String internal, ClassLoader loader) {
+        ClassNode type = isVanillaOrLibrary(internal.replace('/', '.')) ? null : node(internal, loader);
+        if (type == null || !"java/lang/Object".equals(type.superName)) {
+            return false;
+        }
+        for (FieldNode f : type.fields) {
+            if ((f.access & Opcodes.ACC_STATIC) == 0 && !f.desc.equals("Ljava/lang/ThreadLocal;")) {
+                return false;
+            }
+        }
+        for (MethodNode m : type.methods) {
+            for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                if (insn instanceof FieldInsnNode f && f.getOpcode() == Opcodes.GETSTATIC && RANDOMS.contains(f.desc)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** The instruction that made the value a field store keeps: the closest one before it, skipping casts and duplicates. */
+    @Nullable
+    private static AbstractInsnNode storedValue(FieldInsnNode put) {
+        AbstractInsnNode prev = put.getPrevious();
+        while (prev != null && (prev.getOpcode() == Opcodes.CHECKCAST || prev.getOpcode() == Opcodes.DUP || prev.getOpcode() == -1)) {
+            prev = prev.getPrevious();
+        }
+        return prev;
+    }
+
+    /**
      * True when the static field holds a thread-safe collection although it is declared through an interface ({@code Map},
      * {@code Set}, ...). That is the case when the field's class initializer stores in it a new {@code java.util.concurrent}
      * collection, a {@code Collections.synchronized*} wrapper or {@code ConcurrentHashMap.newKeySet()}, and nothing else. A
@@ -294,12 +409,7 @@ public final class FeatureSafetyScan {
                 if (!m.name.equals("<clinit>")) {
                     return false; // stored again later: not one fixed collection
                 }
-                // the value stored: the closest call that made it (skipping casts and duplicates)
-                AbstractInsnNode prev = put.getPrevious();
-                while (prev != null && (prev.getOpcode() == Opcodes.CHECKCAST || prev.getOpcode() == Opcodes.DUP || prev.getOpcode() == -1)) {
-                    prev = prev.getPrevious();
-                }
-                if (!(prev instanceof MethodInsnNode made)) {
+                if (!(storedValue(put) instanceof MethodInsnNode made)) {
                     return false;
                 }
                 boolean ok = made.getOpcode() == Opcodes.INVOKESPECIAL && made.name.equals("<init>") && made.owner.startsWith("java/util/concurrent/")

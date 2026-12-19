@@ -6,6 +6,7 @@ import dev.denismasterherobrine.generatoraccelerator2.features.FeatureHooks;
 import dev.denismasterherobrine.generatoraccelerator2.features.fast.RawPlace;
 import dev.denismasterherobrine.generatoraccelerator2.features.modded.FeatureCopies;
 import dev.denismasterherobrine.generatoraccelerator2.features.modded.ModdedFeatures;
+import dev.denismasterherobrine.generatoraccelerator2.scheduling.FarReads;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.util.RandomSource;
@@ -54,12 +55,18 @@ public abstract class FeatureSharedStateMixin {
         if (profile.init() != null && profile.init().ready(this, level)) {
             return original.call(config, level, generator, random, origin);
         }
+        ModdedFeatures.lockUsed();
         synchronized (profile.lock()) {
-            boolean placed = original.call(config, level, generator, random, origin);
-            if (profile.init() != null) {
-                profile.init().publish(this, level);
+            FarReads.lockHeld(1);
+            try {
+                boolean placed = original.call(config, level, generator, random, origin);
+                if (profile.init() != null) {
+                    profile.init().publish(this, level);
+                }
+                return placed;
+            } finally {
+                FarReads.lockHeld(-1);
             }
-            return placed;
         }
     }
 

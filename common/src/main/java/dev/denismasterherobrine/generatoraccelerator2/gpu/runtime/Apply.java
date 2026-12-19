@@ -1,5 +1,6 @@
 package dev.denismasterherobrine.generatoraccelerator2.gpu.runtime;
 
+import dev.denismasterherobrine.generatoraccelerator2.compat.lithium.LithiumSections;
 import dev.denismasterherobrine.generatoraccelerator2.chunkio.SectionWriter;
 import dev.denismasterherobrine.generatoraccelerator2.chunkio.SectionWrites;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
@@ -113,6 +114,7 @@ public final class Apply {
                     throw new IllegalStateException("GPU section palette of " + psize + " entries");
                 }
                 PalettedContainer<BlockState> container = secs[base + sec].getStates();
+                @SuppressWarnings("unchecked")
                 PalettedContainer.Data<BlockState> data = SectionWriter.grownData(container, null, psize);
                 Palette<BlockState> palette = data.palette();
                 palette.idFor(AIR);
@@ -206,6 +208,7 @@ public final class Apply {
                 continue;
             }
             PalettedContainer<BlockState> container = secs[sec].getStates();
+            @SuppressWarnings("unchecked")
             // the section's palette as the surface's writes grow it: the same kind while it has room (another mod's strategy may give
             // the GPU's bits another kind when asked for them at once)
             PalettedContainer.Data<BlockState> data = SectionWriter.grownData(container, container.data, pal.length);

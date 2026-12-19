@@ -20,19 +20,19 @@ class ChunkyRequestsTest {
 
     @Test
     void automaticCountFollowsProcessorsAndHeap() {
-        assertEquals(256, ChunkyRequests.inFlight(0, 16, 16 * GB, VANILLA), "16 threads");
-        assertEquals(64, ChunkyRequests.inFlight(0, 4, 4 * GB, VANILLA), "4 threads");
-        assertEquals(170, ChunkyRequests.inFlight(0, 16, 4 * GB, VANILLA), "a 4 GB heap caps 16 threads");
-        assertEquals(85, ChunkyRequests.inFlight(0, 32, 2 * GB, VANILLA), "a 2 GB heap caps a big CPU");
+        assertEquals(300, ChunkyRequests.inFlight(0, 16, 16 * GB, VANILLA), "16 threads");
+        assertEquals(75, ChunkyRequests.inFlight(0, 4, 4 * GB, VANILLA), "4 threads");
+        assertEquals(204, ChunkyRequests.inFlight(0, 16, 4 * GB, VANILLA), "a 4 GB heap caps 16 threads");
+        assertEquals(102, ChunkyRequests.inFlight(0, 32, 2 * GB, VANILLA), "a 2 GB heap caps a big CPU");
         assertEquals(1024, ChunkyRequests.inFlight(0, 128, 64 * GB, VANILLA), "at most 1024");
     }
 
     @Test
     void tallerWorldsFitFewerRequests() {
-        assertEquals(256, ChunkyRequests.inFlight(0, 16, 6 * GB, VANILLA), "384 blocks");
-        assertEquals(128, ChunkyRequests.inFlight(0, 16, 6 * GB, 48), "768 blocks need twice the heap per request");
-        assertEquals(256, ChunkyRequests.inFlight(0, 16, 16 * GB, 48), "a big heap still reaches the processor count");
-        assertEquals(256, ChunkyRequests.inFlight(0, 16, 6 * GB, 16), "a lower world keeps the vanilla figure");
+        assertEquals(300, ChunkyRequests.inFlight(0, 16, 6 * GB, VANILLA), "384 blocks");
+        assertEquals(153, ChunkyRequests.inFlight(0, 16, 6 * GB, 48), "768 blocks need twice the heap per request");
+        assertEquals(300, ChunkyRequests.inFlight(0, 16, 16 * GB, 48), "a big heap still reaches the processor count");
+        assertEquals(300, ChunkyRequests.inFlight(0, 16, 6 * GB, 16), "a lower world keeps the vanilla figure");
     }
 
     /** While the heap is nearly full, a request waits once Chunky's own default of 50 are open, and only when GA2 raised the count. */

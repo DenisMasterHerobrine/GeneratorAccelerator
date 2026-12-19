@@ -23,6 +23,13 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.ftbchunks.FtbChunks
 import dev.denismasterherobrine.generatoraccelerator2.compat.lootr.LootrMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.railways.RailwaysMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.tfc.TfcMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.blueskies.BlueSkiesMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.voidscape.VoidscapeCoremods;
+import dev.denismasterherobrine.generatoraccelerator2.compat.structuregel.StructureGelMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.cynosure.CynosureMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.sodiumextra.SodiumExtraMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.openpac.OpenPacMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.aquamirae.AquamiraeMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.gtceu.GtceuMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lithium.LithiumMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.modernfix.ModernFixMixins;
@@ -30,19 +37,24 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.saturn.SaturnMixins
 import dev.denismasterherobrine.generatoraccelerator2.compat.naturespirit.NaturesSpiritMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.owo.OwoMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.redirected.RedirectedMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.moogs.MoogsMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.regionsunexplored.RegionsUnexploredMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.repurposedstructures.RepurposedStructuresMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.spawn.SpawnMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.spectrum.SpectrumMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.spelunkery.SpelunkeryMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.tectonic.TectonicMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.terrablender.TerraBlenderMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.variantsandventures.VariantsAndVenturesMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.winterly.WinterlyMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.yungscavebiomes.YungsCaveBiomesMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.structurify.StructurifyMixins;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
 /**
@@ -75,6 +87,18 @@ public final class KnownMixins {
         static final List<Entry> ENTRIES = collect();
     }
 
+    /** Entries of other mods ({@link #register}). */
+    private static final List<Entry> REGISTERED = new CopyOnWriteArrayList<>();
+
+    /**
+     * Adds an entry from another mod, with its {@link CompatAdapters} check. Call it from a mixin plugin's {@code onLoad}. A hooked
+     * class that is already transformed keeps the answer it got without the entry.
+     */
+    public static void register(Entry entry, BooleanSupplier ready) {
+        CompatAdapters.register(entry.hook(), entry.mixin(), ready);
+        REGISTERED.add(entry);
+    }
+
     private static List<Entry> collect() {
         List<Entry> all = new ArrayList<>();
         all.addAll(NaturesSpiritMixins.ENTRIES);
@@ -82,6 +106,8 @@ public final class KnownMixins {
         all.addAll(BiomesWeveGoneMixins.ENTRIES);
         all.addAll(BiolithMixins.ENTRIES);
         all.addAll(RegionsUnexploredMixins.ENTRIES);
+        all.addAll(MoogsMixins.ENTRIES);
+        all.addAll(PlacementNotes.ENTRIES);
         all.addAll(RepurposedStructuresMixins.ENTRIES);
         all.addAll(ModernFixMixins.ENTRIES);
         all.addAll(SaturnMixins.ENTRIES);
@@ -117,6 +143,15 @@ public final class KnownMixins {
         all.addAll(AdAstraMixins.ENTRIES);
         all.addAll(DiggerHelmetMixins.ENTRIES);
         all.addAll(TfcMixins.ENTRIES);
+        all.addAll(BlueSkiesMixins.ENTRIES);
+        all.addAll(VoidscapeCoremods.ENTRIES);
+        all.addAll(StructureGelMixins.ENTRIES);
+        all.addAll(CynosureMixins.ENTRIES);
+        all.addAll(SodiumExtraMixins.ENTRIES);
+        all.addAll(OpenPacMixins.ENTRIES);
+        all.addAll(SpelunkeryMixins.ENTRIES);
+        all.addAll(AquamiraeMixins.ENTRIES);
+        all.addAll(StructurifyMixins.ENTRIES);
         return List.copyOf(all);
     }
 
@@ -129,7 +164,12 @@ public final class KnownMixins {
      * @param merged names of the merged methods the inspection found (handlers, their bridges, or an overwritten method)
      */
     public static Entry find(String hook, String mixin, Collection<String> merged) {
-        for (Entry e : All.ENTRIES) {
+        Entry own = find(All.ENTRIES, hook, mixin, merged);
+        return own != null ? own : find(REGISTERED, hook, mixin, merged);
+    }
+
+    private static Entry find(List<Entry> entries, String hook, String mixin, Collection<String> merged) {
+        for (Entry e : entries) {
             if (!e.hook().equals(hook) || !e.mixin().equals(mixin)) {
                 continue;
             }

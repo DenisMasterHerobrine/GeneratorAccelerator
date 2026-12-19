@@ -9,8 +9,9 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * C2ME mixins that GA2 handles ({@link KnownMixins}). They are chunk-system changes to hooked methods. GA2's hooks compose with them and stay on. C2ME mixins on code that GA2
- * replaces are cancelled instead ({@code compat.Takeover}). Contains no Minecraft types, because the mixin plugin reads it.
+ * C2ME mixins that GA2 handles ({@link KnownMixins}). They are chunk-system changes to hooked methods. GA2's hooks compose with them
+ * and stay on. C2ME mixins on code that GA2 replaces are cancelled instead ({@code compat.Takeover}). The names
+ * are those of C2ME 0.2.0, the last C2ME for Minecraft 1.20.1. Contains no Minecraft types, because the mixin plugin reads it.
  */
 public final class C2MEMixins {
     private C2MEMixins() {}
@@ -18,24 +19,24 @@ public final class C2MEMixins {
     public static final String MOD_ID = "c2me";
 
     /**
-     * C2ME's chunk-system executor for the noise and biome steps ({@code @ModifyArg} of the executor passed to
-     * {@code supplyAsync}). The GPU hooks answer the chunks they take at the head of the method. Other chunks run vanilla's
-     * body on C2ME's executor.
+     * C2ME's executor for the noise and biome steps ({@code @Redirect} of {@code Util.backgroundExecutor}). C2ME calls the step on
+     * one of its own workers, and this executor runs vanilla's body right there. The GPU hooks answer the chunks they take at the
+     * head of the method.
      */
-    public static final String GENERATOR_EXECUTOR = "com.ishland.c2me.rewrites.chunksystem.mixin.MixinNoiseChunkGenerator";
+    public static final String GENERATOR_EXECUTOR = "com.ishland.c2me.threading.worldgen.mixin.MixinNoiseChunkGenerator";
     /**
-     * C2ME's async serialization wraps the region's {@code onBlockStateChange} ({@code @WrapOperation}). The wrapper defers
+     * C2ME's chunk IO threading wraps the region's {@code onBlockStateChange} ({@code @WrapOperation}). The wrapper defers
      * the call until the chunk's initial main-thread work is done. GA2's POI skip leaves out only calls that change no POI.
      * All other calls reach C2ME's wrapper.
      */
-    public static final String REGION_NOTIFY = "com.ishland.c2me.rewrites.chunksystem.mixin.async_serialization.MixinChunkRegion";
+    public static final String REGION_NOTIFY = "com.ishland.c2me.threading.chunkio.mixin.MixinChunkRegion";
     /**
-     * C2ME's async serialization runs the chunk IO worker's mailbox on C2ME's IO executor ({@code @Redirect} of
+     * C2ME's chunk IO threading gives each chunk IO worker's mailbox a thread of its own ({@code @Redirect} of
      * {@code Util.ioPool} in the constructor). The mailbox still runs one task at a time in order, so GA2's compression
      * ahead of the write is unaffected. The mixin also overwrites {@code createOldDataForRegion}. GA2's region scan answers
      * at the head of that method, so C2ME's body only runs with the region scan off.
      */
-    public static final String IO_WORKER = "com.ishland.c2me.rewrites.chunksystem.mixin.async_serialization.MixinStorageIoWorker";
+    public static final String IO_WORKER = "com.ishland.c2me.threading.chunkio.mixin.MixinStorageIoWorker";
 
     private static final Set<String> EXECUTOR_HANDLERS = Set.of("redirectPopulateNoiseExecutor", "redirectBiomeExecutor");
     private static final String IO_EXECUTOR_HANDLER = "redirectIoWorkerExecutor";

@@ -31,10 +31,14 @@ public final class LootrMixins {
      * from {@code forState} itself, Lootr's handler included, so the barrel keeps the call.
      */
     public static final String POI_TYPES = "noobanidus.mods.lootr.mixins.MixinPoiTypes";
+    /** The same mixin in Lootr for Fabric. */
+    public static final String POI_TYPES_FABRIC = "net.zestyblaze.lootr.mixins.MixinPoiTypes";
+
+    private static final String POI = "Lootr barrels still work for fishermen. GA2 asks for each block's POI type with Lootr's code.";
 
     public static final List<KnownMixins.Entry> ENTRIES = List.of(
-        new KnownMixins.Entry(MOD_ID, HookTargets.STATE_POI_SKIP, POI_TYPES, Set.of("LootrForState"),
-            "Lootr barrels still work for fishermen. GA2 asks for each block's POI type with Lootr's code."));
+        new KnownMixins.Entry(MOD_ID, HookTargets.STATE_POI_SKIP, POI_TYPES, Set.of("LootrForState"), POI),
+        new KnownMixins.Entry(MOD_ID, HookTargets.STATE_POI_SKIP, POI_TYPES_FABRIC, Set.of("LootrForState"), POI));
 
     private static final String MIXINS = "dev.denismasterherobrine.generatoraccelerator2.compat.lootr.mixin.";
     /** The mixins that hand a converter class GA2's entry set ({@link LootrEntries}). Each applies only with {@link #tickerKnown}. */

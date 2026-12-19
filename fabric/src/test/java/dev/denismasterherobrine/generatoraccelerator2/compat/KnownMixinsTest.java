@@ -5,10 +5,15 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.denismasterherobrine.generatoraccelerator2.compat.bettercaves.BetterCavesMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.biolith.BiolithMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.c2me.C2MEMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.confluence.ConfluenceMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.naturespirit.NaturesSpiritMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.yungscavebiomes.YungsCaveBiomesMixins;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.objectweb.asm.Handle;
 import org.objectweb.asm.Opcodes;
@@ -30,9 +35,29 @@ class KnownMixinsTest {
     void handlerNamesMatchExactly() {
         String hook = HookTargets.SURFACE_BUILD;
         assertNotNull(KnownMixins.find(hook, NaturesSpiritMixins.SURFACE, List.of("handler$zza000$natures_spirit$injectPillars")));
+        // mods that moved or renamed the same mixin between builds
+        assertNotNull(KnownMixins.find(hook, NaturesSpiritMixins.SURFACE_RENAMED, List.of("handler$zza000$natures_spirit$injectPillars")));
+        assertNotNull(KnownMixins.find(hook, BiolithMixins.SURFACE_SYSTEM, List.of("wrapOperation$zzi000$biolith$injectSurfaceBuilders",
+            "wrapOperation$zzi000$biolith$injectLateSurfaceBuilders")));
+        assertNotNull(KnownMixins.find(FeatureTargets.compatKey(FeatureTargets.PLACEMENT), ConfluenceMixins.PLACED_FEATURE_CONSUMER,
+            List.of("modifyArg$zza000$confluence$wrap")));
+        // Forge's Mixin leaves the mod id out of the merged name
+        assertNotNull(KnownMixins.find(FeatureTargets.compatKey(FeatureTargets.PLACEMENT), ConfluenceMixins.PLACED_FEATURE_CONSUMER,
+            List.of("modifyArg$zza000$wrap")));
+        // Mixin drops a handler's own mod id prefix (modid_ or modid$) when it merges it. The mod id's own spelling decides
+        assertNotNull(KnownMixins.find(YungsCaveBiomesMixins.AQUIFER_ORDER_KEPT, YungsCaveBiomesMixins.AQUIFER,
+            List.of("handler$dmi000$yungscavebiomes$noLavaAquifersInFrostedCaves")));
+        assertNotNull(KnownMixins.find(BetterCavesMixins.AQUIFER_LIQUID_REGIONS, BetterCavesMixins.AQUIFER,
+            List.of("handler$bel000$bettercaves$setLiquidRegions", "handler$bel000$bettercaves$fixAquiferLiquids")));
+        assertNotNull(KnownMixins.find(YungsCaveBiomesMixins.AQUIFER_ORDER_KEPT, YungsCaveBiomesMixins.AQUIFER,
+            List.of("handler$dmi000$yungscavebiomes_noLavaAquifersInFrostedCaves")));
         // MixinExtras' bridge for a handler with sugar carries the handler's name
         assertNotNull(KnownMixins.find(hook, BiolithMixins.SURFACE, List.of("wrapOperation$zzi000$biolith$injectSurfaceBuilders$mixinextras$bridge$15",
             "wrapOperation$zzi000$biolith$injectLateSurfaceBuilders")));
+        // C2ME 0.2.0 on Fabric: a redirect, and an overwritten method with its intermediary name
+        assertNotNull(KnownMixins.find(HookTargets.STORAGE_OLD_CHUNK_SCAN, C2MEMixins.IO_WORKER,
+            List.of("redirect$zze000$c2me-threading-chunkio$redirectIoWorkerExecutor", "method_42333")));
+        assertNull(KnownMixins.find(HookTargets.STORAGE_PRECOMPRESS, C2MEMixins.IO_WORKER, List.of("method_42333")));
         // another handler of the same mixin (a newer version of the mod) is not known: the hook must stand down
         assertNull(KnownMixins.find(hook, NaturesSpiritMixins.SURFACE, List.of("handler$zza000$natures_spirit$injectPillars", "handler$zzb000$natures_spirit$somethingNew")));
         // an overwrite is reported with the method's own name, which no entry names
@@ -40,6 +65,18 @@ class KnownMixinsTest {
         // the same mixin on another hook, or another mixin, is not known
         assertNull(KnownMixins.find(HookTargets.SURFACE_TOP_MATERIAL, NaturesSpiritMixins.SURFACE, List.of("handler$zza000$natures_spirit$injectPillars")));
         assertNull(KnownMixins.find(hook, OTHER, List.of("handler$zza000$other$injectPillars")));
+    }
+
+    @Test
+    void otherModsRegisterEntries() {
+        String hook = "test.registered";
+        String mixin = "com.example.registered.mixin.RegisteredMixin";
+        List<String> merged = List.of("wrapOperation$zza000$registered$skipSearch");
+        assertNull(KnownMixins.find(hook, mixin, merged));
+        KnownMixins.register(new KnownMixins.Entry("registered", hook, mixin, Set.of("skipSearch"), "test"), () -> true);
+        assertNotNull(KnownMixins.find(hook, mixin, merged));
+        assertNull(KnownMixins.find(hook, mixin, List.of("wrapOperation$zza000$registered$somethingNew")));
+        assertTrue(CompatAdapters.ready(hook, mixin));
     }
 
     @Test

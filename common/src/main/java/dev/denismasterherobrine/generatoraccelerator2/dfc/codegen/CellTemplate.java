@@ -30,6 +30,11 @@ public final class CellTemplate {
      * {@link CellBounds#fresh()} copy. Null when the tree has nodes the bounds do not cover.
      */
     @Nullable public final CellBounds bounds;
+    /**
+     * A program for the tree with one minimum or maximum replaced by its first operand ({@code CellVariants}), or null. The
+     * bounds say per cell whether it computes the same values ({@link CellBounds#firstOperandWins}).
+     */
+    @Nullable public CellTemplate variant;
 
     CellTemplate(MethodHandle ctor, NoiseSpec[] specs, BlendedSpec[] blended, SplineRt[] splines, StateDesc[] states, int scratchSize,
                  DensityFunction[] externTemplates, @Nullable Node.Marker marker, List<Node.Marker> statefulMarkers, int columnCaches, int columnValues, @Nullable CellBounds bounds) {
@@ -51,9 +56,11 @@ public final class CellTemplate {
         return scratchSize;
     }
 
-    public CellProgram instantiate(DensityFunction[] externs) {
+    public CellProgram instantiate(DensityFunction[] externs, FlatGrid grid) {
         try {
-            return (CellProgram) ctor.invoke(specs, blended, externs, splines, StateDesc.instantiate(states, specs, blended), scratchSize, 0);
+            CellProgram program = (CellProgram) ctor.invoke(specs, blended, externs, splines, StateDesc.instantiate(states, specs, blended), scratchSize, 0);
+            program.grid(grid);
+            return program;
         } catch (Throwable t) {
             throw new DfcCompileException("could not instantiate cell program", t);
         }

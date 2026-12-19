@@ -108,6 +108,7 @@ public final class FeatureTargets {
 
     /** Records an inspection. GA2's code handles changes of mixins that {@link KnownMixins} covers. Other mixins make the hook stand down. */
     public static void recordChanges(String hook, List<MergedMethods.Change> changes) {
+        InspectionJournal.featureChanges(hook, changes);
         Map<String, List<String>> byMixin = new LinkedHashMap<>();
         for (MergedMethods.Change c : changes) {
             byMixin.computeIfAbsent(c.mixin(), k -> new ArrayList<>()).add(c.method().substring(0, c.method().indexOf('(')));

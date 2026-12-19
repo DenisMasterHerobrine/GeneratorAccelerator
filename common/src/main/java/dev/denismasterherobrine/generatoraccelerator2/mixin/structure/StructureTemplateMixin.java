@@ -17,7 +17,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-/** Jigsaw blocks of a one-palette template from the palette's per-rotation cache ({@link JigsawBlocks}). */
+/** Jigsaw blocks of a template from its palette's per-rotation cache ({@link JigsawBlocks}). */
 @Mixin(value = StructureTemplate.class, priority = 5000)
 public abstract class StructureTemplateMixin {
     @Unique
@@ -39,9 +39,11 @@ public abstract class StructureTemplateMixin {
         if (GA2_VERIFY.enabled() && GA2_VANILLA.get() != null) {
             return;
         }
-        if (this.palettes.size() == 1 && JigsawBlocks.applies(block, relative, settings, ((StructurePlaceSettingsAccessor) settings).ga2$random())
+        if (!this.palettes.isEmpty() && JigsawBlocks.applies(block, relative, settings, ((StructurePlaceSettingsAccessor) settings).ga2$random())
             && GA2_HOOK.allowed()) {
-            ObjectArrayList<StructureTemplate.StructureBlockInfo> cached = JigsawBlocks.filter(this.palettes.get(0), pos, settings.getRotation());
+            // with several palettes the settings pick one by the position, as vanilla's call does
+            StructureTemplate.Palette palette = this.palettes.size() == 1 ? this.palettes.get(0) : settings.getRandomPalette(this.palettes, pos);
+            ObjectArrayList<StructureTemplate.StructureBlockInfo> cached = JigsawBlocks.filter(palette, pos, settings.getRotation());
             if (GA2_VERIFY.sample()) {
                 GA2_VANILLA.set(Boolean.TRUE);
                 try {

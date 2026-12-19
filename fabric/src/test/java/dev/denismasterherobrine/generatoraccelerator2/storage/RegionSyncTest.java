@@ -72,6 +72,10 @@ public class RegionSyncTest {
             }
             assertEquals(RegionSync.MAX_BATCH - 1, b.ga2$dirtyWrites());
             write(file, reference, tags, written++);
+            // the sync thread forces a full batch as soon as the IO thread wakes it
+            for (long end = System.nanoTime() + 10_000_000_000L; b.ga2$dirtyWrites() != 0 && System.nanoTime() < end; ) {
+                Thread.onSpinWait();
+            }
             assertEquals(0, b.ga2$dirtyWrites(), "forced when the batch was full");
             write(file, reference, tags, written++);
             assertEquals(1, b.ga2$dirtyWrites());

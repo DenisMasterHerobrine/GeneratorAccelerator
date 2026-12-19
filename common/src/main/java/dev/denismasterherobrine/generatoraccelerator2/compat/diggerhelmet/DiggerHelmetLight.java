@@ -11,6 +11,7 @@ public final class DiggerHelmetLight {
     public static void register() {
         // the client's main class is missing from a dedicated server. Digger Helmet's handler acts only in a client game.
         boolean dedicated = Reflect.type("net.minecraft.client.Minecraft") == null;
-        CompatAdapters.register(HookTargets.LIGHT_PARALLEL, DiggerHelmetMixins.EMISSION, () -> dedicated);
+        CompatAdapters.register(HookTargets.LIGHT_PARALLEL, DiggerHelmetMixins.EMISSION, () -> dedicated,
+            "Digger Helmet adds its moving light to the light of a singleplayer world, so the light is worked out one block at a time there");
     }
 }

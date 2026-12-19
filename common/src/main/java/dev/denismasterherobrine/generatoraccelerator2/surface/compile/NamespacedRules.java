@@ -1,9 +1,12 @@
 package dev.denismasterherobrine.generatoraccelerator2.surface.compile;
 
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.RecordComponent;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import javax.annotation.Nullable;
 import net.minecraft.world.level.levelgen.SurfaceRules;
 import org.slf4j.Logger;
@@ -29,6 +32,7 @@ final class NamespacedRules {
 
     private static final Logger LOGGER = Ga2Log.get("Surface");
     static final String CLASS_NAME = "terrablender.worldgen.surface.NamespacedSurfaceRuleSource";
+    private static final Set<String> REMEMBERING_FIELDS = Set.of("context", "baseRule", "rules", "lastBiome", "lastRule");
 
     /** The parts of a TerraBlender namespaced source. */
     record Parts(SurfaceRules.RuleSource base, Map<String, SurfaceRules.RuleSource> sources) {}
@@ -69,13 +73,24 @@ final class NamespacedRules {
         }
     }
 
-    /** The rule TerraBlender builds is a nested record {@code NamespacedRule(context, baseRule, rules)}. */
+    /**
+     * The rule TerraBlender builds is a nested record {@code NamespacedRule(context, baseRule, rules)}. In 3.0.1.11 for 1.20.1 it is a
+     * class with the same three fields that also remembers the last biome and the rule of its namespace. Both pick the same rule.
+     */
     private static boolean hasNamespacedRule(Class<?> c) {
         for (Class<?> nested : c.getDeclaredClasses()) {
-            if (nested.getSimpleName().equals("NamespacedRule") && nested.isRecord()) {
+            if (!nested.getSimpleName().equals("NamespacedRule")) {
+                continue;
+            }
+            if (nested.isRecord()) {
                 RecordComponent[] rc = nested.getRecordComponents();
                 return rc.length == 3 && rc[0].getName().equals("context") && rc[1].getName().equals("baseRule") && rc[2].getName().equals("rules");
             }
+            Set<String> fields = new HashSet<>();
+            for (Field f : nested.getDeclaredFields()) {
+                fields.add(f.getName());
+            }
+            return fields.equals(REMEMBERING_FIELDS);
         }
         return false;
     }

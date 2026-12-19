@@ -57,6 +57,7 @@ public final class NoiseSpec {
     public final Perlin second;
     public final double valueFactor;
     public final double maxValue;
+    private final double bound;
 
     private NoiseSpec(NormalNoise source, Perlin first, Perlin second, double valueFactor, double maxValue) {
         this.source = source;
@@ -64,6 +65,8 @@ public final class NoiseSpec {
         this.second = second;
         this.valueFactor = valueFactor;
         this.maxValue = maxValue;
+        double b = (bound(first) + bound(second)) * Math.abs(valueFactor) * (1.0 + 1e-9);
+        this.bound = b <= maxValue ? b : maxValue;
     }
 
     public static NoiseSpec of(NormalNoise noise) {
@@ -108,6 +111,23 @@ public final class NoiseSpec {
             val /= 2.0;
         }
         return new Perlin(count, perm, xo, yo, zo, amp, inputFactor, valueFactor);
+    }
+
+    /**
+     * A bound of {@link #getValue}'s magnitude, about half of vanilla's {@code maxValue}: each octave within
+     * {@link FusedNoise#BOUND} instead of 2. Never above {@code maxValue}. For analyses only. Vanilla's own short cuts read
+     * {@code maxValue}, and the programs reproduce those.
+     */
+    public double bound() {
+        return bound;
+    }
+
+    private static double bound(Perlin p) {
+        double sum = 0.0;
+        for (int i = 0; i < p.count; i++) {
+            sum += Math.abs(p.amp[i] * p.valueFactor[i]) * FusedNoise.BOUND;
+        }
+        return sum;
     }
 
     /** Bit-exact {@code NormalNoise.getValue}. */

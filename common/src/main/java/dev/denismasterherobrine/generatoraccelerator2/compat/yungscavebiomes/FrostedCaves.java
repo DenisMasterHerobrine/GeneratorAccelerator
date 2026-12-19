@@ -4,6 +4,7 @@ import com.google.common.collect.MapMaker;
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
 import dev.denismasterherobrine.generatoraccelerator2.biome.ClimateSearch;
 import dev.denismasterherobrine.generatoraccelerator2.biome.SearchTies;
+import dev.denismasterherobrine.generatoraccelerator2.compat.CodeShape;
 import dev.denismasterherobrine.generatoraccelerator2.compat.Reflect;
 import dev.denismasterherobrine.generatoraccelerator2.compat.Takeover;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.aquifer.FluidStatusAccessor;
@@ -50,6 +51,9 @@ public final class FrostedCaves {
 
     private static final String HOLDER = "com.yungnickyoung.minecraft.yungscavebiomes.world.NoiseSamplerBiomeHolder";
     private static final String MODULE = "com.yungnickyoung.minecraft.yungscavebiomes.module.BiomeModule";
+    /** The mod's handler, as written against (YUNG's Cave Biomes 2.0.5 for 1.20.1, Forge and Fabric). */
+    private static final String HANDLER = "yungscavebiomes_noLavaAquifersInFrostedCaves";
+    private static final String HANDLER_CODE = "83b025aee08fb970";
 
     /** An aquifer without the step: the chunk's NoiseChunk has no biome registry noted. */
     public static final byte[] NO_STEP = new byte[0];
@@ -88,6 +92,11 @@ public final class FrostedCaves {
         if (!Takeover.willCancel(YungsCaveBiomesMixins.AQUIFER)) {
             return;
         }
+        String code = CodeShape.fingerprint(CodeShape.method(CodeShape.classNode(YungsCaveBiomesMixins.AQUIFER), HANDLER, null));
+        if (!code.equals(HANDLER_CODE)) {
+            Ga2Log.get("Compat").info("YUNG's Cave Biomes Frosted Caves: unknown handler code ({}) -> the mod's own handler kept", code);
+            return;
+        }
         Class<?> holder = Reflect.type(HOLDER);
         Class<?> module = Reflect.type(MODULE);
         try {
@@ -98,8 +107,8 @@ public final class FrostedCaves {
             climateSampler = lookup.findVirtual(holder, "getClimateSampler", MethodType.methodType(Climate.Sampler.class)).asType(object);
             frostedCaves = (ResourceKey<Biome>) module.getField("FROSTED_CAVES").get(null);
         } catch (ReflectiveOperationException | RuntimeException e) {
-            // the mod's handler is gone, so its water must still come from here: GA2 cannot run its aquifer without it
-            Ga2Log.get("Compat").warn("YUNG's Cave Biomes Frosted Caves -> not readable, the mod's own handler kept ({})", e.toString());
+            // the mod's handler stays, so its water still comes from it
+            Ga2Log.get("Compat").warn("YUNG's Cave Biomes Frosted Caves: not readable ({}) -> the mod's own handler kept", e.toString());
             return;
         }
         active = true;
@@ -182,28 +191,16 @@ public final class FrostedCaves {
                         int x = cx * 16 + r.nextInt(10), y = cy * 12 + r.nextInt(9), z = cz * 16 + r.nextInt(10);
                         long key = BlockPos.asLong(x, y, z);
                         locations[i] = key;
-                        long hash = key * 0x9E3779B97F4A7C15L;
-                        int slot = (int) (hash ^ hash >>> 32) & (TABLE_SIZE - 1);
-                        Answer a = table[slot];
+                        Answer a = table[slot(key)];
                         if (a != null && a.key == key) {
                             bits[i] = a.frosted ? (byte) 1 : (byte) 0;
                             continue;
                         }
-                        SearchTies.Watch watch = SearchTies.start();
-                        if (watch == null) {
+                        Boolean frosted = sureLookup(source, (Registry<?>) registry, sampler, x, y, z);
+                        if (frosted == null) {
                             return false;
                         }
-                        boolean frosted;
-                        boolean cellSure;
-                        try {
-                            frosted = frosted(source, (Registry<?>) registry, sampler, x, y, z);
-                        } finally {
-                            cellSure = SearchTies.end(watch);
-                        }
-                        if (!cellSure) {
-                            return false;
-                        }
-                        table[slot] = new Answer(key, frosted);
+                        table[slot(key)] = new Answer(key, frosted);
                         bits[i] = frosted ? (byte) 1 : (byte) 0;
                     }
                 }
@@ -257,27 +254,16 @@ public final class FrostedCaves {
                     continue;
                 }
                 long key = cells.centre(i);
-                long hash = key * 0x9E3779B97F4A7C15L;
-                int slot = (int) (hash ^ hash >>> 32) & (TABLE_SIZE - 1);
-                Answer a = table[slot];
-                boolean frosted;
+                Answer a = table[slot(key)];
+                Boolean frosted;
                 if (a != null && a.key == key) {
                     frosted = a.frosted;
                 } else {
-                    SearchTies.Watch watch = SearchTies.start();
-                    if (watch == null) {
+                    frosted = sureLookup(source, (Registry<?>) registry, sampler, BlockPos.getX(key), BlockPos.getY(key), BlockPos.getZ(key));
+                    if (frosted == null) {
                         return false;
                     }
-                    boolean sure;
-                    try {
-                        frosted = frosted(source, (Registry<?>) registry, sampler, BlockPos.getX(key), BlockPos.getY(key), BlockPos.getZ(key));
-                    } finally {
-                        sure = SearchTies.end(watch);
-                    }
-                    if (!sure) {
-                        return false;
-                    }
-                    table[slot] = new Answer(key, frosted);
+                    table[slot(key)] = new Answer(key, frosted);
                 }
                 if (frosted) {
                     return false;
@@ -289,11 +275,33 @@ public final class FrostedCaves {
         return holds;
     }
 
+    private static int slot(long key) {
+        long hash = key * 0x9E3779B97F4A7C15L;
+        return (int) (hash ^ hash >>> 32) & (TABLE_SIZE - 1);
+    }
+
+    /** The mod's test at a cell centre, watched for ties: null when a search had another leaf as near as its answer. */
+    @Nullable
+    private static Boolean sureLookup(BiomeSource source, Registry<?> registry, Climate.Sampler sampler, int x, int y, int z) {
+        SearchTies.Watch watch = SearchTies.start();
+        if (watch == null) {
+            return null;
+        }
+        boolean frosted;
+        boolean sure;
+        try {
+            frosted = frosted(source, registry, sampler, x, y, z);
+        } finally {
+            sure = SearchTies.end(watch);
+        }
+        return sure ? frosted : null;
+    }
+
     /** The mod's test: the biome at the quart of {@code (x, y, z)} is Frosted Caves by its registry key. */
     private static boolean frosted(BiomeSource source, Registry<?> registry, Climate.Sampler sampler, int x, int y, int z) {
         Holder<Biome> biome = source.getNoiseBiome(QuartPos.fromBlock(x), QuartPos.fromBlock(y), QuartPos.fromBlock(z), sampler);
         @SuppressWarnings("unchecked")
-        Optional<? extends ResourceKey<?>> key = ((Registry<Biome>) registry).getResourceKey(biome.value());
+        Optional<ResourceKey<Biome>> key = ((Registry<Biome>) registry).getResourceKey(biome.value());
         return key.isPresent() && key.get() == frostedCaves;
     }
 

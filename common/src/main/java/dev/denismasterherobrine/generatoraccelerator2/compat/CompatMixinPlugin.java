@@ -1,5 +1,7 @@
 package dev.denismasterherobrine.generatoraccelerator2.compat;
 
+import dev.denismasterherobrine.generatoraccelerator2.compat.bettercaves.BetterCavesMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.biomeswevegone.BiomesWeveGoneMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lootr.LootrMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.spelunkery.SpelunkeryMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.supplementaries.SupplementariesMixins;
@@ -54,6 +56,18 @@ public final class CompatMixinPlugin implements IMixinConfigPlugin {
             // the barnacle search relies on the code it was written against
             return SupplementariesMixins.codeKnown();
         }
+        if (active && mixinClassName.equals(BetterCavesMixins.GPU_AQUIFER_MIXIN)) {
+            return BetterCavesMixins.asksTheAquifer();
+        }
+        if (active && mixinClassName.equals(BiomesWeveGoneMixins.ARCH_STRUCTURE_MIXIN)) {
+            return BiomesWeveGoneMixins.archShapeKnown();
+        }
+        if (active && mixinClassName.equals(BiomesWeveGoneMixins.ARCH_PIECE_MIXIN)) {
+            return BiomesWeveGoneMixins.archPlacementKnown();
+        }
+        if (active && mixinClassName.equals(TerraBlenderMixins.BIOME_LIST_MIXIN)) {
+            return TerraBlenderMixins.biomeListKnown();
+        }
         if (active && LootrMixins.TICKER_MIXINS.contains(mixinClassName)) {
             // GA2's entry set relies on the converter's shape, and each loader's Lootr has its own class
             return LootrMixins.tickerKnown(targetClassName);
@@ -75,6 +89,9 @@ public final class CompatMixinPlugin implements IMixinConfigPlugin {
     @Override
     public void preApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo mixinInfo) {
         Coremods.inspect(targetClassName, targetClass);
+        if (mixinClassName.equals(BetterCavesMixins.GPU_AQUIFER_MIXIN)) {
+            BetterCavesMixins.provideRegions(targetClass);
+        }
     }
 
     /**
@@ -85,11 +102,21 @@ public final class CompatMixinPlugin implements IMixinConfigPlugin {
     @Override
     public void postApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo mixinInfo) {
         if (mixinClassName.equals(TerraBlenderMixins.REGION_SEARCH_MIXIN)) {
-            TerraBlenderMixins.check(targetClass);
+            InspectionJournal.begin(targetClassName);
+            try {
+                TerraBlenderMixins.check(targetClass);
+            } finally {
+                InspectionJournal.end();
+            }
         }
         // these configs' hooks are inspected like the main config's hooks. The main config's plugin registered the late inspection
         if (LateInspection.registered()) {
             LateInspection.queue(targetClassName, mixinClassName);
         }
+    }
+
+    /** For Argentum's class cache, see {@link InspectionJournal}. */
+    public Object argentumClassRecorder() {
+        return InspectionJournal.instance();
     }
 }

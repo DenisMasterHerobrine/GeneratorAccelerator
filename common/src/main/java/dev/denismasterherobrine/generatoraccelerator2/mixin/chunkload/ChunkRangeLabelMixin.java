@@ -10,7 +10,7 @@ import org.spongepowered.asm.mixin.injection.At;
  * {@code ChunkMap.getChunkRangeFuture} labels each neighbour's save dependency with {@code "getChunkRangeFuture " + pos + " " + i}.
  * {@code ChunkHolder.addSaveDependency} keeps the label only in a debug history that the game never makes ({@code chunkToSaveHistory}
  * is always null). Building it took 0.5-2% of the server thread while pregenerating, most of it in the position's text. That text is
- * left out of the label. Nothing reads it.
+ * left out of the label. Nothing reads it. Only used where vanilla's method runs ({@code chunkload.RangeFutures} is off).
  *
  * <p>Forge's {@code ChunkMap}, rebuilt with Forge's patches, turns the position into text with {@code String.valueOf} first. Vanilla's
  * bytecode, which Fabric runs, hands the position to the string concatenation itself. There is nothing to wrap there, so the injection

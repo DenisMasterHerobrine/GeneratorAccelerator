@@ -41,12 +41,15 @@ import org.spongepowered.asm.mixin.injection.At;
  */
 @Mixin(value = ChunkStatus.class, priority = 5000)
 public abstract class ChunkStatusStepsMixin {
-    /** Each step's task, as {@code generate} runs it. */
+    /**
+     * Each step's task, as {@code generate} runs it. C2ME overwrites {@code generate} and calls the task in a lambda. Then there is
+     * nothing to wrap here, and C2ME schedules the steps itself.
+     */
     @WrapOperation(method = "generate", at = @At(value = "INVOKE",
         target = "Lnet/minecraft/world/level/chunk/ChunkStatus$GenerationTask;doWork(Lnet/minecraft/world/level/chunk/ChunkStatus;Ljava/util/concurrent/Executor;"
             + "Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/chunk/ChunkGenerator;"
             + "Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager;Lnet/minecraft/server/level/ThreadedLevelLightEngine;"
-            + "Ljava/util/function/Function;Ljava/util/List;Lnet/minecraft/world/level/chunk/ChunkAccess;)Ljava/util/concurrent/CompletableFuture;"))
+            + "Ljava/util/function/Function;Ljava/util/List;Lnet/minecraft/world/level/chunk/ChunkAccess;)Ljava/util/concurrent/CompletableFuture;"), require = 0)
     private CompletableFuture<Either<ChunkAccess, ChunkHolder.ChunkLoadingFailure>> ga2$steps(ChunkStatus.GenerationTask task, ChunkStatus status, Executor executor,
             ServerLevel level, ChunkGenerator generator, StructureTemplateManager templates, ThreadedLevelLightEngine lightEngine,
             Function<ChunkAccess, CompletableFuture<Either<ChunkAccess, ChunkHolder.ChunkLoadingFailure>>> fullChunk, List<ChunkAccess> neighbors, ChunkAccess chunk,

@@ -1,8 +1,12 @@
 package dev.denismasterherobrine.generatoraccelerator2.compat.bettercaves;
 
+import dev.denismasterherobrine.generatoraccelerator2.compat.CodeShape;
 import dev.denismasterherobrine.generatoraccelerator2.compat.KnownMixins;
 import java.util.List;
 import java.util.Set;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.MethodNode;
 
 /**
  * YUNG's Better Caves mixins that GA2 handles ({@link KnownMixins}). Contains no Minecraft types, because the mixin plugin reads
@@ -20,6 +24,39 @@ public final class BetterCavesMixins {
      * chunk and the GPU's block kernels apply the same step to their answers ({@code aquifer.LiquidRegions}).
      */
     public static final String AQUIFER = "com.yungnickyoung.minecraft.bettercaves.mixin.aquiferfix.AquiferMixin";
+
+    /** GA2's mixin on its own GPU aquifer. Applies only with {@link #asksTheAquifer}. */
+    public static final String GPU_AQUIFER_MIXIN = "dev.denismasterherobrine.generatoraccelerator2.compat.bettercaves.mixin.GpuAquiferMixin";
+    private static final String PROVIDER = "com/yungnickyoung/minecraft/bettercaves/duck/ILiquidRegionsProvider";
+    private static final String REGIONS = "com/yungnickyoung/minecraft/bettercaves/worldgen/liquidregion/LiquidRegions";
+    private static final String GETTER = "bettercaves$getLiquidRegions";
+
+    /**
+     * Whether the mod's carver takes the liquid regions from the aquifer it is given. Builds before 2.0.6, 3.1.5 and 4.1.1 take them from
+     * the level. Some of the builds since then cast the aquifer without a check.
+     */
+    public static boolean asksTheAquifer() {
+        ClassNode provider = CodeShape.classNode(PROVIDER.replace('/', '.'));
+        return provider != null && CodeShape.method(provider, GETTER, "()L" + REGIONS + ";") != null;
+    }
+
+    /**
+     * Adds the mod's {@code ILiquidRegionsProvider} to GA2's GPU aquifer. The carvers get that aquifer on a chunk with the GPU's terrain.
+     * Its {@code liquidRegions()} answers.
+     */
+    public static void provideRegions(ClassNode aquifer) {
+        if (aquifer.interfaces.contains(PROVIDER)) {
+            return;
+        }
+        aquifer.interfaces.add(PROVIDER);
+        MethodNode getter = new MethodNode(Opcodes.ACC_PUBLIC, GETTER, "()L" + REGIONS + ";", null, null);
+        getter.visitVarInsn(Opcodes.ALOAD, 0);
+        getter.visitMethodInsn(Opcodes.INVOKEVIRTUAL, aquifer.name, "liquidRegions", "()Ljava/lang/Object;", false);
+        getter.visitTypeInsn(Opcodes.CHECKCAST, REGIONS);
+        getter.visitInsn(Opcodes.ARETURN);
+        getter.visitMaxs(1, 1);
+        aquifer.methods.add(getter);
+    }
 
     /** The key of the aquifer changes GA2 runs itself as the mod's liquid-region step. */
     public static final String AQUIFER_LIQUID_REGIONS = "aquifer.liquidRegions";

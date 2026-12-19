@@ -4,6 +4,7 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.Reflect;
 import dev.denismasterherobrine.generatoraccelerator2.surface.compile.Ir;
 import dev.denismasterherobrine.generatoraccelerator2.surface.compile.SurfaceEval;
 import dev.denismasterherobrine.generatoraccelerator2.surface.compile.SurfaceExtern;
+import java.util.Set;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.SurfaceRules;
@@ -13,25 +14,28 @@ import net.minecraft.world.level.levelgen.synth.NormalNoise;
  * Vanilla Backport's surface condition {@code SpatialNoiseThresholdConditionSource(noise, minThreshold, maxThreshold)}. It tests whether
  * the condition's noise at the block's x, y and z lies within the thresholds, both included. The sampler that Vanilla Backport's context
  * mixin hands out recomputes the noise whenever the block's y changes, so once per block. Compiled as an extern condition with a GPU
- * form, instead of running as an opaque rule object. Recognised by class name and fields, with no dependency on the mod.
+ * form, instead of running as an opaque rule object. Recognised by class name and fields, with no dependency on the mod. Version 1.2.2
+ * moved the class to another package.
  */
 public final class VanillaBackportRules {
     private VanillaBackportRules() {}
 
     public static final String MOD_ID = "vanillabackport";
-    static final String SPATIAL = "com.blackgear.vanillabackport.common.worldgen.surface.SpatialNoiseThresholdConditionSource";
+    static final Set<String> SPATIAL = Set.of("com.blackgear.vanillabackport.common.worldgen.surface.SpatialNoiseThresholdConditionSource",
+        "com.blackgear.vanillabackport.common.level.worldgen.surface.SpatialNoiseThresholdConditionSource");
 
     public static void register() {
         SurfaceExtern.register((SurfaceExtern.CondLowering) VanillaBackportRules::lower);
     }
 
     static Ir.Cond lower(SurfaceRules.ConditionSource source, SurfaceExtern.Context ctx) {
-        if (!source.getClass().getName().equals(SPATIAL)) {
+        String name = source.getClass().getName();
+        if (!SPATIAL.contains(name)) {
             return null;
         }
-        Object noise = Reflect.field(source, SPATIAL, "noise");
-        Object min = Reflect.field(source, SPATIAL, "minThreshold");
-        Object max = Reflect.field(source, SPATIAL, "maxThreshold");
+        Object noise = Reflect.field(source, name, "noise");
+        Object min = Reflect.field(source, name, "minThreshold");
+        Object max = Reflect.field(source, name, "maxThreshold");
         if (!(noise instanceof ResourceKey<?> key) || !(min instanceof Double lo) || !(max instanceof Double hi)) {
             return null;
         }

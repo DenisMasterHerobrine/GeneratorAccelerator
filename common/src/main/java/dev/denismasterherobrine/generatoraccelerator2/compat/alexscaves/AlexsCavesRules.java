@@ -1,7 +1,10 @@
 package dev.denismasterherobrine.generatoraccelerator2.compat.alexscaves;
 
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
+import dev.denismasterherobrine.generatoraccelerator2.biome.BiomeAnswers;
 import dev.denismasterherobrine.generatoraccelerator2.compat.CodeShape;
+import dev.denismasterherobrine.generatoraccelerator2.compat.CompatAdapters;
+import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
 import dev.denismasterherobrine.generatoraccelerator2.compat.Reflect;
 import dev.denismasterherobrine.generatoraccelerator2.platform.Names;
 import dev.denismasterherobrine.generatoraccelerator2.surface.compile.Ir;
@@ -12,6 +15,7 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.reflect.Field;
 import javax.annotation.Nullable;
+import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
 import net.minecraft.world.level.levelgen.SurfaceRules;
 import org.objectweb.asm.tree.ClassNode;
 
@@ -46,6 +50,28 @@ public final class AlexsCavesRules {
 
     public static void register() {
         SurfaceExtern.register((SurfaceExtern.CondLowering) AlexsCavesRules::lower);
+    }
+
+    /**
+     * The biome answers kept for points outside a region ({@code biome.BiomeAnswers}) with Alex's Caves' lookup in the source. The
+     * lookup reads the seed and the dimension that the mod stores in the source, the seed first, at the head of each chunk step. A
+     * level's answers are kept once its source has both.
+     */
+    public static void registerBiomeAnswers() {
+        try {
+            Field dimension = MultiNoiseBiomeSource.class.getDeclaredField("lastSampledDimension");
+            dimension.setAccessible(true);
+            BiomeAnswers.requireReady(source -> {
+                try {
+                    return !(source instanceof MultiNoiseBiomeSource) || dimension.get(source) != null;
+                } catch (IllegalAccessException e) {
+                    return false;
+                }
+            });
+            CompatAdapters.register(HookTargets.BIOME_ANSWERS, AlexsCavesMixins.BIOME_SOURCE, () -> true);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            Ga2Log.get("Surface").info("Alex's Caves biome lookup: {} -> biomes outside a region looked up each time", e.toString());
+        }
     }
 
     @Nullable

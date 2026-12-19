@@ -1,10 +1,12 @@
 package dev.denismasterherobrine.generatoraccelerator2.dfc.runtime;
 
 import com.google.common.collect.MapMaker;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.FlatGrid;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.PointProgram;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.PointTemplate;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import net.minecraft.core.QuartPos;
 import net.minecraft.world.level.biome.Climate;
@@ -34,6 +36,18 @@ public final class BoundSampler {
      * (x, z)-only values are computed once. In the overworld these are all climate values except the depth gradient.
      */
     private final double[][] columnScratch = new double[16][];
+    /**
+     * One program per quart column too, when the program keeps prepared noise columns ({@link PointTemplate#hasColumnStates}). A
+     * climate function with a noise that reads y has them. The column's scratch says that they are prepared. Null: one program
+     * serves every column.
+     */
+    @Nullable
+    private final PointProgram[] columnPrograms;
+    /** Makes a program for {@link #columnPrograms}. */
+    @Nullable
+    private final Supplier<PointProgram> perColumn;
+    /** The chunk's flat-cache grid. Outside it, a {@code flat_cache} over a function of y has no one value for a column. */
+    private final FlatGrid grid;
     private final int[] columnX = new int[16];
     private final int[] columnZ = new int[16];
     public static boolean COLUMNS = !"false".equals(System.getProperty("generatoraccelerator2.samplerColumns"));
@@ -66,8 +80,11 @@ public final class BoundSampler {
         }
     }
 
-    private BoundSampler(PointProgram program, boolean shared, boolean pure) {
+    private BoundSampler(PointProgram program, boolean shared, boolean pure, FlatGrid grid, @Nullable Supplier<PointProgram> perColumn) {
         this.program = program;
+        this.grid = grid;
+        this.perColumn = perColumn;
+        this.columnPrograms = perColumn == null ? null : new PointProgram[16];
         this.scratch = new double[Math.max(1, program.scratchSize)];
         this.out = new double[program.rootCount];
         this.perThread = shared ? ThreadLocal.withInitial(() -> new Mine(program)) : null;
@@ -75,8 +92,23 @@ public final class BoundSampler {
         this.pure = pure;
     }
 
+    /**
+     * The last sampler this thread looked up and its binding. A biome fill asks for the same sampler at every quart, 1,536 times
+     * per chunk. A thread-local read costs less than the weak map's. Only found bindings are kept. {@link #release} clears it.
+     */
+    private static final ThreadLocal<Object[]> LAST = ThreadLocal.withInitial(() -> new Object[2]);
+
     public static BoundSampler lookup(Climate.Sampler sampler) {
-        return REGISTRY.get(sampler);
+        Object[] last = LAST.get();
+        if (last[0] == sampler) {
+            return (BoundSampler) last[1];
+        }
+        BoundSampler bound = REGISTRY.get(sampler);
+        if (bound != null) {
+            last[0] = sampler;
+            last[1] = bound;
+        }
+        return bound;
     }
 
     /**
@@ -89,6 +121,12 @@ public final class BoundSampler {
         BoundSampler bound = REGISTRY.get(sampler);
         if (bound != null && bound.perThread == null) {
             REGISTRY.remove(sampler, bound);
+        }
+        Object[] last = LAST.get();
+        if (last[0] == sampler) {
+            // the fill's thread releases its sampler. The memo must not keep the sampler and its NoiseChunk alive either
+            last[0] = null;
+            last[1] = null;
         }
     }
 
@@ -133,15 +171,16 @@ public final class BoundSampler {
 
     /**
      * Binds {@code sampler} (whose fields are the chunk-wrapped router fields) to the template. The NoiseChunk that made the
-     * sampler keeps the returned binding.
+     * sampler keeps the returned binding. {@code grid} is that chunk's.
      */
-    public static BoundSampler bind(Climate.Sampler sampler, PointTemplate template, NoiseRouter baseRouter) {
+    public static BoundSampler bind(Climate.Sampler sampler, PointTemplate template, NoiseRouter baseRouter, FlatGrid grid) {
         MarkerPairing pairing = MarkerPairing.ofSampler(baseRouter, sampler);
         DensityFunction[] externs = new DensityFunction[template.externTemplates.length];
         for (int i = 0; i < externs.length; i++) {
             externs[i] = pairing.resolve(template.externTemplates[i]);
         }
-        return register(sampler, new BoundSampler(template.instantiate(externs), false, externs.length == 0));
+        return register(sampler, new BoundSampler(template.instantiate(externs, grid), false, externs.length == 0, grid,
+            template.hasColumnStates() ? () -> template.instantiate(externs, grid) : null));
     }
 
     /**
@@ -150,7 +189,8 @@ public final class BoundSampler {
      * The RandomState keeps the returned binding.
      */
     public static BoundSampler bindShared(Climate.Sampler sampler, PointTemplate template) {
-        return register(sampler, new BoundSampler(template.instantiate(template.externTemplates), true, template.externTemplates.length == 0));
+        return register(sampler, new BoundSampler(template.instantiate(template.externTemplates, FlatGrid.NONE), true, template.externTemplates.length == 0,
+            FlatGrid.NONE, null));
     }
 
     /** Same contract as {@code Climate.Sampler.sample}: quart coordinates in, target point out. */
@@ -176,17 +216,20 @@ public final class BoundSampler {
             return out;
         }
         DensityFunction.FunctionContext ctx = this.pure ? this.moved.at(blockX, blockY, blockZ) : new DensityFunction.SinglePointContext(blockX, blockY, blockZ);
-        if (COLUMNS) {
+        if (COLUMNS && this.grid.holds(quartX, quartZ)) {
             int slot = (quartX & 3) | (quartZ & 3) << 2;
             double[] columnScratch = this.columnScratch[slot];
             boolean same = columnScratch != null && this.columnX[slot] == blockX && this.columnZ[slot] == blockZ;
             if (columnScratch == null) {
                 columnScratch = new double[this.scratch.length];
                 this.columnScratch[slot] = columnScratch;
+                if (this.columnPrograms != null) {
+                    this.columnPrograms[slot] = this.perColumn.get();
+                }
             }
             this.columnX[slot] = blockX;
             this.columnZ[slot] = blockZ;
-            program.computeColumnPoint(ctx, columnScratch, out, same);
+            (this.columnPrograms == null ? program : this.columnPrograms[slot]).computeColumnPoint(ctx, columnScratch, out, same);
         } else {
             program.computeAll(ctx, scratch, out);
         }

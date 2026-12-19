@@ -13,8 +13,7 @@ import net.minecraft.nbt.Tag;
 /**
  * {@code ChunkSerializer.packOffsets}: one list tag per section, holding the section's post-processing positions as short tags. Vanilla
  * walks each list with a boxing iterator and adds one short at a time, and each add checks the element type. Here each section's tag
- * is made from its shorts in one go, with the type set once. The tags are equal to vanilla's and write the same bytes. A list another
- * thread may change is packed under its lock by the caller ({@code compat.c2me.PostProcessingLocks}), as before.
+ * is made from its shorts in one go, with the type set once. The tags are equal to vanilla's and write the same bytes.
  *
  * <p>Off when another mod changes the method (hook {@code storage.postProcessing}), or with
  * {@code -Dgeneratoraccelerator2.postProcessingTags=false}.

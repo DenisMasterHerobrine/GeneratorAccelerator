@@ -25,3 +25,12 @@ mandatory = true
 versionRange = "[1.20.1,1.20.2)"
 ordering = "NONE"
 side = "BOTH"
+
+# Read by ByePregen: options it turns off next to GA2. Its Arena loses the blocks GA2 writes.
+# GA2 also cancels the Arena itself (compat.Takeover), for older versions and for an option set to True by hand.
+[byepregen]
+conflict = ["worldgen.arena.enabled"]
+
+# The mod is built for Java 17. Older Java stops the game at load with a clear message.
+[features.generatoraccelerator2]
+javaVersion = "[17,)"

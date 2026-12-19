@@ -69,7 +69,7 @@ public abstract class NoiseChunkSurfaceMixin {
     private void ga2$surfaceLevels(int cellCountXZ, RandomState randomState, int firstBlockX, int firstBlockZ, NoiseSettings noiseSettings,
                                    DensityFunctions.BeardifierOrMarker beardifier, NoiseGeneratorSettings settings, Aquifer.FluidPicker fluidPicker,
                                    Blender blender, CallbackInfo ci) {
-        this.ga2$surfaceLevels = SurfaceLevelCache.forChunk(randomState, noiseSettings, blender);
+        this.ga2$surfaceLevels = SurfaceLevelCache.forChunk((NoiseChunk) (Object) this, randomState, noiseSettings, blender);
     }
 
     @Inject(method = "computePreliminarySurfaceLevel", at = @At("HEAD"), cancellable = true)

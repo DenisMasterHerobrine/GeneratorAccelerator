@@ -11,10 +11,10 @@ architectury {
 def ga2MixinConfigs = [
         'generatoraccelerator2.mixins.json',
         // Compat with other worldgen mods, one config per mod (compat/<modid>/mixin); each applies only while its mod is loaded
+        'generatoraccelerator2.compat.bettercaves.mixins.json',
         'generatoraccelerator2.compat.biolith.mixins.json',
         'generatoraccelerator2.compat.blueprint.mixins.json',
         'generatoraccelerator2.compat.biomeswevegone.mixins.json',
-        'generatoraccelerator2.compat.c2me.mixins.json',
         'generatoraccelerator2.compat.terrablender.mixins.json',
         'generatoraccelerator2.compat.zeta.mixins.json',
         'generatoraccelerator2.compat.quark.mixins.json',
@@ -24,6 +24,8 @@ def ga2MixinConfigs = [
         'generatoraccelerator2.compat.gtceu.mixins.json',
         'generatoraccelerator2.compat.chunky.mixins.json',
         'generatoraccelerator2.compat.lootr.mixins.json',
+        'generatoraccelerator2.compat.bclib.mixins.json',
+        'generatoraccelerator2.compat.byepregen.mixins.json',
         'generatoraccelerator2.parallellight.mixins.json',
         // Client render threads
         'generatoraccelerator2.view.mixins.json',

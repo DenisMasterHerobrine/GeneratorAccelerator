@@ -115,6 +115,8 @@ public final class CoordDeps {
             return ofInt(i.value());
         } else if (n instanceof Node.RoundFloat r) {
             return of(r.value());
+        } else if (n instanceof Node.InFlatGrid g) {
+            return Dep.XZ.join(ofInt(g.x())).join(ofInt(g.z()));
         } else {
             throw new IllegalStateException(String.valueOf(n));
         }

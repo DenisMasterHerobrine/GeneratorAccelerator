@@ -3,9 +3,12 @@ package dev.denismasterherobrine.generatoraccelerator2.dfc.pipeline;
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.DfcConfig;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.CellCacheOnce;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.CellVariants;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.CoordDeps;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.GridTests;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.RefCount;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.SkyBounds;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.SparseCorners;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.CellTemplate;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.ColumnTemplate;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.DfcCompileException;
@@ -22,6 +25,7 @@ import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.ProgramSet;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.SurfaceLevels;
 import dev.denismasterherobrine.generatoraccelerator2.platform.Names;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -82,7 +86,36 @@ public final class Compiler {
         List<Node.Marker> interpolated = collectInterpolated(routerRoots.values());
         if (!interpolated.isEmpty() && DfcConfig.columnPrograms()) {
             try {
-                column = ProgramCompiler.compileColumn("router", interpolated, builder.specs(), builder.blendedSpecs());
+                // roots read only behind a gate get programs of their own, so the fill can compute them at fewer corners
+                List<SparseCorners.Gate> gates = DfcConfig.sparseCorners() && DfcConfig.cellPrograms() ? SparseCorners.find(routerRoots, interpolated) : List.of();
+                BitSet gatedRoots = new BitSet();
+                for (SparseCorners.Gate g : gates) {
+                    for (int r : g.roots()) {
+                        gatedRoots.set(r);
+                    }
+                }
+                List<ColumnTemplate.Gated> gated = new ArrayList<>();
+                for (SparseCorners.Gate g : gates) {
+                    List<Node.Marker> own = new ArrayList<>();
+                    for (int r : g.roots()) {
+                        own.add(interpolated.get(r));
+                    }
+                    ColumnTemplate program = ProgramCompiler.compileColumn("gated", own, new BitSet(), true, builder.specs(), builder.blendedSpecs());
+                    if (!program.statefulMarkers.isEmpty() || program.externTemplates.length != 0) {
+                        // a gated root that asks a wrapper is not a value of its position alone: every root stays in the one program
+                        gated.clear();
+                        gatedRoots.clear();
+                        break;
+                    }
+                    gated.add(new ColumnTemplate.Gated(g, program));
+                }
+                column = ProgramCompiler.compileColumn("router", interpolated, gatedRoots, false, builder.specs(), builder.blendedSpecs());
+                for (ColumnTemplate.Gated g : gated) {
+                    LOGGER.info("column program: {} roots computed only where {} -> sparse corners", g.gate().roots().length,
+                        g.gate().kind() == SparseCorners.VEIN ? "the vein toggle passes" : "root " + g.gate().gateRoot() + " is "
+                            + (g.gate().kind() == SparseCorners.IN_RANGE ? "inside" : "outside") + " [" + g.gate().min() + ", " + g.gate().max() + ")");
+                }
+                column.gates = List.copyOf(gated);
                 for (Node.Marker m : column.statefulMarkers) {
                     report.statefulMarker(m.vanilla(), "final_density", m.type().name());
                 }
@@ -111,7 +144,17 @@ public final class Compiler {
                 if (CellCacheOnce.onPointPath(mainRoot)) {
                     report.interpreterRouted("cell", "final_density has a cache_once evaluated point by point inside the cell");
                 } else {
-                    cells.add(ProgramCompiler.compileCell("final_density", mainRoot, null, lerpIndex, builder.specs(), builder.blendedSpecs()));
+                    CellTemplate main = ProgramCompiler.compileCell("final_density", mainRoot, null, lerpIndex, builder.specs(), builder.blendedSpecs());
+                    cells.add(main);
+                    // A second program that reads its column tables too would fill them twice, so only trees without them get one
+                    CellVariants.Plan plan = DfcConfig.cellVariants() && main.bounds != null && main.columnCaches == 0 && main.columnValues == 0 && main.statefulMarkers.isEmpty()
+                        ? CellVariants.find(mainRoot, lerpIndex) : null;
+                    if (plan != null) {
+                        main.variant = ProgramCompiler.compileCell("final_density-first-operand", plan.root(), null, lerpIndex, builder.specs(), builder.blendedSpecs());
+                        main.bounds.watch(plan.node());
+                        LOGGER.info("cell program final_density: a second program without the second operand of its {} -> cells where the first wins",
+                            plan.node().type() == Node.Ap2Type.MIN ? "minimum" : "maximum");
+                    }
                 }
                 for (Node.Marker m : collectMarkers(routerRoots.values(), Node.MarkerType.CACHE_ALL_IN_CELL)) {
                     if (CellCacheOnce.onPointPath(m.child())) {
@@ -208,10 +251,12 @@ public final class Compiler {
             }
         }
 
-        BorderColumnCache borderCache = column != null && DfcConfig.borderColumnCache() ? new BorderColumnCache(8192) : null;
+        // a corner column on a chunk border lies in the grids of all its chunks
+        GridTests.Sharing columnSharing = GridTests.sharing(interpolated, true);
+        BorderColumnCache borderCache = column != null && DfcConfig.borderColumnCache() && !columnSharing.never() ? new BorderColumnCache(8192) : null;
         long nanos = System.nanoTime() - t0;
         ProgramSet set = new ProgramSet(routerRoots, samplerRoots, builder.specs(), builder.blendedSpecs(), interpreter, column, List.copyOf(cells),
-            chunkSampler, globalSampler, surfaceLevels, borderCache, report, builder.internedNodeCount(), nanos, List.copyOf(externs), sky);
+            chunkSampler, globalSampler, surfaceLevels, borderCache, columnSharing, report, builder.internedNodeCount(), nanos, List.copyOf(externs), sky);
 
         report.mergeInto(CoverageReport.global());
         LOGGER.info("lowered {} router + {} sampler roots -> {} nodes, {} noise specs, {} blended; column: {} roots, {} externs; {} cell programs ({} ms)",

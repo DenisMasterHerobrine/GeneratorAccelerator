@@ -18,7 +18,8 @@ import net.minecraft.world.level.levelgen.DensityFunction;
  *     so it is order-sensitive when its child reads y.</li>
  * <li>The chunk: a {@code FlatCache} answers from the chunk's quart grid (sampled at y = 0) for
  *     points inside the chunk, and evaluates directly outside it. The two differ when the cache's
- *     child reads y. The beardifier is the chunk's own structure set.</li>
+ *     child reads y. They also differ for a function that asks the cache at a position of its own
+ *     ({@link GridTests}). The beardifier is the chunk's own structure set.</li>
  * </ul>
  * Interpolated, once- and cell-cache wrappers evaluate their child directly for point contexts.
  * Functions the compiler could not lower run their own {@code compute} and are treated as unknown.
@@ -222,10 +223,14 @@ public final class StateDependence {
         return null;
     }
 
-    /** Additionally, every NoiseChunk of the same RandomState (without blending) computes the same point values. */
+    /**
+     * Additionally, every NoiseChunk of the same RandomState (without blending) computes the same values at quart-aligned columns. The
+     * exceptions are known chunk by chunk: a chunk whose grid changes an answer at one of the fields' sites ({@link GridTests.Sharing}).
+     */
     public static boolean chunkIndependent(Map<String, Node> roots, String... fields) {
         CoordDeps deps = new CoordDeps(false);
         return all(roots, fields, n -> !(n instanceof Node.Unsupported) && !(n instanceof Node.Beardifier)
+            && !(n instanceof Node.InFlatGrid g && g.sites() == null && !GridTests.unmoved(g))
             && !(n instanceof Node.Marker m && (m.type() == Node.MarkerType.CACHE_2D || m.type() == Node.MarkerType.FLAT_CACHE)
                 && !deps.of(m.child()).isXzOrConst()));
     }

@@ -88,7 +88,8 @@ public record GpuSurfaceJob(GpuWorldgen wg, CompletableFuture<SurfaceBatches.Res
         NOT_A_REGION("no generation region"),
         STALE("tags or rules changed since the build"),
         NO_NEIGHBOUR("a neighbour without biomes"),
-        OTHER_BIOME("a biome another mod writes in or the program lacks");
+        OTHER_BIOME("a biome another mod writes in or the program lacks"),
+        PAUSED("paused after late answers");
 
         final String what;
 
@@ -128,13 +129,21 @@ public record GpuSurfaceJob(GpuWorldgen wg, CompletableFuture<SurfaceBatches.Res
 
     /**
      * Whether the GPU's surface is the surface step's whole work. No other mod's code may be in the step, its entry or the surface build.
-     * Code before the step's generator call is the exception when GA2 knows the biomes it writes in
+     * Code in the step around its generator call is the exception when GA2 knows the biomes it writes in
      * ({@code SurfaceSpec.declareStepWriter}). Chunks near those biomes build the surface on the CPU.
      */
     static boolean allowed() {
         return GpuTerrain.enabled() && GPU_SURFACE.allowed() && SURFACE_ENTRY.unchanged() && HookTargets.handled(HookTargets.SURFACE_ENTRY).isEmpty()
-            && SURFACE_STEP.unchanged() && SURFACE_STEP_BODY.unchanged()
+            && afterCallKnown() && SURFACE_STEP_BODY.unchanged()
             && SurfaceSpec.stepWritersDeclared(HookTargets.handledMixins(HookTargets.SURFACE_STEP_BODY));
+    }
+
+    /**
+     * Whether no code follows the step's generator call, or only code GA2 knows ({@code scheduling.StepHandlers}). Such code runs once the
+     * generator call has written the GPU's surface, as it runs after vanilla's surface.
+     */
+    private static boolean afterCallKnown() {
+        return SURFACE_STEP.unchanged() || HookTargets.handledMixins(HookTargets.SURFACE_STEP_BODY).containsAll(HookTargets.foreign(HookTargets.SURFACE_STEP));
     }
 
     /** Why {@link #allowed} is false, naming the other mods whose changes keep the surface on the CPU. Null when it is true. */
@@ -170,10 +179,10 @@ public record GpuSurfaceJob(GpuWorldgen wg, CompletableFuture<SurfaceBatches.Res
             why = "gpu.surface off";
         } else if (!SURFACE_ENTRY.unchanged() || !HookTargets.handled(HookTargets.SURFACE_ENTRY).isEmpty()) {
             why = "the step's entry is changed";
-        } else if (!SURFACE_STEP.unchanged() || !SURFACE_STEP_BODY.unchanged()) {
+        } else if (!afterCallKnown() || !SURFACE_STEP_BODY.unchanged()) {
             why = "the step is changed";
         } else {
-            why = "code before the step's generator call writes in biomes not declared";
+            why = "code in the step writes in biomes not declared";
         }
         return why + "; other mods in the surface step " + (mods.isEmpty() ? "(or its hooks are not decided)" : mods.toString());
     }
@@ -187,6 +196,10 @@ public record GpuSurfaceJob(GpuWorldgen wg, CompletableFuture<SurfaceBatches.Res
         }
         if (!allowed() || structures == null || cpuNow()) {
             return decline(Decline.NOT_ALLOWED);
+        }
+        if (!wg.askingSurfaces()) {
+            // late answers gave the surfaces to the CPU for a while (GpuWorldgen.surfaceGovernor)
+            return decline(Decline.PAUSED);
         }
         if (GpuWorldgen.SHARE && batches.behind()) {
             // the GPU's surface batches are behind: the SURFACE step builds this one on the CPU
@@ -301,13 +314,14 @@ public record GpuSurfaceJob(GpuWorldgen wg, CompletableFuture<SurfaceBatches.Res
             r = QuietWait.get(job.future, WAIT_MS);
         } catch (TimeoutException e) {
             LATE.increment();
-            // A late surface means the GPU is busy elsewhere. The governor counts it with the late blocks and biomes.
-            job.wg.answered(true);
+            // A late surface means the GPU is busy elsewhere. The surfaces' governor counts it
+            job.wg.surfaceAnswered(true);
             return false;
         } catch (Exception e) {
             GpuSteps.GPU_ERRORS.increment();
             return false;
         }
+        job.wg.surfaceAnswered(false);
         if (r == null || r.cpu()) {
             CPU.increment();
             return false;

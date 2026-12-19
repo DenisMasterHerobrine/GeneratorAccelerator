@@ -68,6 +68,7 @@ public final class SectionWriter {
     private static int storageBits(PalettedContainer.Data<BlockState> data) {
         return data.storage() instanceof SimpleBitStorage storage ? storage.getBits() : 0;
     }
+
     public static final LongAdder CHUNKS = new LongAdder();
     public static final LongAdder SECTIONS = new LongAdder();
     /** Sections of more than 16 states, replayed block by block. */
@@ -97,9 +98,14 @@ public final class SectionWriter {
 
     private SectionWriter() {}
 
+    /** Whether sections may be written at once. When not, every block goes through {@code setBlockState}, also the GPU's. */
+    public static boolean allowed() {
+        return ENABLED && HOOK.allowed();
+    }
+
     /** This thread's writer for {@code chunk}, or null when its writes must go block by block. */
     public static SectionWriter begin(ChunkAccess chunk) {
-        if (!ENABLED || !HOOK.allowed()) {
+        if (!allowed()) {
             return null;
         }
         LevelChunkSection[] secs = chunk.getSections();
@@ -234,6 +240,7 @@ public final class SectionWriter {
         PalettedContainer<BlockState> container = section.getStates();
         // Vanilla's palette after the first write: air, then each state as first written.
         // Built at once, so no resize copies air.
+        @SuppressWarnings("unchecked")
         PalettedContainer.Data<BlockState> data = grownData(container, null, distinct + 1);
         Palette<BlockState> palette = data.palette();
         map[0] = palette.idFor(AIR);

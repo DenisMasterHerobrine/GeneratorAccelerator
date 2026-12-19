@@ -1,6 +1,7 @@
 package dev.denismasterherobrine.generatoraccelerator2.dfc.ir;
 
 import java.util.List;
+import javax.annotation.Nullable;
 import net.minecraft.world.level.levelgen.DensityFunction;
 
 /**
@@ -14,14 +15,15 @@ import net.minecraft.world.level.levelgen.DensityFunction;
  *
  * <p>The last group of nodes ({@link Select}, {@link StaticCall}, {@link NoiseAt},
  * {@link IntToDouble}, {@link RoundFloat}) exists for the bytecode lifter. Each maps to the
- * exact JVM instructions of a modded density function's {@code compute} method.
+ * exact JVM instructions of a modded density function's {@code compute} method. {@link InFlatGrid} exists for functions asked at
+ * other positions ({@link CoordSubstitution}).
  */
 public sealed interface Node permits
         Node.Const, Node.Ap2, Node.MulOrAdd, Node.Mapped, Node.Clamp, Node.RangeChoice, Node.YGradient,
         Node.Noise, Node.ShiftedNoise, Node.ShiftA, Node.ShiftB, Node.Shift, Node.Weird, Node.Spline,
         Node.Blended, Node.BlendDensity, Node.BlendAlpha, Node.BlendOffset, Node.Beardifier, Node.EndIslands,
         Node.Marker, Node.Unsupported,
-        Node.Select, Node.StaticCall, Node.NoiseAt, Node.IntToDouble, Node.RoundFloat {
+        Node.Select, Node.StaticCall, Node.NoiseAt, Node.IntToDouble, Node.RoundFloat, Node.InFlatGrid {
 
     double min();
 
@@ -183,5 +185,17 @@ public sealed interface Node permits
     record RoundFloat(Node value) implements Node {
         @Override public double min() { return Double.NEGATIVE_INFINITY; }
         @Override public double max() { return Double.POSITIVE_INFINITY; }
+    }
+
+    /**
+     * 1.0 when the block column {@code (x, z)} lies in the chunk's flat-cache grid, else 0.0. There {@code NoiseChunk.FlatCache}
+     * answers from its stored values. Outside a NoiseChunk there is no grid, so the value is 0.0.
+     *
+     * @param height the functions that this test moves to a quart corner read y, so they move to y 0 too
+     * @param sites the positions {@code (x, z)} can take where the value matters, or null when they are not known ahead
+     */
+    record InFlatGrid(INode x, INode z, boolean height, @Nullable PointSites sites) implements Node {
+        @Override public double min() { return 0.0; }
+        @Override public double max() { return 1.0; }
     }
 }

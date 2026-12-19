@@ -80,6 +80,10 @@ public final class CallbackReplay {
         }
         List<MergedMethods.Change> rest = new ArrayList<>();
         for (Map.Entry<String, List<MergedMethods.Change>> e : byMixin.entrySet()) {
+            if (handledElsewhere(hook, e.getKey(), e.getValue())) {
+                rest.addAll(e.getValue());
+                continue;
+            }
             List<Callback> callbacks = new ArrayList<>();
             List<String> sitesOf = new ArrayList<>();
             for (MergedMethods.Change c : e.getValue()) {
@@ -103,16 +107,30 @@ public final class CallbackReplay {
             }
             for (int i = 0; i < callbacks.size(); i++) {
                 Callback cb = callbacks.get(i);
-                RECORDED.merge(key(hook, sitesOf.get(i), cb.point()), List.of(cb), (a, b) -> {
-                    List<Callback> all = new ArrayList<>(a);
-                    b.stream().filter(x -> !all.contains(x)).forEach(all::add);
-                    all.sort(Comparator.comparingInt(Callback::at));
-                    return List.copyOf(all);
-                });
+                String key = key(hook, sitesOf.get(i), cb.point());
+                InspectionJournal.callback(key, cb);
+                put(key, cb);
             }
-            LOGGER.info("hook '{}' shared with {} -> kept, its callbacks run where vanilla runs them", hook, e.getKey());
+            InspectionJournal.info(LOGGER, "hook '{}' shared with {} -> kept, its callbacks run where vanilla runs them", hook, e.getKey());
         }
         return rest;
+    }
+
+    /** Whether GA2 already handles the mixin's changes in its own way, which costs less per block than a call ({@link KnownMixins}). */
+    private static boolean handledElsewhere(String hook, String mixin, List<MergedMethods.Change> changes) {
+        List<String> merged = changes.stream().map(c -> c.method().substring(0, c.method().indexOf('('))).toList();
+        // the feature hooks' entries have a key of their own
+        return KnownMixins.find(hook, mixin, merged) != null || KnownMixins.find(FeatureTargets.compatKey(hook), mixin, merged) != null;
+    }
+
+    /** Records a callback a fast path calls (also when a class cache repeats an inspection, see {@link InspectionJournal}). */
+    static void put(String key, Callback cb) {
+        RECORDED.merge(key, List.of(cb), (a, b) -> {
+            List<Callback> all = new ArrayList<>(a);
+            b.stream().filter(x -> !all.contains(x)).forEach(all::add);
+            all.sort(Comparator.comparingInt(Callback::at));
+            return List.copyOf(all);
+        });
     }
 
     /** {@code c} as a callback of {@code site}, or null when it is not one. */

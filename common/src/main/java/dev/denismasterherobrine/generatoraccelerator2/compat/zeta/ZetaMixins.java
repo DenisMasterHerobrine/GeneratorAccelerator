@@ -33,16 +33,18 @@ public final class ZetaMixins {
      * The methods relied on, with fingerprints ({@link CodeShape}) of the code the walk was written against. That code is
      * Zeta 1.1-40 and Quark 4.1-486 and -487. The walk does the work of Zeta's loop and its lambda instead. The walk does the
      * first test of {@code isInside} first. Quark's {@code canPlaceAt} and {@code canPlaceBlock} must stay free of side effects.
+     * Zeta 1.0 (1.0-24 to 1.0-31, ATM9) has a second {@code isInside}: after the first test it returns true when Zeta's
+     * {@code useFastWorldgen} option is on. The walk calls {@code isInside} itself after the first test, so the option still applies.
      */
     private static final List<Known> KNOWN = List.of(
-        new Known(CLUSTER_BASED, "generateChunkPart", "772e6a115c81dc67"),
-        new Known(CLUSTER_BASED, LAMBDA, "d2e939bffbe989c4"),
-        new Known(MULTI_CHUNK, "forEachChunkBlock", "53482f73d89345f2"),
-        new Known(SHAPE, "isInside", "8d1aae04faf17606"),
-        new Known(QUARK_STONE, "canPlaceBlock", "d6d6cdf5bbf64b33"),
-        new Known(QUARK_STONE_CONTEXT, "canPlaceAt", "69ad5720a8175c30"));
+        new Known(CLUSTER_BASED, "generateChunkPart", Set.of("772e6a115c81dc67")),
+        new Known(CLUSTER_BASED, LAMBDA, Set.of("d2e939bffbe989c4")),
+        new Known(MULTI_CHUNK, "forEachChunkBlock", Set.of("53482f73d89345f2")),
+        new Known(SHAPE, "isInside", Set.of("8d1aae04faf17606", "fa4cf3009e867098")),
+        new Known(QUARK_STONE, "canPlaceBlock", Set.of("d6d6cdf5bbf64b33")),
+        new Known(QUARK_STONE_CONTEXT, "canPlaceAt", Set.of("69ad5720a8175c30")));
 
-    private record Known(String owner, String method, String fingerprint) {}
+    private record Known(String owner, String method, Set<String> fingerprints) {}
 
     private static volatile Boolean known;
 
@@ -65,7 +67,7 @@ public final class ZetaMixins {
         for (Known k : KNOWN) {
             ClassNode node = nodes.computeIfAbsent(k.owner(), CodeShape::classNode);
             String got = CodeShape.fingerprint(CodeShape.method(node, k.method(), null));
-            if (!got.equals(k.fingerprint())) {
+            if (!k.fingerprints().contains(got)) {
                 LOGGER.info("{}.{}: unknown code ({}) -> Zeta clusters use own loop",
                     k.owner(), k.method(), got);
                 return false;

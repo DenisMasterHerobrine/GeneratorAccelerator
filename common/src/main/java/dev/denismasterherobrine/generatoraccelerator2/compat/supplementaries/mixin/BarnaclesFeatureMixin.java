@@ -16,7 +16,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class BarnaclesFeatureMixin {
     // Supplementaries' override of Feature.place. In a Fabric game, the override has the method's intermediary name, because
     // Supplementaries is not on the build's class path.
-    @Inject(method = { "place", "method_13151" }, at = @At("HEAD"), cancellable = true, require = 0)
+    @Inject(method = { "place", "method_13151", "m_142674_" }, at = @At("HEAD"), cancellable = true, require = 0)
     private void ga2$searchOnce(FeaturePlaceContext<?> ctx, CallbackInfoReturnable<Boolean> cir) {
         Boolean placed = Barnacles.place(this, ctx);
         if (placed != null) {

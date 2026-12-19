@@ -10,12 +10,16 @@ import dev.denismasterherobrine.generatoraccelerator2.surface.compile.DeepPlan;
 import dev.denismasterherobrine.generatoraccelerator2.surface.compile.Ir;
 import dev.denismasterherobrine.generatoraccelerator2.surface.compile.SurfaceEval;
 import dev.denismasterherobrine.generatoraccelerator2.surface.compile.SurfaceProgram;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.LongAdder;
+import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
@@ -56,111 +60,99 @@ public final class SurfaceBuilder {
     private static final Set<String> LOGGED_OPAQUE = ConcurrentHashMap.newKeySet();
 
     /**
-     * Programs by the rule's shape ({@link Shape}), for a rule asked as a new object each time. A mod that merges its rules into the
-     * surface rule on every call hands each chunk a new sequence of the same rules. Each chunk would then lower and compile them
-     * again, into classes the JIT never compiles. Cleared when the server stops.
+     * A rule's first object and its program, for a rule asked as a new object each time ({@link SameRules}). Citadel (Alex's Caves,
+     * Alex's Mobs) and Vanilla Backport merge their rules into the surface rule on every call. Each chunk then lowered and compiled them
+     * again, into classes the JIT never compiled: 3,086 such classes ran in one 49 s square of a 575-mod pack, and the surface step took
+     * half of the workers' time. Cleared when the server stops.
      */
-    private static final ConcurrentMap<Shape, SurfaceProgram> BY_SHAPE = new ConcurrentHashMap<>();
-    /** Programs found by their shape after the rule object itself missed. */
+    private record Known(SurfaceRules.RuleSource source, SurfaceProgram program) {}
+
+    private static final List<Known> KNOWN = new CopyOnWriteArrayList<>();
+    /**
+     * Most rules kept in {@link #KNOWN}. Worlds have a few per dimension. More means that a mod builds its rules anew for each chunk and
+     * {@link SameRules} can't compare them. Keeping a program for each chunk would fill the heap.
+     */
+    static final int KNOWN_MAX = 64;
+    /** The rule objects asked once since {@link #KNOWN} is full. */
+    private static final Set<SurfaceRules.RuleSource> ASKED = Collections.newSetFromMap(new MapMaker().weakKeys().makeMap());
+    private static final AtomicBoolean LOGGED_REBUILT = new AtomicBoolean();
+    /** Programs found for a new object of a known rule. */
     public static final LongAdder SHAPE_HITS = new LongAdder();
 
-    /**
-     * A sequence rule by its parts: a nested sequence by its own shape, any other rule by identity. Two sequences of the same
-     * rule objects in the same order are the same rule, so they share one program.
-     */
-    static final class Shape {
-        private final Object[] parts;
-        private final int hash;
-
-        private Shape(Object[] parts) {
-            this.parts = parts;
-            int h = 1;
-            for (Object p : parts) {
-                h = 31 * h + (p instanceof Shape s ? s.hash : System.identityHashCode(p));
-            }
-            this.hash = h;
-        }
-
-        /** The shape of a sequence rule, or null for any other rule (whose identity is its key). */
-        static Shape of(SurfaceRules.RuleSource source) {
-            if (!(source instanceof SurfaceRules.SequenceRuleSource seq)) {
-                return null;
-            }
-            List<SurfaceRules.RuleSource> rules = seq.sequence();
-            Object[] parts = new Object[rules.size()];
-            for (int i = 0; i < parts.length; i++) {
-                SurfaceRules.RuleSource r = rules.get(i);
-                Shape inner = of(r);
-                parts[i] = inner != null ? inner : r;
-            }
-            return new Shape(parts);
-        }
-
-        @Override
-        public boolean equals(Object o) {
-            if (!(o instanceof Shape other) || other.hash != hash || other.parts.length != parts.length) {
-                return false;
-            }
-            for (int i = 0; i < parts.length; i++) {
-                Object a = parts[i], b = other.parts[i];
-                if (a instanceof Shape s ? !s.equals(b) : a != b) {
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        @Override
-        public int hashCode() {
-            return hash;
-        }
+    /** The server stopped: the programs hold the rules of its settings. */
+    public static void forgetShapes() {
+        KNOWN.clear();
+        LOGGED_REBUILT.set(false);
     }
 
-    /** The server stopped: the shapes hold the rules of its settings. */
-    public static void forgetShapes() {
-        BY_SHAPE.clear();
+    @Nullable
+    private static SurfaceProgram known(SurfaceRules.RuleSource source) {
+        SurfaceProgram program = PROGRAMS.get(source);
+        if (program != null) {
+            return program;
+        }
+        for (Known k : KNOWN) {
+            if (SameRules.same(k.source, source)) {
+                // not put under its own object, which is gone after this chunk
+                SHAPE_HITS.increment();
+                return k.program;
+            }
+        }
+        return null;
     }
 
     public static SurfaceProgram program(SurfaceRules.RuleSource source) {
-        SurfaceProgram program = PROGRAMS.get(source);
-        if (program == null) {
-            Shape shape = Shape.of(source);
-            if (shape != null) {
-                program = BY_SHAPE.get(shape);
-                if (program != null) {
-                    // a new sequence of known rules: not put under its own object, which is gone after this chunk
-                    SHAPE_HITS.increment();
-                    return program;
-                }
+        SurfaceProgram program = known(source);
+        if (program != null) {
+            return program;
+        }
+        program = SurfaceProgram.lower(source);
+        if (program.hasOpaque) {
+            Set<String> kinds = new TreeSet<>();
+            for (Object o : program.opaques) {
+                kinds.add(o.getClass().getName());
             }
-            program = SurfaceProgram.lower(source);
-            if (program.hasOpaque) {
-                Set<String> kinds = new TreeSet<>();
-                for (Object o : program.opaques) {
-                    kinds.add(o.getClass().getName());
-                }
-                // once per kind of source and set of types (mods may build a few equal sources while worldgen starts)
-                if (LOGGED_OPAQUE.add(source.getClass().getName() + kinds)) {
-                    LOGGER.info("rules {}: uncompiled rule types run as objects: {}",
-                        source.getClass().getSimpleName(), kinds);
-                }
+            // once per kind of source and set of types (mods may build a few equal sources while worldgen starts)
+            if (LOGGED_OPAQUE.add(source.getClass().getName() + kinds)) {
+                LOGGER.info("rules {}: uncompiled rule types run as objects: {}",
+                    source.getClass().getSimpleName(), kinds);
             }
-            if (program.root instanceof Ir.OpaqueRule) {
-                // nothing to compile (and the program would hold its own weak key, so the entry could never go)
-                return program;
-            }
-            SurfaceProgram raced = PROGRAMS.putIfAbsent(source, program);
+        }
+        if (program.root instanceof Ir.OpaqueRule) {
+            // nothing to compile (and the program would hold its own weak key, so the entry could never go)
+            return program;
+        }
+        synchronized (KNOWN) {
+            SurfaceProgram raced = known(source);
             if (raced != null) {
-                program = raced;
+                return raced;
             }
-            if (shape != null) {
-                raced = BY_SHAPE.putIfAbsent(shape, program);
-                if (raced != null) {
-                    program = raced;
-                }
+            PROGRAMS.put(source, program);
+            if (KNOWN.size() < KNOWN_MAX) {
+                KNOWN.add(new Known(source, program));
             }
         }
         return program;
+    }
+
+    /**
+     * The program for a chunk's rule, or null when vanilla should build the surface. That is a rule object met for the first time once
+     * {@link #KNOWN} is full: compiling it for one chunk costs far more than vanilla's surface step.
+     */
+    @Nullable
+    static SurfaceProgram chunkProgram(SurfaceRules.RuleSource source) {
+        SurfaceProgram program = known(source);
+        if (program != null) {
+            return program;
+        }
+        if (KNOWN.size() >= KNOWN_MAX && ASKED.add(source)) {
+            if (LOGGED_REBUILT.compareAndSet(false, true)) {
+                LOGGER.warn("rules {}: more than {} different ones, probably built anew for every chunk by another mod -> vanilla's surface step for new ones",
+                    source.getClass().getSimpleName(), KNOWN_MAX);
+            }
+            return null;
+        }
+        return program(source);
     }
 
     /** @return false when vanilla must build this surface (unsupported chunk, hooks off) */
@@ -176,9 +168,9 @@ public final class SurfaceBuilder {
             SurfaceHooks.CHUNKS_VANILLA.increment();
             return false;
         }
-        SurfaceProgram program = program(ruleSource);
-        if (program.root instanceof Ir.OpaqueRule || !program.guardsHold()) {
-            // another mod's rule type at the top (vanilla runs it with less overhead than GA2's shadow context), or a
+        SurfaceProgram program = chunkProgram(ruleSource);
+        if (program == null || program.root instanceof Ir.OpaqueRule || !program.guardsHold()) {
+            // rules a mod builds anew for every chunk, another mod's rule type at the top (vanilla runs it with less overhead than GA2's shadow context), or a
             // mod's config switch the lowering assumed has changed since
             SurfaceHooks.CHUNKS_VANILLA.increment();
             return false;
@@ -368,7 +360,13 @@ public final class SurfaceBuilder {
                     }
                 }
                 boolean frozenOcean = hooks != null ? hooks.frozen(frame, Biomes.FROZEN_OCEAN) : holder.is(Biomes.FROZEN_OCEAN);
-                if (frozenOcean || holder.is(Biomes.DEEP_FROZEN_OCEAN)) {
+                if (!frozenOcean) {
+                    if (hooks != null) {
+                        hooks.deepFrozen(frame);
+                    }
+                    frozenOcean = holder.is(Biomes.DEEP_FROZEN_OCEAN);
+                }
+                if (frozenOcean) {
                     system.ga2$frozenOceanExtension(eval.minSurface, holder.value(), column, biomePos, x, z, k1);
                 }
             }

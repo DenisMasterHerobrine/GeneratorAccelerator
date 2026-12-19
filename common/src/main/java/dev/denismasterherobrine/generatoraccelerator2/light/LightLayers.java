@@ -2,12 +2,14 @@ package dev.denismasterherobrine.generatoraccelerator2.light;
 
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
+import dev.denismasterherobrine.generatoraccelerator2.scheduling.ThreadPriorities;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.BooleanSupplier;
 import net.minecraft.world.level.lighting.LightEngine;
 import org.slf4j.Logger;
 
@@ -32,10 +34,22 @@ public final class LightLayers {
     private static final Logger LOGGER = Ga2Log.get("Light");
 
     /** Not final so benchmarks can compare both ways. Read when a light engine is made. */
-    public static boolean ENABLED = !"false".equals(System.getProperty("generatoraccelerator2.lightLayers"));
+    public static boolean ENABLED = !"false".equals(System.getProperty("generatoraccelerator2.lightLayers")) && !LucisCompat.ACTIVE;
 
     /** Fewer recorded block light calls than this, with no block light work queued, run on the light thread. */
     public static final int MIN_CALLS = 4;
+
+    /** Updates are recorded only while this holds. Otherwise they run as vanilla's (a mod's option, see compat.sodiumextra). */
+    private static volatile BooleanSupplier recordWhile = () -> true;
+
+    public static void recordWhile(BooleanSupplier condition) {
+        recordWhile = condition;
+    }
+
+    /** Whether the update starting now may be recorded. */
+    public static boolean recordNow() {
+        return recordWhile.getAsBoolean();
+    }
 
     /** Whether a light engine made now runs its layers at once. */
     public static boolean on() {
@@ -67,7 +81,7 @@ public final class LightLayers {
             this.thread = new Thread(this, "GA2 Light Lane #" + LANES.incrementAndGet());
             this.thread.setDaemon(true);
             // as the light helpers: at the light thread's level, never above the thread that starts it
-            this.thread.setPriority(Math.min(Thread.NORM_PRIORITY + 2, Thread.currentThread().getPriority()));
+            this.thread.setPriority(ThreadPriorities.pipeline());
             this.thread.setUncaughtExceptionHandler((t, e) -> LOGGER.error("uncaught exception on {}", t.getName(), e));
             this.thread.start();
         }

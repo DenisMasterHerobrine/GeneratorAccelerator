@@ -48,22 +48,22 @@ public final class GpuTerrain {
         final int cellsPerChunk, minGridY, minY, height, cellHeight;
         final BlockState fluid;
         final Aquifer.FluidPicker picker;
-        /**
-         * The router's barrier noise. At a point it evaluates as the chunk-wrapped version does. It holds no beardifier, and any flat
-         * cache in it holds a function of x and z alone ({@link #unsupported}).
-         */
+        /** The router's barrier noise. It holds no beardifier ({@link #unsupported}). Its flat caches need the chunk's view ({@link GpuTerrain#barrier}). */
         final DensityFunction barrier;
+        final boolean barrierFlats;
         /** The surface level function, evaluated as the NoiseChunk does outside its flat-cache range (levels asked beyond the chunk). */
         final DensityFunction levels;
+        /** Whether the level function reads a flat cache at other columns than the one asked. Those can be inside the chunk's range. */
+        final boolean levelsElsewhere;
         /**
          * Whether the level function holds cache_2d markers. A NoiseChunk's cache_2d keeps the value of the last column it was asked at.
          * So through a walk (one column, top down), each marker holds its value at the walk's first height ({@code ClEmitter.C2d#WALK}).
-         * A walk beyond the chunk reproduces this with markers of its own ({@link #walkLevels}).
+         * A walk beyond the chunk reproduces this with markers of its own ({@link GpuTerrain#walkLevels}).
          */
         final boolean walk;
 
         Spec(int cellsPerChunk, int minGridY, int minY, int height, int cellHeight, BlockState fluid, Aquifer.FluidPicker picker, DensityFunction barrier,
-             DensityFunction levels) {
+             DensityFunction levels, boolean levelsElsewhere) {
             this.cellsPerChunk = cellsPerChunk;
             this.minGridY = minGridY;
             this.minY = minY;
@@ -72,15 +72,19 @@ public final class GpuTerrain {
             this.fluid = fluid;
             this.picker = picker;
             this.barrier = barrier;
+            this.barrierFlats = holds(barrier, DensityFunctions.Marker.Type.FlatCache);
             this.levels = levels;
-            boolean[] cache2d = new boolean[1];
-            levels.mapAll(g -> {
-                if (g instanceof DensityFunctions.Marker m && m.type() == DensityFunctions.Marker.Type.Cache2D) {
-                    cache2d[0] = true;
-                }
+            this.levelsElsewhere = levelsElsewhere;
+            this.walk = holds(levels, DensityFunctions.Marker.Type.Cache2D);
+        }
+
+        private static boolean holds(DensityFunction f, DensityFunctions.Marker.Type type) {
+            boolean[] found = new boolean[1];
+            f.mapAll(g -> {
+                found[0] |= g instanceof DensityFunctions.Marker m && m.type() == type;
                 return g;
             });
-            this.walk = cache2d[0];
+            return found[0];
         }
 
         /** Per height from {@code minY - 1}: whether the global fluid picker's status gives lava there. Created on first use. */
@@ -104,57 +108,98 @@ public final class GpuTerrain {
             return k >= 0 && k < t.length ? t[k] : picker.computeFluid(x, y, z).at(y).is(Blocks.LAVA);
         }
 
-        /** The level function for one walk. Each cache_2d keeps its first value at a column, as the NoiseChunk's cache_2d does. */
-        DensityFunction walkLevels() {
-            return levels.mapAll(g -> g instanceof DensityFunctions.Marker m && m.type() == DensityFunctions.Marker.Type.Cache2D ? new LastColumn(m.wrapped()) : g);
-        }
-
         /**
-         * The spec of a dimension, or null when the dimension's chunks keep their NoiseChunk. That happens when the barrier noise's
-         * chunk-wrapped value at a point differs from its own value (a flat cache or the beardifier in it). It also happens when the
-         * surface level function reads the beardifier.
+         * The spec of a dimension, or null when the dimension's chunks keep their NoiseChunk ({@link #unsupported}).
+         * {@code levelsElsewhere} is {@link #levelsElsewhere}.
          */
         public static Spec of(RandomState randomState, int cellsPerChunk, int minGridY, int minY, int height, int cellHeight, BlockState fluid,
-                              Aquifer.FluidPicker picker, boolean barrierFlatsXz) {
-            if (unsupported(randomState, barrierFlatsXz) != null) {
+                              Aquifer.FluidPicker picker, boolean levelsElsewhere) {
+            if (unsupported(randomState) != null) {
                 return null;
             }
             return new Spec(cellsPerChunk, minGridY, minY, height, cellHeight, fluid, picker, randomState.router().barrierNoise(),
-                randomState.router().initialDensityWithoutJaggedness());
+                randomState.router().initialDensityWithoutJaggedness(), levelsElsewhere);
         }
 
         /**
-         * Why {@link #of} makes no spec for this router, or null when it does. {@code barrierFlatsXz} means every flat cache in the barrier
-         * noise holds a function of x and z alone. Such a flat cache then answers at any point as the function itself does.
+         * Why {@link #of} makes no spec for this router, or null when it does. In a NoiseChunk, the beardifier marker is the chunk's
+         * beardifier. The other markers are transparent at a single point, except a flat cache inside the chunk's range, which the
+         * chunk's view reproduces ({@link FlatCache}).
          */
-        public static String unsupported(RandomState randomState, boolean barrierFlatsXz) {
-            if (!pointTransparent(randomState.router().barrierNoise(), !barrierFlatsXz)) {
-                return barrierFlatsXz ? "the barrier noise holds the beardifier" : "the barrier noise holds a flat cache of a function that reads y, or the beardifier";
+        public static String unsupported(RandomState randomState) {
+            if (readsBeardifier(randomState.router().barrierNoise())) {
+                return "the barrier noise holds the beardifier";
             }
-            if (!pointTransparent(randomState.router().initialDensityWithoutJaggedness(), false)) {
+            if (readsBeardifier(randomState.router().initialDensityWithoutJaggedness())) {
                 return "the surface level function reads the beardifier";
             }
             return null;
         }
 
-        /**
-         * Whether evaluating {@code f} itself at a point gives what the NoiseChunk's wrapped function gives there, with an empty
-         * blender. The markers of {@code f} are transparent at a single point, with two exceptions. The first is a flat cache inside
-         * the chunk's range. {@code flats} false means {@code f} is only asked outside that range. The second is the beardifier
-         * marker, which is the chunk's beardifier in a NoiseChunk.
-         */
-        private static boolean pointTransparent(DensityFunction f, boolean flats) {
-            boolean[] bad = new boolean[1];
+        private static boolean readsBeardifier(DensityFunction f) {
+            boolean[] found = new boolean[1];
             f.mapAll(g -> {
-                if (g instanceof DensityFunctions.Marker m && m.type() == DensityFunctions.Marker.Type.FlatCache && flats) {
-                    bad[0] = true;
-                }
-                if (g instanceof DensityFunctions.BeardifierOrMarker) {
-                    bad[0] = true;
-                }
+                found[0] |= g instanceof DensityFunctions.BeardifierOrMarker;
                 return g;
             });
-            return !bad[0];
+            return found[0];
+        }
+    }
+
+    /**
+     * {@code NoiseChunk.FlatCache} of a chunk. In the chunk's 5 x 5 quart columns it gives the function's value at the quart's corner
+     * and y = 0, and anywhere else the function's value at the point. A value is computed when it is first asked for.
+     */
+    private static final class FlatCache implements DensityFunction {
+        private final DensityFunction wrapped;
+        private final int qx0, qz0;
+        private final double[] values = new double[25];
+        private int known;
+
+        FlatCache(DensityFunction wrapped, int qx0, int qz0) {
+            this.wrapped = wrapped;
+            this.qx0 = qx0;
+            this.qz0 = qz0;
+        }
+
+        @Override
+        public double compute(FunctionContext ctx) {
+            int qx = QuartPos.fromBlock(ctx.blockX()) - qx0, qz = QuartPos.fromBlock(ctx.blockZ()) - qz0;
+            if (qx < 0 || qz < 0 || qx >= 5 || qz >= 5) {
+                return wrapped.compute(ctx);
+            }
+            int i = qx * 5 + qz;
+            if ((known & 1 << i) == 0) {
+                values[i] = wrapped.compute(new SinglePointContext(QuartPos.toBlock(qx0 + qx), 0, QuartPos.toBlock(qz0 + qz)));
+                known |= 1 << i;
+            }
+            return values[i];
+        }
+
+        @Override
+        public void fillArray(double[] values, ContextProvider provider) {
+            provider.fillAllDirectly(values, this);
+        }
+
+        /** The markers below belong to the cache. A walk's own ({@link LastColumn}) stay outside. */
+        @Override
+        public DensityFunction mapAll(Visitor visitor) {
+            return visitor.apply(this);
+        }
+
+        @Override
+        public double minValue() {
+            return wrapped.minValue();
+        }
+
+        @Override
+        public double maxValue() {
+            return wrapped.maxValue();
+        }
+
+        @Override
+        public KeyDispatchDataCodec<? extends DensityFunction> codec() {
+            return wrapped.codec();
         }
     }
 
@@ -210,9 +255,13 @@ public final class GpuTerrain {
     final int[] data;
     final int cx, cz;
     private GpuAquifer aquifer;
+    private DensityFunction barrier;
     /** Better Caves' liquid regions of the chunk, applied to the carvers' aquifer answers ({@code aquifer.LiquidRegions}), or null. */
     @Nullable
     public LiquidRegions.Table liquids;
+    /** The object {@link #liquids} was read from, or null. */
+    @Nullable
+    public Object liquidRegions;
 
     public GpuTerrain(Spec spec, int[] data, int cx, int cz) {
         this.spec = spec;
@@ -356,13 +405,33 @@ public final class GpuTerrain {
         }
         LEVEL_FALLBACKS.increment();
         int bx = QuartPos.toBlock(QuartPos.fromBlock(x)), bz = QuartPos.toBlock(QuartPos.fromBlock(z));
-        DensityFunction levels = spec.walk ? spec.walkLevels() : spec.levels;
+        DensityFunction levels = walkLevels();
         for (int y = spec.minY + spec.height; y >= spec.minY; y -= spec.cellHeight) {
             if (levels.compute(new DensityFunction.SinglePointContext(bx, y, bz)) > 0.390625) {
                 return y;
             }
         }
         return Integer.MAX_VALUE;
+    }
+
+    /** The level function for one walk. Each cache_2d keeps its first value at a column, as the NoiseChunk's cache_2d does. */
+    private DensityFunction walkLevels() {
+        DensityFunction levels = spec.levelsElsewhere ? withFlatCaches(spec.levels) : spec.levels;
+        return !spec.walk ? levels
+            : levels.mapAll(g -> g instanceof DensityFunctions.Marker m && m.type() == DensityFunctions.Marker.Type.Cache2D ? new LastColumn(m.wrapped()) : g);
+    }
+
+    /** The barrier noise as the chunk's NoiseChunk holds it. */
+    DensityFunction barrier() {
+        DensityFunction b = barrier;
+        if (b == null) {
+            barrier = b = spec.barrierFlats ? withFlatCaches(spec.barrier) : spec.barrier;
+        }
+        return b;
+    }
+
+    private DensityFunction withFlatCaches(DensityFunction f) {
+        return f.mapAll(g -> g instanceof DensityFunctions.Marker m && m.type() == DensityFunctions.Marker.Type.FlatCache ? new FlatCache(m.wrapped(), cx * 4, cz * 4) : g);
     }
 
     /** The chunk's aquifer, as the NoiseChunk's aquifer would be. Created once. */

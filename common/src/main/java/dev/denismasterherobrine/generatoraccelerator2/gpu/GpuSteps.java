@@ -1,5 +1,11 @@
 package dev.denismasterherobrine.generatoraccelerator2.gpu;
 
+import dev.denismasterherobrine.generatoraccelerator2.chunkio.SectionWriter;
+import dev.denismasterherobrine.generatoraccelerator2.compat.Reflect;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import java.lang.invoke.MethodType;
+import java.lang.invoke.MethodHandle;
+import dev.denismasterherobrine.generatoraccelerator2.compat.CallbackReplay;
 import dev.denismasterherobrine.generatoraccelerator2.aquifer.LiquidRegions;
 import dev.denismasterherobrine.generatoraccelerator2.beardifier.BeardExtras;
 import dev.denismasterherobrine.generatoraccelerator2.beardifier.EnhancedBeard;
@@ -16,6 +22,7 @@ import dev.denismasterherobrine.generatoraccelerator2.gpu.runtime.Apply;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.runtime.BiomeHand;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.runtime.GpuWorldgen;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.runtime.Lat;
+import dev.denismasterherobrine.generatoraccelerator2.memory.NoiseChunkRelease;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.dfc.BeardifierAccessor;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.gpu.NoiseChunkFactoryInvoker;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.gpu.NoiseChunkSamplerInvoker;
@@ -101,13 +108,14 @@ public final class GpuSteps {
 
     /**
      * Whether the noise fill as GA2 runs it matches what the GPU computes. This requires that no other mod changes the fill, its
-     * rules, veins or fluids. FastFill knows some per-block state changes ({@code FillSteps}). YUNG's API and Iron's Spellbooks use
-     * them to keep water and lava out of their structures. These changes do nothing in a chunk without those structures, so the GPU
-     * fills such chunks. {@link #beard} leaves the other chunks to the CPU.
+     * rules, veins or fluids. Sections must also be writable at once, because {@code Apply.noise} turns every answer down otherwise.
+     * FastFill knows some per-block state changes ({@code FillSteps}). YUNG's API and Iron's Spellbooks use them to keep water and
+     * lava out of their structures. These changes do nothing in a chunk without those structures, so the GPU fills such chunks.
+     * {@link #beard} leaves the other chunks to the CPU.
      */
     public static boolean noiseHooksAllowed() {
         return NOISE_HOOK.allowed() && FILL_HOOK.allowed() && FillSteps.allKnown() && RULES_HOOK.allowed()
-            && VEIN_HOOK.allowed() && PICKER_HOOK.allowed() && FastFill.ENABLED;
+            && VEIN_HOOK.allowed() && PICKER_HOOK.allowed() && FastFill.ENABLED && SectionWriter.allowed();
     }
 
     /** For the status line: why the GPU's noise stands aside ({@link #noiseHooksAllowed} false), or null when it does not. */
@@ -115,12 +123,12 @@ public final class GpuSteps {
         if (noiseHooksAllowed()) {
             return null;
         }
-        if (!FastFill.ENABLED) {
+        if (!FastFill.ENABLED || !SectionWriter.ENABLED) {
             return "GA2's noise fill is off";
         }
         StringBuilder sb = new StringBuilder("other mods change the noise fill");
         for (String key : new String[] { HookTargets.GPU_NOISE, HookTargets.NOISE_FILL, HookTargets.NOISE_FILL_STATE, HookTargets.NOISE_MATERIAL_RULES,
-            HookTargets.NOISE_VEIN_RULE, HookTargets.NOISE_FLUID_PICKER }) {
+            HookTargets.NOISE_VEIN_RULE, HookTargets.NOISE_FLUID_PICKER, HookTargets.NOISE_SECTION_WRITES }) {
             List<String> foreign = HookTargets.foreign(key);
             if (!foreign.isEmpty() && !(key.equals(HookTargets.NOISE_FILL_STATE) && FillSteps.allKnown())) {
                 sb.append(" (").append(key).append(": ").append(foreign).append(')');
@@ -136,7 +144,8 @@ public final class GpuSteps {
         // off in every dimension. Loading the noise hooks' classes here decides them before the first chunk asks.
         for (String name : new String[] { "net.minecraft.world.level.levelgen.OreVeinifier", "net.minecraft.world.level.levelgen.material.MaterialRuleList",
             "net.minecraft.world.level.levelgen.NoiseChunk$CacheAllInCell", "net.minecraft.world.level.levelgen.Aquifer$NoiseBasedAquifer",
-            "net.minecraft.world.level.levelgen.NoiseChunk", "net.minecraft.world.level.levelgen.SurfaceSystem" }) {
+            "net.minecraft.world.level.levelgen.NoiseChunk", "net.minecraft.world.level.levelgen.SurfaceSystem",
+            "net.minecraft.world.level.chunk.LevelChunkSection" }) {
             try {
                 Class.forName(Names.runtimeBinaryClass(name), true, NoiseBasedChunkGenerator.class.getClassLoader());
             } catch (ReflectiveOperationException | LinkageError e) {
@@ -204,10 +213,10 @@ public final class GpuSteps {
         // If the GPU does not answer in time (busy with other work), the chunk goes to the CPU (GpuWorldgen.timed).
         if (early != null) {
             NOISE_EARLY.increment();
-            gpu = wg.timed(early);
+            gpu = wg.timed(early, pos);
         } else {
             gpu = CompletableFuture.supplyAsync(() -> beard(wg, randomState, structures, pos), ex != null ? ex : Runnable::run)
-                .thenCompose(b -> b == null ? CompletableFuture.completedFuture(null) : wg.timed(wg.noise(pos, b)));
+                .thenCompose(b -> b == null ? CompletableFuture.completedFuture(null) : wg.timed(wg.noise(pos, b), pos));
         }
         gpu = gpu.exceptionally(e -> {
             GPU_ERRORS.increment();
@@ -232,10 +241,13 @@ public final class GpuSteps {
                     GpuTerrain terrain = new GpuTerrain(spec, res.terrain(), pos.x, pos.z);
                     if (LiquidRegions.active()) {
                         // the carvers' aquifer applies Better Caves' step as the chunk's NoiseChunk aquifer would
-                        terrain.liquids = LiquidRegions.table(LiquidRegions.regionsOf(randomState), pos.x, pos.z);
+                        terrain.liquidRegions = LiquidRegions.regionsOf(randomState);
+                        terrain.liquids = LiquidRegions.table(terrain.liquidRegions, pos.x, pos.z);
                     }
                     gc.ga2$setGpuTerrain(terrain);
                     GpuTerrain.CHUNKS.increment();
+                    // the biome step's NoiseChunk, if it made one, has no reader left
+                    NoiseChunkRelease.release(chunk);
                     // The GPU computes the surface while the chunk waits for its SURFACE step.
                     GpuSurfaceJob.ask(wg, chunk, structures, terrain, res);
                 } else {
@@ -385,6 +397,11 @@ public final class GpuSteps {
         GpuWorldgen.Beard b = beard(wg, randomState, structures, chunk.getPos());
         if (b != null) {
             gc.ga2$setGpuNoise(wg.noise(chunk.getPos(), b));
+            if (wg.terrainKnown() && GpuTerrain.enabled() && (wg.surfaceSpec != null || GpuTerrain.WITHOUT_SURFACE)) {
+                // The chunk waits for its blocks without the biome step's NoiseChunk. A chunk the GPU then declines gets a new one
+                // at NOISE, with the same values.
+                NoiseChunkRelease.release(chunk);
+            }
         }
     }
 

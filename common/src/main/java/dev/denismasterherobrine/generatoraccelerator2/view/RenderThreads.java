@@ -1,6 +1,7 @@
 package dev.denismasterherobrine.generatoraccelerator2.view;
 
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
+import dev.denismasterherobrine.generatoraccelerator2.scheduling.ThreadPriorities;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -25,6 +26,11 @@ public final class RenderThreads {
 
     /** {@code -Dgeneratoraccelerator2.renderThreads=false} keeps vanilla's shared pool. */
     public static final boolean ENABLED = !"false".equals(System.getProperty("generatoraccelerator2.renderThreads"));
+    /**
+     * {@code -Dgeneratoraccelerator2.renderThreads.keepEdge=false} shows a rebuilt graph as vanilla does
+     * ({@code LevelRendererGraphMixin}).
+     */
+    public static final boolean KEEP_EDGE = !"false".equals(System.getProperty("generatoraccelerator2.renderThreads.keepEdge"));
     /**
      * {@code -Dgeneratoraccelerator2.freeSectionBuffers=false} keeps stale section meshes in VRAM as vanilla does ({@code SectionBuffers}).
      * Here and not there, because the mixin plugin reads it before the client's classes may load.
@@ -70,9 +76,10 @@ public final class RenderThreads {
     }
 
     /**
-     * The executor for full rebuilds of the section occlusion graph. One rebuild runs at a time. Its one thread runs above the
-     * worker pool. A rebuild starts from the camera of its start. The longer it takes, the further the camera has moved when
-     * it is shown. It takes at most one processor thread, so the server thread keeps the others.
+     * The executor for full rebuilds of the section occlusion graph. One rebuild runs at a time. Its one thread runs
+     * at the worker pool's priority, or above it with {@code threadPriorities} on high. A rebuild starts from the
+     * camera of its start. The longer it takes, the further the camera has moved when it is shown. It takes at most one
+     * processor thread, so the server thread keeps the others.
      */
     public static ExecutorService graph(ExecutorService vanilla) {
         if (!ENABLED) {
@@ -83,10 +90,11 @@ public final class RenderThreads {
             synchronized (RenderThreads.class) {
                 e = graph;
                 if (e == null) {
-                    int priority = Math.max(workerPriority(), Thread.NORM_PRIORITY + 1);
+                    int priority = ThreadPriorities.graph(workerPriority());
                     e = pool("GA2 Section Graph", 1, priority);
                     graph = e;
-                    LOGGER.info("visibility graph: own thread at priority {}", priority);
+                    LOGGER.info("visibility graph: own thread at priority {}, sections at the view's edge kept {}", priority,
+                        KEEP_EDGE ? "-> on (-Dgeneratoraccelerator2.renderThreads.keepEdge=false for vanilla)" : "-> off");
                 }
             }
         }

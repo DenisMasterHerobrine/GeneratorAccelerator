@@ -15,7 +15,7 @@ public final class EclipticSeasonsMixins {
      * lookup), small biomes by their climate's river biome. At the build's return it keeps the record on the chunk
      * ({@code buildSurface_cacheBiome_end}). It changes no block.
      */
-    public static final String SURFACE = "com.teamtea.eclipticseasons.mixin.common.worldgen.MixinSurfaceSystem";
+    public static final String SURFACE = "com.teamtea.eclipticseasons.mixin.common.wg.MixinSurfaceSystem";
     static final String INIT = "eclipticseasons$buildSurface_cacheBiome_init";
     static final String COLUMN = "eclipticseasons$buildSurface_cacheBiome";
     static final String END = "eclipticseasons$buildSurface_cacheBiome_end";

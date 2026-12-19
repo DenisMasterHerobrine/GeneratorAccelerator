@@ -14,6 +14,8 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.environmental.Envir
 import dev.denismasterherobrine.generatoraccelerator2.compat.formations.FormationsMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.hybridaquatic.HybridAquaticMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.betterchunkloading.BetterChunkLoadingMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.bettercaves.BetterCavesMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.bettercaves.LevelNote;
 import dev.denismasterherobrine.generatoraccelerator2.compat.biolith.BiolithMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.biolith.BiolithParameters;
 import dev.denismasterherobrine.generatoraccelerator2.compat.biolith.BiolithSurface;
@@ -38,10 +40,24 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.ftbchunks.FtbChunks
 import dev.denismasterherobrine.generatoraccelerator2.compat.lootr.LootrMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.railways.RailwaysMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.tfc.TfcMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.blueskies.BlueSkiesMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.voidscape.VoidscapeCoremods;
+import dev.denismasterherobrine.generatoraccelerator2.compat.structuregel.StructureGelMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.structuregel.StructureGelTemplates;
+import dev.denismasterherobrine.generatoraccelerator2.compat.cynosure.CynosureMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.sodiumextra.SodiumExtraLight;
+import dev.denismasterherobrine.generatoraccelerator2.compat.sodiumextra.SodiumExtraMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.ohthetrees.OhTheTreesReads;
+import dev.denismasterherobrine.generatoraccelerator2.compat.openpac.OpenPacMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.aquamirae.AquamiraeMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.gtceu.GtceuMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.gtceu.GtceuVeins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lithium.LithiumMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.lithostitched.LithostitchedProcessors;
 import dev.denismasterherobrine.generatoraccelerator2.compat.modernfix.ModernFixMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.moogs.MoogsCarvers;
+import dev.denismasterherobrine.generatoraccelerator2.compat.moogs.MoogsMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.moogs.MoogsProcessors;
 import dev.denismasterherobrine.generatoraccelerator2.compat.saturn.SaturnMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.naturespirit.NaturesSpiritMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.naturespirit.NaturesSpiritSurface;
@@ -56,6 +72,7 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.spawn.SpawnBiomes;
 import dev.denismasterherobrine.generatoraccelerator2.compat.spawn.SpawnMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.spectrum.SpectrumGeodes;
 import dev.denismasterherobrine.generatoraccelerator2.compat.spectrum.SpectrumMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.spelunkery.SpelunkeryMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.tectonic.TectonicMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.tectonic.TectonicSnow;
 import dev.denismasterherobrine.generatoraccelerator2.compat.terrablender.TerraBlenderBiomes;
@@ -69,7 +86,9 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.winterly.WinterlyMi
 import dev.denismasterherobrine.generatoraccelerator2.compat.yungscavebiomes.YungsCaveBiomesMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.yungscavebiomes.FrostedCaves;
 import dev.denismasterherobrine.generatoraccelerator2.compat.yungscavebiomes.YungsCaveBiomesNoise;
+import dev.denismasterherobrine.generatoraccelerator2.compat.structurify.StructurifyMixins;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.Compat;
+import dev.denismasterherobrine.generatoraccelerator2.structure.PlacementLocks;
 
 /**
  * Sets up the runtime side of GA2's compat with other worldgen mods, one {@code compat/<modid>} package each, at mod
@@ -93,10 +112,16 @@ public final class CompatModules {
         if (Compat.isLoaded(EclipticSeasonsMixins.MOD_ID)) {
             EclipticSeasonsSurface.register();
         }
+        if (Compat.isLoaded(BetterCavesMixins.MOD_ID)) {
+            LevelNote.register();
+        }
         if (Compat.isLoaded(BiomesWeveGoneMixins.MOD_ID)) {
             BiomesWeveGoneSurface.register();
             BiomesWeveGoneRules.register();
             BiomesWeveGoneTerrain.register();
+            if (BiomesWeveGoneMixins.archPlacementKnown()) {
+                PlacementLocks.register(BiomesWeveGoneMixins.ARCH_STRUCTURE, BiomesWeveGoneMixins.ARCH_PIECE, HookTargets.BWG_ARCH_PLACEMENT);
+            }
         }
         if (Compat.isLoaded(VanillaBackportRules.MOD_ID)) {
             VanillaBackportRules.register();
@@ -113,9 +138,14 @@ public final class CompatModules {
         }
         if (Compat.isLoaded(RegionsUnexploredMixins.MOD_ID)) {
             RegionsUnexploredCarvers.register();
+            // nothing to set up: the snow test GA2 skips is false with or without the mod's change
+            CompatAdapters.register(FeatureTargets.compatKey("climate"), RegionsUnexploredMixins.BIOME, () -> true);
         }
         if (Compat.isLoaded(RepurposedStructuresMixins.MOD_ID)) {
             RepurposedStructuresFeatures.register();
+        }
+        if (Compat.isLoaded(LithostitchedProcessors.MOD_ID)) {
+            LithostitchedProcessors.register();
         }
         if (Compat.isLoaded(BlueprintClimate.MOD_ID)) {
             BlueprintClimate.register();
@@ -146,6 +176,10 @@ public final class CompatModules {
         }
         // mods whose changes to ChunkSerializer.read leave alone the tags that the prepared parts of a loaded chunk come from
         ChunkLoadMixins.register();
+        PlacementNotes.register();
+        if (Compat.isLoaded(ChunkLoadMixins.OTTYG_ID)) {
+            OhTheTreesReads.register();
+        }
         if (Compat.isLoaded(CobblemonMixins.MOD_ID)) {
             CobblemonFeatures.register();
         }
@@ -170,6 +204,7 @@ public final class CompatModules {
         if (Compat.isLoaded(AlexsCavesMixins.MOD_ID)) {
             CompatAdapters.register(HookTargets.FLUID_POST_PROCESS, AlexsCavesMixins.FLOWING_FLUID, () -> true);
             AlexsCavesRules.register();
+            AlexsCavesRules.registerBiomeAnswers();
         }
         if (Compat.isLoaded(HybridAquaticMixins.MOD_ID)) {
             CompatAdapters.register(HookTargets.FLUID_POST_PROCESS, HybridAquaticMixins.FLOWING_FLUID, () -> true);
@@ -222,6 +257,7 @@ public final class CompatModules {
         if (Compat.isLoaded(LootrMixins.MOD_ID)) {
             // nothing to set up: GA2 asks forState, which runs Lootr's handler
             CompatAdapters.register(HookTargets.STATE_POI_SKIP, LootrMixins.POI_TYPES, () -> true);
+            CompatAdapters.register(HookTargets.STATE_POI_SKIP, LootrMixins.POI_TYPES_FABRIC, () -> true);
         }
         if (Compat.isLoaded(RailwaysMixins.MOD_ID)) {
             // nothing to set up: the skipped biomes return before the track test
@@ -238,5 +274,49 @@ public final class CompatModules {
         if (Compat.isLoaded(DiggerHelmetMixins.MOD_ID)) {
             DiggerHelmetLight.register();
         }
+        if (Compat.isLoaded(BlueSkiesMixins.MOD_ID)) {
+            // nothing to set up: Blue Skies' change only turns a true snow answer false
+            CompatAdapters.register(FeatureTargets.compatKey("climate"), BlueSkiesMixins.BIOME, () -> true);
+        }
+        if (Compat.isLoaded(VoidscapeCoremods.MOD_ID)) {
+            // nothing to set up: Voidscape's change only turns a true snow or ice answer false
+            CompatAdapters.register(FeatureTargets.compatKey("climate"), VoidscapeCoremods.CHANGE, () -> true);
+        }
+        if (Compat.isLoaded(StructureGelMixins.MOD_ID)) {
+            StructureGelTemplates.register();
+        }
+        if (Compat.isLoaded(MoogsMixins.MOD_ID)) {
+            MoogsProcessors.register();
+            MoogsCarvers.register();
+        }
+        if (Compat.isLoaded(CynosureMixins.MOD_ID)) {
+            // nothing to set up: GA2's per-state answer calls forState, with Cynosure's code in it
+            CompatAdapters.register(HookTargets.STATE_POI_SKIP, CynosureMixins.POI_TYPES, () -> true);
+        }
+        if (Compat.isLoaded(SodiumExtraMixins.MOD_ID)) {
+            // the layers check Sodium Extra's light updates option on every update
+            CompatAdapters.register(HookTargets.LIGHT_LAYERS, SodiumExtraMixins.LIGHT_ENGINE, SodiumExtraLight::register);
+            CompatAdapters.register(HookTargets.LIGHT_LAYERS, SodiumExtraMixins.LIGHT_ENGINE_RENAMED, SodiumExtraLight::register);
+        }
+        if (Compat.isLoaded(OpenPacMixins.MOD_ID)) {
+            // nothing to set up: Open Parties and Claims only stops fluids that vanilla lets pass
+            CompatAdapters.register(HookTargets.FLUID_POST_PROCESS, OpenPacMixins.FLUID_PASS, () -> true);
+        }
+        if (Compat.isLoaded(SpelunkeryMixins.MOD_ID)) {
+            // nothing to set up: Spelunkery's handlers run only for a side that takes the fluid
+            CompatAdapters.register(HookTargets.FLUID_POST_PROCESS, SpelunkeryMixins.FLOWING_FLUID, () -> true);
+        }
+        if (Compat.isLoaded(AquamiraeMixins.MOD_ID)) {
+            // nothing to set up: Aquamirae's change only turns a true freeze answer false
+            CompatAdapters.register(FeatureTargets.compatKey("climate"), AquamiraeMixins.BIOME, () -> true);
+        }
+        if (Compat.isLoaded(StructurifyMixins.MOD_ID)) {
+            // nothing to set up: GA2's placement check reads the accessors Structurify changes
+            for (KnownMixins.Entry e : StructurifyMixins.ENTRIES) {
+                CompatAdapters.register(e.hook(), e.mixin(), () -> true);
+            }
+        }
+        ModNotices.post();
+        CompatAdapters.markRegistered();
     }
 }

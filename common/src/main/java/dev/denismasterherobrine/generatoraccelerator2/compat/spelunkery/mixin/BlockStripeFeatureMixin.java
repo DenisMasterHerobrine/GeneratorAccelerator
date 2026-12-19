@@ -13,9 +13,9 @@ import org.spongepowered.asm.mixin.injection.Coerce;
  */
 @Mixin(targets = "com.ordana.spelunkery.worldgen.features.BlockStripeFeature")
 public abstract class BlockStripeFeatureMixin {
-    // Spelunkery's override of Feature.place. In a Fabric game, the override has the method's intermediary name, because
-    // Spelunkery is not on the build's class path.
-    @WrapOperation(method = { "place", "method_13151" }, at = @At(value = "INVOKE",
+    // Spelunkery's override of Feature.place, by the name it has in a Fabric and in a Forge game. Spelunkery is not on the build's
+    // class path, so the build cannot translate the name.
+    @WrapOperation(method = { "place", "method_13151", "m_142674_" }, at = @At(value = "INVOKE",
         target = "Lcom/ordana/spelunkery/worldgen/feature_configs/util/FastNoiseLite;GetNoise(DDD)F"), require = 0)
     private float ga2$sharedCells(@Coerce Object noise, double x, double y, double z, Operation<Float> original) {
         return SpelunkeryCells.getNoise(noise, x, y, z, original);
