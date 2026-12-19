@@ -224,7 +224,10 @@ public class GpuRuntimeTest {
             EnhancedBeard.Kind.INTEGRATED, 20, kernel(20, 5.0, r), 0, 0, true, true, false, 0, null);
         var integratedUp = new EnhancedBeard.Adaptation(
             EnhancedBeard.Kind.INTEGRATED, 12, kernel(12, 3.0, r), 0, 0, true, false, true, 0, null);
-        var kinds = new EnhancedBeard.Adaptation[] { yung, yungCarve, integrated, integratedUp, null };
+        // YUNG's API 4.0 and Integrated API 1.5 take Mth.invSqrt (1 / sqrt)
+        var integratedExact = new EnhancedBeard.Adaptation(
+            EnhancedBeard.Kind.INTEGRATED, 18, kernel(18, 4.5, r), 0, 0, true, true, false, 0, null, true);
+        var kinds = new EnhancedBeard.Adaptation[] { yung, yungCarve, integrated, integratedUp, integratedExact, null };
         List<EnhancedBeard.Piece> pieces = new ArrayList<>();
         List<EnhancedBeard.Junction> junctions = new ArrayList<>();
         int[][] origins = { { -2, -2 }, { 5, 6 }, { -1953, 771 }, { 117187, -117187 }, { 1048574, 1048574 } };

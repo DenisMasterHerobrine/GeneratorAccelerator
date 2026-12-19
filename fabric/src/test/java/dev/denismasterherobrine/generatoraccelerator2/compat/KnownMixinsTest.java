@@ -5,9 +5,12 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.denismasterherobrine.generatoraccelerator2.compat.bettercaves.BetterCavesMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.biolith.BiolithMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.confluence.ConfluenceMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lithostitched.LithostitchedMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.naturespirit.NaturesSpiritMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.yungscavebiomes.YungsCaveBiomesMixins;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -32,6 +35,17 @@ class KnownMixinsTest {
     void handlerNamesMatchExactly() {
         String hook = HookTargets.SURFACE_BUILD;
         assertNotNull(KnownMixins.find(hook, NaturesSpiritMixins.SURFACE, List.of("handler$zza000$natures_spirit$injectPillars")));
+        // mods that moved or renamed the same mixin between builds
+        assertNotNull(KnownMixins.find(hook, NaturesSpiritMixins.SURFACE_RENAMED, List.of("handler$zza000$natures_spirit$injectPillars")));
+        assertNotNull(KnownMixins.find(hook, BiolithMixins.SURFACE_SYSTEM, List.of("wrapOperation$zzi000$biolith$injectSurfaceBuilders",
+            "wrapOperation$zzi000$biolith$injectLateSurfaceBuilders")));
+        assertNotNull(KnownMixins.find(FeatureTargets.compatKey(FeatureTargets.PLACEMENT), ConfluenceMixins.PLACED_FEATURE_CONSUMER,
+            List.of("modifyArg$zza000$confluence$wrap")));
+        // Mixin drops a handler's own mod id prefix (modid_ or modid$) when it merges it
+        assertNotNull(KnownMixins.find(YungsCaveBiomesMixins.AQUIFER_ORDER_KEPT, YungsCaveBiomesMixins.AQUIFER,
+            List.of("handler$dmi000$yungscavebiomes$noLavaAquifersInFrostedCaves")));
+        assertNotNull(KnownMixins.find(BetterCavesMixins.AQUIFER_LIQUID_REGIONS, BetterCavesMixins.AQUIFER,
+            List.of("handler$bel000$bettercaves$setLiquidRegions", "handler$bel000$bettercaves$fixAquiferLiquids")));
         // MixinExtras' bridge for a handler with sugar carries the handler's name
         assertNotNull(KnownMixins.find(hook, BiolithMixins.SURFACE, List.of("wrapOperation$zzi000$biolith$injectSurfaceBuilders$mixinextras$bridge$15",
             "wrapOperation$zzi000$biolith$injectLateSurfaceBuilders")));

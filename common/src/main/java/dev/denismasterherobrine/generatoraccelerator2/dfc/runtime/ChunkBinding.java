@@ -2,6 +2,7 @@ package dev.denismasterherobrine.generatoraccelerator2.dfc.runtime;
 
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
 import dev.denismasterherobrine.generatoraccelerator2.aquifer.CellAir;
+import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.DfcConfig;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.CellBounds;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.SkyBounds;
@@ -42,6 +43,7 @@ import javax.annotation.Nullable;
  */
 public final class ChunkBinding {
     private static final AtomicInteger DIAG_LOGS = new AtomicInteger();
+    private static final HookTargets.Hook FINAL_DENSITY = HookTargets.hook(HookTargets.NOISE_FINAL_DENSITY);
 
     private final NoiseChunk chunk;
     private final NoiseChunkAccessor acc;
@@ -296,8 +298,10 @@ public final class ChunkBinding {
                 }
             }
         }
+        // another mod may build that cache from another final density. The cache then fills the vanilla way
+        boolean finalDensityOwn = FINAL_DENSITY.allowed();
         for (int i = 0; i < cellTemplates.size(); i++) {
-            if (cellTemplates.get(i).marker == null) {
+            if (cellTemplates.get(i).marker == null && finalDensityOwn) {
                 for (DensityFunction cache : cellCaches) {
                     if (!claimed.containsKey(cache) && cache instanceof DensityFunctions.MarkerOrMarked mm) {
                         binding.cellIndex.put(mm.wrapped(), i);
@@ -316,7 +320,7 @@ public final class ChunkBinding {
         // columns that are computed in parts with the same values (no blending: the set has no sky bounds otherwise)
         SkyBounds skyTemplate = set.sky();
         if (skyTemplate != null && SkyBounds.ENABLED && column != null && complete
-            && binding.blenderEmpty && !beardEverywhere && cells.length == 1 && cellTemplates.get(0).marker == null && VERIFY_CELLS == 0) {
+            && binding.blenderEmpty && !beardEverywhere && cells.length == 1 && cellTemplates.get(0).marker == null && finalDensityOwn && VERIFY_CELLS == 0) {
             binding.sky = skyTemplate.forChunk(resolve(pairing, skyTemplate.externTemplates()), grid);
         }
         return binding;
@@ -341,6 +345,39 @@ public final class ChunkBinding {
         }
         int cells = 16 / cellWidth;
         int side = cells + 1;
+        int[] cellFrom = skyCells(minX, minZ, picker, cells);
+        if (cellFrom == null) {
+            return;
+        }
+        int[] need = new int[side * side];
+        for (int i = 0; i < side; i++) {
+            for (int k = 0; k < side; k++) {
+                // a cell below its column's sky reads corners up to its own top: the lowest sky cell's bottom corner
+                int n = 0;
+                for (int a = Math.max(0, i - 1); a <= Math.min(cells - 1, i); a++) {
+                    for (int b = Math.max(0, k - 1); b <= Math.min(cells - 1, k); b++) {
+                        n = Math.max(n, cellFrom[a * cells + b]);
+                    }
+                }
+                need[i * side + k] = Math.min(n, cellCountY);
+            }
+        }
+        this.skyFrom = cellFrom;
+        this.skyNeed = need;
+        this.skyHave = new int[side * side];
+        this.skyMinX = minX;
+        this.skyMinZ = minZ;
+        this.skySide = side;
+        SKY_PLANS.increment();
+    }
+
+    /**
+     * Per cell column of the square of {@code cells} a side from block {@code minX, minZ} ({@code x index * cells + z index}): the lowest
+     * cell from which the bounds make every cell up to the top all air, {@link #cellCountY} for none. Null when no column has one.
+     */
+    @Nullable
+    private int[] skyCells(int minX, int minZ, Aquifer.FluidPicker picker, int cells) {
+        int side = cells + 1;
         // the picker's fluids depend on y alone. A cell below its air line, or with its lava, is never all air
         int pickFrom = cellCountY;
         for (int cy = cellCountY - 1; cy >= 0; cy--) {
@@ -352,7 +389,7 @@ public final class ChunkBinding {
             pickFrom = cy;
         }
         if (pickFrom >= cellCountY) {
-            return;
+            return null;
         }
         int roots = interpolatorByRoot.length;
         int[] from = new int[side * side];
@@ -405,30 +442,89 @@ public final class ChunkBinding {
                 any |= j0 < cellCountY;
             }
         }
-        if (!any) {
+        return any ? cellFrom : null;
+    }
+
+    // ---- one cell column for a structure's height probe (structure.HeightWalk) -------------------------------------------------
+
+    /** {@link #planProbe}: the columns cannot be computed in parts. */
+    public static final int NO_PROBE = -1;
+    /** While a probe walks down this NoiseChunk: its slices stay unfilled, except for the corner rows {@link #probeRows} computed. */
+    private boolean probing;
+    /** The lowest corner row computed so far. The rows from there up to the walk's first are in the slices. */
+    private int probeLow;
+    /** How many rows below the cell in work the next part computes with it. */
+    private int probeAhead;
+
+    /**
+     * Prepares a height probe in a NoiseChunk of one cell a side at block {@code minX, minZ}, before its first slice is filled. Returns
+     * the lowest cell from which the bounds prove that no block is solid, {@link #cellCountY} for none (also without a picker), or
+     * {@link #NO_PROBE}. The bounds are those of {@link #planSky}, with the aquifer's {@code CellAir.skyPicker}.
+     */
+    public int planProbe(int minX, int minZ, @Nullable Aquifer.FluidPicker picker) {
+        // sky bounds exist only when every interpolator is a root of the column program
+        if (sky == null || !pureColumns || culler != null) {
+            return NO_PROBE;
+        }
+        this.probing = true;
+        this.probeLow = Integer.MAX_VALUE;
+        this.probeAhead = 1;
+        int[] from = picker == null ? null : skyCells(minX, minZ, picker, 1);
+        return from == null ? cellCountY : from[0];
+    }
+
+    /**
+     * Computes the corners of cell {@code cy} that are not there yet, before the cell is selected. The walk goes down. Without
+     * {@code besideX} the probed column lies on the cell's first x plane. The corners of the other plane then count with the weight 0, so
+     * they take the first plane's values. {@code besideZ} is the same for z.
+     */
+    public void probeRows(int minX, int minZ, int cy, boolean besideX, boolean besideZ) {
+        if (cy >= probeLow) {
             return;
         }
-        int[] need = new int[side * side];
-        for (int i = 0; i < side; i++) {
-            for (int k = 0; k < side; k++) {
-                // a cell below its column's sky reads corners up to its own top: the lowest sky cell's bottom corner
-                int n = 0;
-                for (int a = Math.max(0, i - 1); a <= Math.min(cells - 1, i); a++) {
-                    for (int b = Math.max(0, k - 1); b <= Math.min(cells - 1, k); b++) {
-                        n = Math.max(n, cellFrom[a * cells + b]);
+        int to = Math.min(cy + 1, probeLow - 1);
+        int from = Math.max(0, cy - probeAhead);
+        // a column's fixed costs are paid per part. A walk that goes on takes more rows at once
+        probeAhead = Math.min(8, probeAhead * 2);
+        for (int di = 0; di <= (besideX ? 1 : 0); di++) {
+            for (int dk = 0; dk <= (besideZ ? 1 : 0); dk++) {
+                int cx = minX + di * cellWidth;
+                int cz = minZ + dk * cellWidth;
+                int startX = acc.ga2$cellStartBlockX();
+                int startZ = acc.ga2$cellStartBlockZ();
+                long before = ((Ga2NoiseChunk) chunk).ga2$enterColumn(cx, cz);
+                try {
+                    computePart(cx, cz, from, to);
+                } finally {
+                    ((Ga2NoiseChunk) chunk).ga2$leaveColumn(before, startX, startZ);
+                }
+                for (int r = 0; r < interpolatorByRoot.length; r++) {
+                    if (interpolatorByRoot[r] != null) {
+                        NoiseInterpolatorAccessor it = (NoiseInterpolatorAccessor) interpolatorByRoot[r];
+                        probePut(it, di, dk, partOut[r], from, to);
+                        if (!besideX) {
+                            probePut(it, 1, dk, partOut[r], from, to);
+                        }
+                        if (!besideZ) {
+                            probePut(it, di, 1, partOut[r], from, to);
+                            if (!besideX) {
+                                probePut(it, 1, 1, partOut[r], from, to);
+                            }
+                        }
                     }
                 }
-                need[i * side + k] = Math.min(n, cellCountY);
             }
         }
-        this.skyFrom = cellFrom;
-        this.skyNeed = need;
-        this.skyHave = new int[side * side];
-        this.skyMinX = minX;
-        this.skyMinZ = minZ;
-        this.skySide = side;
-        SKY_PLANS.increment();
+        PROBE_CORNERS.add((to - from + 1) * (besideX ? 2 : 1) * (besideZ ? 2 : 1));
+        probeLow = from;
     }
+
+    private static void probePut(NoiseInterpolatorAccessor it, int di, int dk, double[] part, int from, int to) {
+        System.arraycopy(part, 0, (di == 0 ? it.ga2$slice0() : it.ga2$slice1())[dk], from, to - from + 1);
+    }
+
+    /** Corners height probes computed. */
+    public static final LongAdder PROBE_CORNERS = new LongAdder();
 
     /**
      * The lowest cell index from which the column's own bounds make every cell up to the top all air, at least {@code min}, or
@@ -942,6 +1038,11 @@ public final class ChunkBinding {
 
     /** Replacement for {@code NoiseInterpolator.fillArray(slice, sliceFillingContextProvider)} during {@code fillSlice}. */
     public void fillSliceColumn(NoiseChunk.NoiseInterpolator interpolator, double[] target) {
+        if (probing) {
+            // a height probe computes the corners its walk reaches (probeRows)
+            ((Ga2NoiseChunk) chunk).ga2$advanceInterpolationCounter(stride);
+            return;
+        }
         int x = acc.ga2$cellStartBlockX();
         int z = acc.ga2$cellStartBlockZ();
         int stride = this.stride;

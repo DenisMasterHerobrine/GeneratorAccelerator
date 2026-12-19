@@ -11,9 +11,11 @@ import java.util.concurrent.ConcurrentMap;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoublePlantBlock;
 import net.minecraft.world.level.block.KelpBlock;
@@ -28,6 +30,7 @@ import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
 import net.minecraft.world.level.levelgen.feature.KelpFeature;
 import net.minecraft.world.level.levelgen.feature.MultifaceGrowthFeature;
+import net.minecraft.world.level.levelgen.feature.ReplaceBlobsFeature;
 import net.minecraft.world.level.levelgen.feature.SeagrassFeature;
 import net.minecraft.world.level.levelgen.feature.SimpleBlockFeature;
 import net.minecraft.world.level.levelgen.feature.SnowAndFreezeFeature;
@@ -36,6 +39,7 @@ import net.minecraft.world.level.levelgen.feature.configurations.DiskConfigurati
 import net.minecraft.world.level.levelgen.feature.configurations.MultifaceGrowthConfiguration;
 import net.minecraft.world.level.levelgen.feature.configurations.ProbabilityFeatureConfiguration;
 import net.minecraft.world.level.levelgen.feature.configurations.SimpleBlockConfiguration;
+import net.minecraft.world.level.levelgen.feature.configurations.ReplaceSphereConfiguration;
 import net.minecraft.world.level.levelgen.feature.configurations.SpringConfiguration;
 import javax.annotation.Nullable;
 
@@ -85,6 +89,69 @@ public final class SmallFeatures {
         }
         FeatureStats.fast(DiskFeature.class);
         return placed;
+    }
+
+    /**
+     * Exact {@code ReplaceBlobsFeature.place}: the target found down from the clamped origin, the three radii drawn, then the blocks
+     * of {@code BlockPos.withinManhattan} in its order up to the largest radius (depth by depth: x, then y, the z side, then its
+     * mirror). Terralith's cave blobs run it in every cave.
+     */
+    public static boolean replaceBlobs(FeaturePlaceContext<?> ctx, Ga2Region region) {
+        ReplaceSphereConfiguration config = (ReplaceSphereConfiguration) ctx.config();
+        WorldGenLevel level = ctx.level();
+        RandomSource random = ctx.random();
+        Block target = config.targetState.getBlock();
+        SectionCursor cursor = SectionCursor.mine(SectionCursor.REPLACE_BLOBS, region);
+        BlockPos origin = ctx.origin();
+        int ox = origin.getX();
+        int oz = origin.getZ();
+        int oy = Mth.clamp(origin.getY(), level.getMinBuildHeight() + 1, level.getMaxBuildHeight() - 1);
+        // findTarget
+        while (true) {
+            if (oy <= level.getMinBuildHeight() + 1) {
+                FeatureStats.fast(ReplaceBlobsFeature.class);
+                return false;
+            }
+            if (cursor.read(ox, oy, oz).is(target)) {
+                break;
+            }
+            oy--;
+        }
+        int rx = config.radius().sample(random);
+        int ry = config.radius().sample(random);
+        int rz = config.radius().sample(random);
+        int max = Math.max(rx, Math.max(ry, rz));
+        BlockState replace = config.replaceState;
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        boolean replaced = false;
+        for (int depth = 0; depth <= max; depth++) {
+            int maxX = Math.min(rx, depth);
+            for (int x = -maxX; x <= maxX; x++) {
+                int maxY = Math.min(ry, depth - Math.abs(x));
+                for (int y = -maxY; y <= maxY; y++) {
+                    int z = depth - Math.abs(x) - Math.abs(y);
+                    if (z > rz) {
+                        continue;
+                    }
+                    replaced |= replaceBlob(cursor, region, pos, ox + x, oy + y, oz + z, target, replace);
+                    if (z != 0) {
+                        replaced |= replaceBlob(cursor, region, pos, ox + x, oy + y, oz - z, target, replace);
+                    }
+                }
+            }
+        }
+        FeatureStats.fast(ReplaceBlobsFeature.class);
+        return replaced;
+    }
+
+    /** One block of a replace blob: the target becomes the replacement, written as {@code Feature.setBlock} writes (flags 3). */
+    private static boolean replaceBlob(SectionCursor cursor, Ga2Region region, BlockPos.MutableBlockPos pos, int x, int y, int z, Block target, BlockState replace) {
+        if (!cursor.read(x, y, z).is(target)) {
+            return false;
+        }
+        pos.set(x, y, z);
+        RegionWriter.setBlock(region, pos, replace);
+        return true;
     }
 
     /** Each disk target's program ({@link PredicatePrograms#programFor}), by predicate. */

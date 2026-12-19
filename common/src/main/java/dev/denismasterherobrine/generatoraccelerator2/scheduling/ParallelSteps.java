@@ -1,5 +1,6 @@
 package dev.denismasterherobrine.generatoraccelerator2.scheduling;
 
+import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
 import dev.denismasterherobrine.generatoraccelerator2.features.modded.ModdedFeatures;
 import dev.denismasterherobrine.generatoraccelerator2.features.region.RegionRefs;
@@ -10,6 +11,7 @@ import dev.denismasterherobrine.generatoraccelerator2.mixin.scheduling.ChunkAcce
 import dev.denismasterherobrine.generatoraccelerator2.mixin.scheduling.ChunkGeneratorStructureStateAccessor;
 import dev.denismasterherobrine.generatoraccelerator2.structure.PlacementLocks;
 import dev.denismasterherobrine.generatoraccelerator2.structure.RingBounds;
+import dev.denismasterherobrine.generatoraccelerator2.surface.SurfaceCopies;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import java.util.ArrayList;
@@ -45,6 +47,7 @@ import javax.annotation.Nullable;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
 import net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStructurePlacement;
+import org.slf4j.Logger;
 
 /**
  * Runs the SURFACE and CARVERS chunk steps on the worker pool, the way vanilla already runs NOISE.
@@ -68,6 +71,8 @@ import net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStr
  */
 public final class ParallelSteps {
     private ParallelSteps() {}
+
+    private static final Logger LOGGER = Ga2Log.get("Scheduling");
 
     public static final LongAdder SURFACE_ASYNC = new LongAdder();
     public static final LongAdder SURFACE_INLINE = new LongAdder();
@@ -93,7 +98,7 @@ public final class ParallelSteps {
      */
     public static CompletableFuture<ChunkAccess> surfaceStep(WorldGenContext ctx, ChunkStep step, StaticCache2D<GenerationChunkHolder> cache, ChunkAccess chunk) {
         if (!SchedulingConfig.parallelSurface() || !StepThreads.onVanillaMailbox() || !HookTargets.allowed(HookTargets.SURFACE_STEP_BODY)
-            || !HookTargets.unchanged(HookTargets.SURFACE_ENTRY)) {
+            || !HookTargets.unchanged(HookTargets.SURFACE_ENTRY) || surfaceBuildShared(ctx.generator())) {
             return null;
         }
         StepHandlers.Handler[] handlers = StepHandlers.surface();
@@ -161,6 +166,10 @@ public final class ParallelSteps {
             SURFACE_INLINE.increment();
             return null;
         }
+        if (surfaceBuildShared(generator)) {
+            SURFACE_INLINE.increment();
+            return null;
+        }
         // the generator's own entry point, so other mods' changes to it keep working. The blender is computed here, on the
         // worldgen thread, like vanilla's step computes it. SurfaceBlenderMixin hands it in
         Blender blender = Blender.of(region);
@@ -177,6 +186,17 @@ public final class ParallelSteps {
     public static final LongAdder SURFACE_DEFERRED = new LongAdder();
 
     /**
+     * True when other mods change {@code SurfaceSystem.buildSurface} in ways GA2 does not know, and their surfaces cannot get a
+     * surface system of their own. Such code may keep a chunk's state in the dimension's one surface system, so two chunks built at
+     * once would mix it up. Vanilla's generator builds on the thread's own system ({@link SurfaceCopies}). Another generator, or the
+     * copies turned off, keeps the step on the worldgen thread, one surface at a time as in vanilla. The known changes were reviewed
+     * for GA2's surface builder, which builds several at once.
+     */
+    private static boolean surfaceBuildShared(ChunkGenerator generator) {
+        return SurfaceCopies.needed() && (!SurfaceCopies.ENABLED || generator.getClass() != NoiseBasedChunkGenerator.class);
+    }
+
+    /**
      * The generator call of the CARVERS step on the worker pool. Vanilla's step has built the region and applied the
      * carving mask filter around old chunks on the worldgen thread.
      *
@@ -184,7 +204,7 @@ public final class ParallelSteps {
      */
     public static CompletableFuture<ChunkAccess> carvers(ChunkStep step, StaticCache2D<GenerationChunkHolder> cache, ChunkAccess chunk, ChunkGenerator generator,
                                                          Runnable call) {
-        if (!SchedulingConfig.parallelCarvers() || !StepThreads.onVanillaMailbox() || !HookTargets.unchanged(HookTargets.CARVER_STEP)) {
+        if (!SchedulingConfig.parallelCarvers() || !StepThreads.onVanillaMailbox() || !HookTargets.allowed(HookTargets.CARVER_STEP)) {
             CARVERS_INLINE.increment();
             return null;
         }
@@ -194,8 +214,9 @@ public final class ParallelSteps {
             return null;
         }
         CARVERS_ASYNC.increment();
+        Runnable work = StepNotes.CARVERS.carry(call);
         return CompletableFuture.supplyAsync(Util.wrapThreadWithTaskName("wgen_carvers", () -> {
-            run(call, step, chunk, generator);
+            run(work, step, chunk, generator);
             return chunk;
         }), StepLane.executor(StepLane.level(cache, chunk)));
     }
@@ -236,8 +257,9 @@ public final class ParallelSteps {
         }
         STARTS_ASYNC.increment();
         MinecraftServer server = ctx.level().getServer();
+        Runnable work = StepNotes.STRUCTURE_STARTS.carry(() -> StepThreads.vanilla(() -> step.task().doWork(ctx, step, cache, chunk)).join());
         Supplier<ChunkAccess> body = Util.wrapThreadWithTaskName("wgen_structure_starts", () -> StepThreads.guarded(server, () -> {
-            run(() -> StepThreads.vanilla(() -> step.task().doWork(ctx, step, cache, chunk)).join(), step, chunk, ctx.generator());
+            run(work, step, chunk, ctx.generator());
             return chunk;
         }));
         Executor executor = StepLane.executor(StepLane.level(cache, chunk));
@@ -434,13 +456,18 @@ public final class ParallelSteps {
     private static Runnable dispatcher(String taskName, MinecraftServer server, AreaLocks locks, AreaLocks.Request request, WorldGenContext ctx, ChunkStep step,
                                        StaticCache2D<GenerationChunkHolder> cache, ChunkAccess chunk, CompletableFuture<ChunkAccess> result) {
         boolean features = taskName.equals("wgen_features");
+        Runnable locked = () -> runLocked(locks, request, ctx, step, cache, chunk, result);
+        Runnable work = features ? StepNotes.FEATURES.carry(locked) : locked;
         return () -> {
             long granted = System.nanoTime();
             try {
                 // the step holds its locks from here on, so it runs before steps that hold none
                 StepLane.executeHolding(Util.wrapThreadWithTaskName(taskName, () -> {
                     long started = System.nanoTime();
-                    StepThreads.guarded(server, () -> runLocked(locks, request, ctx, step, cache, chunk, result));
+                    StepThreads.guarded(server, () -> {
+                        work.run();
+                        return null;
+                    });
                     if (features) {
                         // the locks are released at the end of runLocked
                         long released = System.nanoTime();
@@ -505,9 +532,12 @@ public final class ParallelSteps {
         try {
             work.run();
         } catch (ReportedException e) {
+            // vanilla hands a failed step to the server loop, which may be blocked waiting for this chunk (the spawn search)
+            LOGGER.error("{} step failed at {} -> server stops with a crash report", step.targetStatus().getName(), chunk.getPos(), e);
             throw e;
         } catch (Exception exception) {
             ChunkPos pos = chunk.getPos();
+            LOGGER.error("{} step failed at {} -> server stops with a crash report", step.targetStatus().getName(), pos, exception);
             CrashReport report = CrashReport.forThrowable(exception, "Exception generating new chunk");
             CrashReportCategory category = report.addCategory("Chunk to be generated");
             category.setDetail("Status being generated", () -> step.targetStatus().getName());

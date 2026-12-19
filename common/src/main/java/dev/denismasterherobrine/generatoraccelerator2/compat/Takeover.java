@@ -4,6 +4,7 @@ import dev.denismasterherobrine.generatoraccelerator2.ConfigFiles;
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
 import dev.denismasterherobrine.generatoraccelerator2.compat.byepregen.ByePregenMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.modernfix.ModernFixMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.yungscavebiomes.YungsCaveBiomesMixins;
 import dev.denismasterherobrine.generatoraccelerator2.memory.ProtoDrops;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -35,7 +36,8 @@ public final class Takeover {
     private static final Logger LOGGER = Ga2Log.get("Compat");
 
     /**
-     * A cancelled mixin (exact class name, or a package prefix ending in '.'), why GA2 replaces it, and when.
+     * A cancelled mixin (exact class name, or a package prefix ending in '.') and why GA2 replaces it. {@code when} says whether GA2's
+     * replacement is set up. The mixin is only cancelled then.
      *
      * @param always cancelled with {@code takeOver = false} too, because the mixin breaks world generation next to GA2
      */
@@ -52,8 +54,13 @@ public final class Takeover {
             return new Rule(mod, mixin, reason, () -> true, true);
         }
 
+        /** Whether the rule is about this mixin, also while GA2's replacement is not set up. */
+        boolean names(String className) {
+            return mixin.endsWith(".") ? className.startsWith(mixin) : className.equals(mixin);
+        }
+
         boolean matches(String className) {
-            return (mixin.endsWith(".") ? className.startsWith(mixin) : className.equals(mixin)) && when.getAsBoolean();
+            return names(className) && when.getAsBoolean();
         }
     }
 
@@ -131,10 +138,17 @@ public final class Takeover {
         // zfastnoise's biome fill redirects the fill call in doCreateBiomes to its own loop. It asks for the same biomes in vanilla's order.
         // The GPU's biomes (gpu.biomes) stood down for it, and the CPU's fill went past GA2's fill hook (mixin.biome.BiomeFillMixin)
         new Rule("zfastnoise", "org.codeberg.zenxarch.fastnoise.mixin.perf.biome.", "Replaced by GA2's GPU biomes and faster biome search."),
+        // its builds for 26.1 also have a surface builder of their own (1.0.40) and an ore vein rule of their own (1.1.1), both with
+        // vanilla's result
+        new Rule("zfastnoise", "org.codeberg.zenxarch.fastnoise.mixin.perf.surface.", "Replaced by GA2's compiled surface rules."),
+        new Rule("zfastnoise", "org.codeberg.zenxarch.fastnoise.mixin.perf.ore.", "Replaced by GA2's compiled terrain shape."),
         // Noisium (NoisiumForked): Noisium's generator mixin replaces the fill's section writes, and GA2's fill and GPU noise hooks
         // stood down for it. The results are vanilla's either way. Noisium's material rule, biome section fill and cell size caches
         // also give vanilla's results. All of Noisium's mixins go
         new Rule("noisium", "io.github.steveplays28.noisium.mixin.", "Replaced by GA2's faster terrain fill and GPU terrain."),
+        // GA2 does the same step itself (compat.yungscavebiomes.FrostedCaves)
+        new Rule("yungscavebiomes", YungsCaveBiomesMixins.AQUIFER,
+            "Replaced by GA2's own Frosted Caves water, so the faster underground water and lava keep running.", YungsCaveBiomesMixins::frostedReplaced),
         // ByePregen. Its Arena keeps a new chunk's blocks outside the palette GA2 writes to (see ByePregenMixins). The density columns and the
         // biome fill are parts of the Arena: ByePregen's own worldgen.arena.enabled = false turns them off as well
         Rule.always(ByePregenMixins.MOD_ID, ByePregenMixins.PACKAGE + "arena.",
@@ -162,6 +176,23 @@ public final class Takeover {
     /** Set once MixinSquared asks about any mixin. Without MixinSquared nothing is taken over. */
     private static volatile boolean consulted;
     private static volatile boolean consultChecked;
+
+    /**
+     * Whether GA2 takes {@code mixinClassName} over once its own version of the work is set up. The code that sets it up asks this at mod
+     * construction, so a rule's {@code when} does not count here. Mixin asks {@link #shouldCancel} only when the mixin's target class
+     * loads, often well into worldgen.
+     */
+    public static boolean willCancel(String mixinClassName) {
+        if (!enabled()) {
+            return false;
+        }
+        for (Rule rule : RULES) {
+            if (rule.names(mixinClassName)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /** Called by MixinSquared for every mixin of every config. */
     public static boolean shouldCancel(List<String> targets, String mixinClassName) {

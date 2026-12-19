@@ -4,6 +4,7 @@ import dev.denismasterherobrine.generatoraccelerator2.aquifer.AquiferFastPath;
 import dev.denismasterherobrine.generatoraccelerator2.aquifer.CellAir;
 import dev.denismasterherobrine.generatoraccelerator2.aquifer.LiquidRegions;
 import dev.denismasterherobrine.generatoraccelerator2.aquifer.Ga2Aquifer;
+import dev.denismasterherobrine.generatoraccelerator2.compat.yungscavebiomes.FrostedCaves;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.dfc.NoiseChunkAccessor;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.surface.XoroshiroFactoryAccessor;
 import it.unimi.dsi.fastutil.longs.Long2IntMap;
@@ -143,6 +144,11 @@ public abstract class NoiseBasedAquiferMixin implements Ga2Aquifer {
     @Unique private static final int GA2_AIR_MARGIN = 5;
 
     @Unique private int ga2$mode;
+    /** Each cell's Frosted Caves answer looked up ahead and the cell centres they were looked up at, or null to look up live (FrostedCaves). */
+    @Unique private byte[] ga2$frosted;
+    @Unique private long[] ga2$frostedAt;
+    /** Whether the Frosted Caves answers were decided (before the first status, FrostedCaves). */
+    @Unique private boolean ga2$frostedDecided;
     @Unique private int ga2$gridSizeY;
     /** Index offsets of the 12 candidate cells from the neighbourhood key, in vanilla's loop order. */
     @Unique private int[] ga2$offsets;
@@ -183,6 +189,11 @@ public abstract class NoiseBasedAquiferMixin implements Ga2Aquifer {
     @Unique private Aquifer.FluidStatus ga2$boxStatus;
     /** The status of the box {@link #ga2$box} remembers, when uniform. */
     @Unique private Aquifer.FluidStatus ga2$boxCachedStatus;
+    /**
+     * Only one block column is asked ({@link Ga2Aquifer#ga2$oneColumn}). Its blocks read few of a neighbourhood's 12 statuses, so the
+     * neighbourhood is not classified. A box of the column is decided instead, and computes the statuses of its own candidates.
+     */
+    @Unique private boolean ga2$oneColumn;
     /** Statuses computed by searches so far (see {@link #ga2$status}). */
     @Unique private int ga2$epoch;
     /** The barrier value holder of {@link #ga2$search}. The aquifer is used by one thread. */
@@ -242,6 +253,51 @@ public abstract class NoiseBasedAquiferMixin implements Ga2Aquifer {
             }
         }
         this.ga2$mode = mode;
+    }
+
+    /**
+     * Looks up every cell's Frosted Caves answer before the aquifer's first status (FrostedCaves). The aquifer is made with its
+     * NoiseChunk at the biome step, and the mod notes the biome registry on that NoiseChunk only at the step's end, so this waits for the
+     * fill. When an answer depends on the order of the lookups, the aquifer searches in vanilla's order instead.
+     */
+    @Unique
+    private void ga2$frostedDecide() {
+        this.ga2$frostedDecided = true;
+        if (!FrostedCaves.active() || this.ga2$mode == AquiferFastPath.OFF || this.ga2$mode == AquiferFastPath.SEARCH) {
+            return;
+        }
+        long[] at = new long[this.aquiferLocationCache.length];
+        byte[] bits = FrostedCaves.cells(this.noiseChunk, this.positionalRandomFactory, this.minGridX, this.minGridY, this.minGridZ, this.gridSizeX,
+            this.ga2$gridSizeY, this.gridSizeZ, at);
+        if (bits == null) {
+            this.ga2$mode = AquiferFastPath.SEARCH;
+        } else if (bits != FrostedCaves.NO_STEP) {
+            this.ga2$frosted = bits;
+            this.ga2$frostedAt = at;
+        }
+    }
+
+    /** YUNG's Cave Biomes' Frosted Caves water, where GA2 took its handler over: from the answer looked up ahead, or live. */
+    @Inject(method = "computeFluid", at = @At("RETURN"), cancellable = true)
+    private void ga2$frostedCaves(int x, int y, int z, CallbackInfoReturnable<Aquifer.FluidStatus> cir) {
+        if (!FrostedCaves.active()) {
+            return;
+        }
+        int known = -1;
+        byte[] bits = this.ga2$frosted;
+        if (bits != null) {
+            // vanilla's gridX, gridY, gridZ and getIndex
+            int gx = Math.floorDiv(x, 16) - this.minGridX, gy = Math.floorDiv(y, 12) - this.minGridY, gz = Math.floorDiv(z, 16) - this.minGridZ;
+            int i = (gy * this.gridSizeZ + gz) * this.gridSizeX + gx;
+            if (gx >= 0 && gx < this.gridSizeX && gz >= 0 && gz < this.gridSizeZ && i >= 0 && i < bits.length && this.ga2$frostedAt[i] == BlockPos.asLong(x, y, z)) {
+                known = bits[i];
+            }
+        }
+        Aquifer.FluidStatus status = cir.getReturnValue();
+        Aquifer.FluidStatus out = FrostedCaves.apply(this.noiseChunk, x, y, z, status, known);
+        if (out != status) {
+            cir.setReturnValue(out);
+        }
     }
 
     @Inject(method = "computeSubstance", at = @At("HEAD"), cancellable = true)
@@ -329,6 +385,9 @@ public abstract class NoiseBasedAquiferMixin implements Ga2Aquifer {
     /** The fast path at {@code x, y, z}. {@code context} is that position's, or null if the caller has none (made if needed). */
     @Unique
     private Object ga2$compute(DensityFunction.FunctionContext context, double density, int x, int y, int z) {
+        if (!this.ga2$frostedDecided) {
+            this.ga2$frostedDecide();
+        }
         if (density > 0.0) {
             if (AquiferFastPath.STATS) {
                 AquiferFastPath.SOLID.increment();
@@ -429,6 +488,12 @@ public abstract class NoiseBasedAquiferMixin implements Ga2Aquifer {
     }
 
     @Override
+    public void ga2$oneColumn() {
+        // statuses are computed in another order than vanilla's, which only this mode allows
+        this.ga2$oneColumn = this.ga2$mode == AquiferFastPath.CLASSIFY;
+    }
+
+    @Override
     public Aquifer.FluidPicker ga2$skyPicker() {
         // cellAir asks the picker before anything else. Below a liquid altitude it says no without asking it
         return this.ga2$mode != AquiferFastPath.OFF && !LiquidRegions.active() && CellAir.vanillaPicker(this.globalFluidPicker) ? this.globalFluidPicker : null;
@@ -436,6 +501,9 @@ public abstract class NoiseBasedAquiferMixin implements Ga2Aquifer {
 
     @Override
     public boolean ga2$cellAir(int x0, int y0, int z0, int w, int h) {
+        if (!this.ga2$frostedDecided) {
+            this.ga2$frostedDecide();
+        }
         if (this.ga2$mode == AquiferFastPath.OFF || !CellAir.noLava(this.globalFluidPicker, x0, y0, z0, w, h)) {
             return false;
         }
@@ -541,6 +609,9 @@ public abstract class NoiseBasedAquiferMixin implements Ga2Aquifer {
             nearest[o] = nx * nx + ny * ny + nz * nz;
             farthest[o] = fx * fx + fy * fy + fz * fz;
         }
+        if (this.ga2$oneColumn) {
+            return this.ga2$decideBox(key, x0, x1, y0, y1, z0, z1, true);
+        }
         int result = this.ga2$decideBox(key, x0, x1, y0, y1, z0, z1, false);
         if (result == GA2_BOX_SEARCH && AquiferFastPath.SITE_PAIRS && AquiferFastPath.PAIR_GATE.allows()) {
             // the cells that ended the first pass may never be among the three nearest after all
@@ -580,7 +651,10 @@ public abstract class NoiseBasedAquiferMixin implements Ga2Aquifer {
                 if (pairs && this.ga2$outranked(key, o, x0, x1, y0, y1, z0, z1)) {
                     continue;
                 }
-                return GA2_BOX_SEARCH;
+                if (!this.ga2$oneColumn) {
+                    return GA2_BOX_SEARCH;
+                }
+                status = this.getAquiferStatus(this.aquiferLocationCache[key + offsets[o]]);
             }
             FluidStatusAccessor acc = (FluidStatusAccessor) (Object) status;
             int level = acc.ga2$fluidLevel();
@@ -657,8 +731,11 @@ public abstract class NoiseBasedAquiferMixin implements Ga2Aquifer {
             return this.ga2$boxResult;
         }
         // the box, clipped to the neighbourhood: gx = (x - 5) >> 4, gy = floorDiv(y + 1, 12), gz = (z - 5) >> 4
-        int result = this.ga2$classifyBox(key, Math.max(bx << 2, gx * 16 + 5), Math.min((bx << 2) + 3, gx * 16 + 20),
-            Math.max(by << 2, gy * 12 - 1), Math.min((by << 2) + 3, gy * 12 + 10), Math.max(bz << 2, gz * 16 + 5), Math.min((bz << 2) + 3, gz * 16 + 20));
+        int y0 = Math.max(by << 2, gy * 12 - 1);
+        int y1 = Math.min((by << 2) + 3, gy * 12 + 10);
+        int result = this.ga2$oneColumn ? this.ga2$classifyBox(key, x, x, y0, y1, z, z)
+            : this.ga2$classifyBox(key, Math.max(bx << 2, gx * 16 + 5), Math.min((bx << 2) + 3, gx * 16 + 20),
+                y0, y1, Math.max(bz << 2, gz * 16 + 5), Math.min((bz << 2) + 3, gz * 16 + 20));
         this.ga2$boxKey = key;
         this.ga2$boxX = bx;
         this.ga2$boxY = by;
@@ -698,7 +775,7 @@ public abstract class NoiseBasedAquiferMixin implements Ga2Aquifer {
                 this.ga2$locate(index, gx + o / 6, gy - 1 + ((o >> 1) % 3), gz + (o & 1));
             }
         }
-        byte kind = this.ga2$mode == AquiferFastPath.CLASSIFY ? this.ga2$classify(key)
+        byte kind = this.ga2$oneColumn ? GA2_LOCATED : this.ga2$mode == AquiferFastPath.CLASSIFY ? this.ga2$classify(key)
             : this.ga2$mode == AquiferFastPath.COLUMNS ? this.ga2$classifyAhead(key) : GA2_LOCATED;
         this.ga2$kind[key] = kind;
         return kind;

@@ -1,6 +1,7 @@
 package dev.denismasterherobrine.generatoraccelerator2.compat;
 
 import dev.denismasterherobrine.generatoraccelerator2.compat.structurify.StructurifyMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.terrablender.TerraBlenderMixins;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -10,6 +11,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
@@ -63,7 +65,7 @@ public final class InspectionJournal {
     private static final ThreadLocal<ArrayDeque<String>> CURRENT = ThreadLocal.withInitial(ArrayDeque::new);
     private static final Map<String, Journal> JOURNALS = new ConcurrentHashMap<>();
     /** Classes whose record was repeated on this start. */
-    private static final java.util.Set<String> REPLAYED = ConcurrentHashMap.newKeySet();
+    private static final Set<String> REPLAYED = ConcurrentHashMap.newKeySet();
 
     private static final class Journal {
         final ByteArrayOutputStream bytes = new ByteArrayOutputStream(256);
@@ -384,7 +386,7 @@ public final class InspectionJournal {
                     }
                     case OP_TERRABLENDER_SEARCH -> {
                         boolean distanceSearch = in.readBoolean();
-                        ops.add(() -> dev.denismasterherobrine.generatoraccelerator2.compat.terrablender.TerraBlenderMixins.checked(distanceSearch));
+                        ops.add(() -> TerraBlenderMixins.checked(distanceSearch));
                     }
                     case OP_LOG -> {
                         String logger = in.readUTF();

@@ -15,16 +15,17 @@ import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemp
 
 /**
  * {@code StructureTemplate.filterBlocks} for jigsaw blocks. Jigsaw assembly calls it for every candidate piece and rotation,
- * and vanilla transforms each jigsaw block's position and rotates its state on every call. Consider a template with one
- * palette and settings that only rotate: no mirror, pivot at the origin, no bounding box, and no random of their own, so
- * picking the palette draws nothing. The transformed positions and rotated states then depend only on the palette and the
- * rotation. They are kept per palette and rotation, and each call only offsets the positions. The palette object is
+ * and vanilla transforms each jigsaw block's position and rotates its state on every call. Consider settings that only rotate:
+ * no mirror, pivot at the origin, no bounding box, and no random of their own. The transformed positions and rotated states
+ * then depend only on the palette and the rotation. The palette is the template's only one, or the one the settings pick by the
+ * position, which draws from no shared random. They are kept per palette and rotation, and each call only offsets the positions. The palette object is
  * replaced when a template is loaded again, which drops the cache along with it.
  */
 public final class JigsawBlocks {
     /** {@code -Dgeneratoraccelerator2.jigsawCache=false} runs vanilla's {@code filterBlocks} on every call. */
     public static final boolean ENABLED = !"false".equals(System.getProperty("generatoraccelerator2.jigsawCache"));
-    public static final LongAdder HITS = new LongAdder();
+    /** Lists handed out from the kept ones, and lists made to keep. */
+    public static final LongAdder HITS = new LongAdder(), MADE = new LongAdder();
 
     private JigsawBlocks() {}
 
@@ -48,8 +49,10 @@ public final class JigsawBlocks {
         if (r == null) {
             r = build(palette, rotation);
             slots[rotation.ordinal()] = r; // Immutable record. A racing thread builds an equal one.
+            MADE.increment();
+        } else {
+            HITS.increment();
         }
-        HITS.increment();
         int n = r.pos.length;
         ObjectArrayList<StructureTemplate.StructureBlockInfo> list = new ObjectArrayList<>(n);
         for (int i = 0; i < n; i++) {

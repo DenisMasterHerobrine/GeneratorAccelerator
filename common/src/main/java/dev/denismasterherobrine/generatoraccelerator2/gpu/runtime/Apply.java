@@ -162,7 +162,8 @@ public final class Apply {
      * cannot be written as the GPU packed it.
      */
     public static boolean surface(GpuWorldgen wg, ChunkAccess chunk, SurfaceBatches.Result r) {
-        if (!fits(wg, chunk)) {
+        // the surface's sections are written as the noise's are, without setBlockState
+        if (!fits(wg, chunk) || !SECTION_WRITES.allowed()) {
             return false;
         }
         var spec = wg.surfaceSpec;

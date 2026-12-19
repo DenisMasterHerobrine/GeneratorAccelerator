@@ -5,10 +5,13 @@ import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.Ga2RandomState
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.ProgramSet;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.IntSupplier;
 import javax.annotation.Nullable;
 import net.minecraft.world.level.LevelHeightAccessor;
+import net.minecraft.world.level.levelgen.Aquifer;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
+import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.RandomState;
 
 /**
@@ -96,6 +99,23 @@ public final class HeightProbes {
             return e.height;
         }
         return Integer.MIN_VALUE;
+    }
+
+    /**
+     * The height computed by {@link HeightWalk}, or {@link Integer#MIN_VALUE} when vanilla must compute it. Asked after {@link #lookup}
+     * found nothing. {@code vanilla} computes the same height vanilla's way, for a comparison.
+     */
+    public static int walk(NoiseBasedChunkGenerator generator, int x, int z, Heightmap.Types type, LevelHeightAccessor level, RandomState random,
+                           Aquifer.FluidPicker picker, IntSupplier vanilla) {
+        // the table exists under the conditions the walk needs: vanilla's generator, its methods unchanged, every function compiled
+        if (!HeightWalk.on() || table(generator, random, level, true) == null) {
+            return Integer.MIN_VALUE;
+        }
+        NoiseGeneratorSettings settings = generator.generatorSettings().value();
+        int height = HeightWalk.height(settings, settings.noiseSettings().clampToHeightAccessor(level), picker, random, x, z, type.isOpaque(), level.getMinBuildHeight());
+        height = HeightWalk.checked(height, x, z, vanilla);
+        remember(generator, x, z, type, level, random, height);
+        return height;
     }
 
     public static void remember(NoiseBasedChunkGenerator generator, int x, int z, Heightmap.Types type, LevelHeightAccessor level, RandomState random, int height) {

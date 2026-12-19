@@ -1,0 +1,15 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.denismasterherobrine.generatoraccelerator2.compat.bettercaves.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "plugin": "dev.denismasterherobrine.generatoraccelerator2.compat.CompatMixinPlugin",
+  "mixins": [
+    "GpuAquiferMixin",
+    "LiquidRegionsMixin",
+    "MasterControllerMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

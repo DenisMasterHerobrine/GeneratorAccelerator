@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.BiFunction;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
@@ -57,6 +58,17 @@ public final class CarverRunner {
      */
     public static volatile BiFunction<NoiseBasedChunkGenerator, SurfaceRules.RuleSource,
         SurfaceRules.RuleSource> surfaceRuleModifier;
+
+    /** Blocks another mod keeps from the carvers in one chunk, by their position in the chunk. */
+    public interface KeptBlocks {
+        boolean keeps(int x, int y, int z);
+    }
+
+    /**
+     * The kept blocks of the chunk the calling thread carves (Moog's Structure Lib's structures). The supplier answers null for a
+     * chunk without any. Null when no mod keeps blocks.
+     */
+    public static volatile Supplier<KeptBlocks> keptBlocks;
 
     /** The surface rule vanilla's {@code applyCarvers} builds its carving context from, other mods' modifier included. */
     static SurfaceRules.RuleSource surfaceRule(NoiseBasedChunkGenerator generator) {
@@ -131,9 +143,18 @@ public final class CarverRunner {
         return pos -> SearchTies.tied(() -> biomes.getBiome(pos));
     }
 
-    /** @return false when vanilla must carve this chunk */
+    /** The blocks another mod keeps from the carvers in the chunk this thread carves, or null. */
+    public static KeptBlocks kept() {
+        Supplier<KeptBlocks> source = keptBlocks;
+        return source == null ? null : source.get();
+    }
+
+    /**
+     * @param kept {@link #kept()}, read before anything else carves on this thread. A carve inside this one forgets it.
+     * @return false when vanilla must carve this chunk
+     */
     public static boolean apply(NoiseBasedChunkGenerator generator, ChunkLookup region, RegistryAccess registries, long seed, RandomState randomState,
-                                BiomeManager levelBiomes, ChunkAccess chunk, GenerationStep.Carving step) {
+                                BiomeManager levelBiomes, ChunkAccess chunk, GenerationStep.Carving step, KeptBlocks kept) {
         // a chunk the GPU filled carves with the GPU's aquifer cells and no NoiseChunk. The carving context's top material reads the
         // GPU's surface levels.
         GpuTerrain terrain = GpuTerrain.of(chunk);
@@ -155,7 +176,7 @@ public final class CarverRunner {
         CarvingContext context = new CarvingContext(generator, registries, chunk.getHeightAccessorForGeneration(), noiseChunk, randomState,
             surfaceRule(generator));
         CarvingMask mask = ((ProtoChunk) chunk).getOrCreateCarvingMask(step);
-        Carving carving = new Carving(context, chunk, blocks, biomes::getBiome, aquifer, mask);
+        Carving carving = new Carving(context, chunk, blocks, biomes::getBiome, aquifer, mask, kept);
         // the start check's random, reseeded for every source chunk and carver
         FastLegacyRandom start = new FastLegacyRandom(0L);
         blocks.lock();

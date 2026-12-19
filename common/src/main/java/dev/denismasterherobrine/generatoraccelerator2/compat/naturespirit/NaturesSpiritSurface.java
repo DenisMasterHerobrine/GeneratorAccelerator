@@ -24,12 +24,15 @@ public final class NaturesSpiritSurface {
     private NaturesSpiritSurface() {}
 
     public static void register() {
-        ColumnHooks.register(NaturesSpiritMixins.SURFACE, NaturesSpiritSurface::hooks);
         // The pillars go up only in five biomes. A chunk whose biome window holds none of them gets the GPU's surface, where the
         // handler would change nothing. The others build it on the CPU, with the pillars.
-        SurfaceSpec.declareStepWriter(NaturesSpiritMixins.SURFACE, Set.of(biome("sugi_forest"), biome("blooming_sugi_forest"),
-            biome("stratified_desert"), biome("lively_dunes"), biome("blooming_dunes")));
-        CompatAdapters.register(HookTargets.GPU_SURFACE, NaturesSpiritMixins.SURFACE, () -> true);
+        Set<ResourceKey<Biome>> pillars = Set.of(biome("sugi_forest"), biome("blooming_sugi_forest"), biome("stratified_desert"),
+            biome("lively_dunes"), biome("blooming_dunes"));
+        for (String mixin : List.of(NaturesSpiritMixins.SURFACE, NaturesSpiritMixins.SURFACE_RENAMED)) {
+            ColumnHooks.register(mixin, NaturesSpiritSurface::hooks);
+            SurfaceSpec.declareStepWriter(mixin, pillars);
+            CompatAdapters.register(HookTargets.GPU_SURFACE, mixin, () -> true);
+        }
     }
 
     private static ResourceKey<Biome> biome(String path) {

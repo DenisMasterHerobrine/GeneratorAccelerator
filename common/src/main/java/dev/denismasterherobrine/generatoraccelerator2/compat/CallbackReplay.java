@@ -43,7 +43,15 @@ public final class CallbackReplay {
     /** A place where a fast path calls the callbacks: the hook, the method's Mojang name and the points it calls. */
     record Site(String hook, String method, Set<Point> points) {}
 
+    /** Hook keys of the sites: the names their inspection records under. */
+    public static final String POI_SKIP = HookTargets.STATE_POI_SKIP;
+    public static final String TREES = "trees";
+
     private static final List<Site> SITES = List.of(
+        // the POI skip leaves the whole method out where it would do nothing (state.PoiStates)
+        new Site(POI_SKIP, "onBlockStateChange", Set.of(Point.HEAD, Point.RETURN)),
+        // the tree transcription does doPlace's work in place (features.tree.TreeFast)
+        new Site(TREES, "doPlace", Set.of(Point.HEAD)),
         // the GPU's biome fill does doCreateBiomes' work (gpu.GpuSteps): YUNG's Cave Biomes notes the chunk's biome source at its return
         new Site(HookTargets.GPU_BIOMES, "doCreateBiomes", Set.of(Point.RETURN)));
 
@@ -72,6 +80,10 @@ public final class CallbackReplay {
         }
         List<MergedMethods.Change> rest = new ArrayList<>();
         for (Map.Entry<String, List<MergedMethods.Change>> e : byMixin.entrySet()) {
+            if (handledElsewhere(hook, e.getKey(), e.getValue())) {
+                rest.addAll(e.getValue());
+                continue;
+            }
             List<Callback> callbacks = new ArrayList<>();
             List<String> sitesOf = new ArrayList<>();
             for (MergedMethods.Change c : e.getValue()) {
@@ -102,6 +114,13 @@ public final class CallbackReplay {
             InspectionJournal.info(LOGGER, "hook '{}' shared with {} -> kept, its callbacks run where vanilla runs them", hook, e.getKey());
         }
         return rest;
+    }
+
+    /** Whether GA2 already handles the mixin's changes in its own way, which costs less per block than a call ({@link KnownMixins}). */
+    private static boolean handledElsewhere(String hook, String mixin, List<MergedMethods.Change> changes) {
+        List<String> merged = changes.stream().map(c -> c.method().substring(0, c.method().indexOf('('))).toList();
+        // the feature hooks' entries have a key of their own
+        return KnownMixins.find(hook, mixin, merged) != null || KnownMixins.find(FeatureTargets.compatKey(hook), mixin, merged) != null;
     }
 
     /** Records a callback a fast path calls (also when a class cache repeats an inspection, see {@link InspectionJournal}). */

@@ -17,6 +17,9 @@ public interface SurfaceSystemAccessor {
     @Accessor("defaultBlock")
     BlockState ga2$defaultBlock();
 
+    @Accessor("seaLevel")
+    int ga2$seaLevel();
+
     @Accessor("surfaceNoise")
     NormalNoise ga2$surfaceNoise();
 

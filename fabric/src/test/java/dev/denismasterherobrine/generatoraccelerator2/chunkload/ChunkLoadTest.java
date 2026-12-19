@@ -223,6 +223,8 @@ class ChunkLoadTest {
         try (PoiManager first = new PoiManager(info, dir, DataFixers.getDataFixer(), false, access, errors, heights)) {
             first.add(bed, home);
             first.flush(pos);
+            // Vanilla's IO worker skips a store it has not started when the storage closes.
+            ((SectionStorageAccessor) first).ga2$simpleRegionStorage().synchronize(true).join();
         }
         try (PoiManager second = new PoiManager(info, dir, DataFixers.getDataFixer(), false, access, errors, heights)) {
             CompoundTag chunkTag = new CompoundTag();

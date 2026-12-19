@@ -90,6 +90,9 @@ test {
         jvmArgs "-XX:StartFlightRecording=filename=${System.getProperty('ga2.jfr')},settings=profile,method-profiling=max,allocation-profiling=maximum", '-XX:FlightRecorderOptions:stackdepth=256'
     }
     maxHeapSize = '4G'
+    // the test classes spread over several test JVMs, each with its own game, so each JVM keeps its own global state.
+    // -Pga2.testForks=1 runs them all in one JVM
+    maxParallelForks = (project.findProperty('ga2.testForks') ?: Math.max(1, Math.min(4, Runtime.runtime.availableProcessors().intdiv(4)))) as int
     // tests seed the JDK's shared shuffle random (Collections.r), which vanilla's beehive decorator draws from
     jvmArgs '--add-opens', 'java.base/java.util=ALL-UNNAMED'
     testLogging { events 'passed', 'skipped', 'failed'; exceptionFormat 'full'; showStandardStreams = true }

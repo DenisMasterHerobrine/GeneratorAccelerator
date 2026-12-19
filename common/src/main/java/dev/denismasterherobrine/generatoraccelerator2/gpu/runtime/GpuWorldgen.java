@@ -5,6 +5,7 @@ import dev.denismasterherobrine.generatoraccelerator2.beardifier.EnhancedBeard;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
 import dev.denismasterherobrine.generatoraccelerator2.compat.MixinTargets;
 import dev.denismasterherobrine.generatoraccelerator2.compat.gtceu.GtceuVeins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.blueprint.BlueprintBiomes;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lithostitched.LithostitchedGpuBiomes;
 import dev.denismasterherobrine.generatoraccelerator2.compat.terrablender.TerraBlenderBiomes;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.GridTests;
@@ -941,21 +942,20 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         if (!hand && testHand) {
             return "the test hands the GPU's answers to the CPU's lookups";
         }
-        BiomeSource outer = source;
         BiomeSource injector = null;
-        if (LithostitchedGpuBiomes.isInjector(source)) {
+        if (hand) {
+            source = innermost(source);
+        } else if (LithostitchedGpuBiomes.isInjector(source)) {
             // Lithostitched's injectors run on the CPU after the GPU's search, with the GPU's climate points
             MultiNoiseBiomeSource base = LithostitchedGpuBiomes.base(source);
             if (base == null) {
                 return "Lithostitched's biome injectors over a biome source other than vanilla's multi-noise source";
             }
-            if (!hand) {
-                Holder<Biome> any = base.possibleBiomes().iterator().next();
-                if (!LithostitchedGpuBiomes.takesHandedLookups(source, randomState.sampler(), any)) {
-                    return "Lithostitched's biome injectors: GA2's hooks into this Lithostitched version did not apply";
-                }
-                injector = source;
+            Holder<Biome> any = base.possibleBiomes().iterator().next();
+            if (!LithostitchedGpuBiomes.takesHandedLookups(source, randomState.sampler(), any)) {
+                return "Lithostitched's biome injectors: GA2's hooks into this Lithostitched version did not apply";
             }
+            injector = source;
             source = base;
         }
         if (source == null || source.getClass() != MultiNoiseBiomeSource.class) {
@@ -1077,6 +1077,22 @@ public final class GpuWorldgen implements GpuDevice.Pump {
         this.treeRoots = roots;
         this.leaves = ls;
         return null;
+    }
+
+    /**
+     * The source inside Blueprint's slices and Lithostitched's injectors, whichever wraps the other. Its lookups take the GPU's
+     * answers. What the two do around them, the slices' own lookups and the injectors, runs on the CPU as it is.
+     */
+    private static BiomeSource innermost(BiomeSource source) {
+        BiomeSource inner = source;
+        while (inner != null) {
+            BiomeSource next = LithostitchedGpuBiomes.isInjector(inner) ? LithostitchedGpuBiomes.wrapped(inner) : BlueprintBiomes.wrapped(inner);
+            if (next == null) {
+                break;
+            }
+            inner = next;
+        }
+        return inner;
     }
 
     private static long[] seeds(PositionalRandomFactory f) {

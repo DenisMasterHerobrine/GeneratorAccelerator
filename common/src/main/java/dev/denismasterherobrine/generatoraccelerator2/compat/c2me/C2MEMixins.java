@@ -9,8 +9,9 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * C2ME mixins that GA2 handles ({@link KnownMixins}). They are chunk-system changes to hooked methods. GA2's hooks compose with them and stay on. C2ME mixins on code that GA2
- * replaces are cancelled instead ({@code compat.Takeover}). Contains no Minecraft types, because the mixin plugin reads it.
+ * C2ME mixins that GA2 handles ({@link KnownMixins}). They are chunk-system changes to hooked methods. GA2's hooks compose with them
+ * and stay on. C2ME mixins on code that GA2 replaces are cancelled instead ({@code compat.Takeover}). Contains no
+ * Minecraft types, because the mixin plugin reads it.
  */
 public final class C2MEMixins {
     private C2MEMixins() {}

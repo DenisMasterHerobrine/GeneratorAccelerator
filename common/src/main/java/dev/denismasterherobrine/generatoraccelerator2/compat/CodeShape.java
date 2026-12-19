@@ -10,6 +10,9 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.objectweb.asm.Handle;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FieldInsnNode;
@@ -49,14 +52,17 @@ public final class CodeShape {
         }
     }
 
-    /** The method {@code name} (with {@code desc}, or the only one of that name when desc is null), or null. */
+    /**
+     * The method {@code name} (with {@code desc}, or the only one of that name when desc is null), or null. Both are the mod's own
+     * or Mojang's, whatever names the game runs under: a mod's override of a vanilla method has the game's name there.
+     */
     public static MethodNode method(ClassNode node, String name, String desc) {
         if (node == null) {
             return null;
         }
         MethodNode found = null;
         for (MethodNode m : node.methods) {
-            if (m.name.equals(name) && (desc == null || m.desc.equals(desc))) {
+            if (named(m, name) && (desc == null || m.desc.equals(desc) || Names.mojangDesc(m.desc).equals(desc))) {
                 if (found != null) {
                     return null;
                 }
@@ -85,7 +91,11 @@ public final class CodeShape {
 
     /** True when the class declares a method of that name, its own or Mojang's (any descriptor). */
     public static boolean declares(ClassNode node, String name) {
-        return node != null && node.methods.stream().anyMatch(m -> m.name.equals(name) || Names.mojangMethod(m.name).equals(name));
+        return node != null && node.methods.stream().anyMatch(m -> named(m, name));
+    }
+
+    private static boolean named(MethodNode m, String name) {
+        return m.name.equals(name) || Names.mojangMethod(m.name).equals(name);
     }
 
     /** A method that a fast path relies on, with the fingerprints of the versions that were reviewed. */
@@ -101,6 +111,18 @@ public final class CodeShape {
             }
         }
         return null;
+    }
+
+    /** A class, method type or method handle constant with Minecraft's names turned into Mojang's. Other constants as they are. */
+    private static Object mojang(Object constant) {
+        if (constant instanceof Type t) {
+            return Type.getType(Names.mojangDesc(t.getDescriptor()));
+        }
+        if (constant instanceof Handle h) {
+            return new Handle(h.getTag(), Names.mojangClass(h.getOwner()), h.getTag() <= Opcodes.H_PUTSTATIC ? Names.mojangField(h.getName()) : Names.mojangMethod(h.getName()),
+                Names.mojangDesc(h.getDesc()), h.isInterface());
+        }
+        return constant;
     }
 
     /** The method's fingerprint: 16 hex digits of a SHA-256 over its instructions and handlers. "missing" for null. */
@@ -130,10 +152,11 @@ public final class CodeShape {
                 case TypeInsnNode n -> b.append(' ').append(n.desc.startsWith("[") ? Names.mojangDesc(n.desc) : Names.mojangClass(n.desc));
                 case VarInsnNode n -> b.append(' ').append(n.var);
                 case IntInsnNode n -> b.append(' ').append(n.operand);
-                case LdcInsnNode n -> b.append(' ').append(n.cst.getClass().getSimpleName()).append(' ').append(n.cst);
+                case LdcInsnNode n -> b.append(' ').append(n.cst.getClass().getSimpleName()).append(' ').append(mojang(n.cst));
                 case IincInsnNode n -> b.append(' ').append(n.var).append(',').append(n.incr);
                 case JumpInsnNode n -> b.append(" @").append(at.get(n.label));
-                case InvokeDynamicInsnNode n -> b.append(' ').append(n.name).append(n.desc).append(' ').append(n.bsm).append(Arrays.deepToString(n.bsmArgs));
+                case InvokeDynamicInsnNode n -> b.append(' ').append(Names.mojangMethod(n.name)).append(Names.mojangDesc(n.desc)).append(' ').append(mojang(n.bsm))
+                    .append(Arrays.stream(n.bsmArgs).map(CodeShape::mojang).toList());
                 case TableSwitchInsnNode n -> {
                     b.append(' ').append(n.min).append(',').append(n.max).append(" @").append(at.get(n.dflt));
                     n.labels.forEach(l -> b.append(',').append(at.get(l)));
@@ -152,7 +175,7 @@ public final class CodeShape {
         }
         if (m.tryCatchBlocks != null) {
             for (TryCatchBlockNode t : m.tryCatchBlocks) {
-                b.append('T').append(at.get(t.start)).append(',').append(at.get(t.end)).append(',').append(at.get(t.handler)).append(',').append(t.type).append(';');
+                b.append('T').append(at.get(t.start)).append(',').append(at.get(t.end)).append(',').append(at.get(t.handler)).append(',').append(Names.mojangClass(t.type)).append(';');
             }
         }
         try {

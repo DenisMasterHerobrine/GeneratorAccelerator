@@ -2,8 +2,10 @@ package dev.denismasterherobrine.generatoraccelerator2.compat.spectrum;
 
 import dev.denismasterherobrine.generatoraccelerator2.compat.CompatAdapters;
 import dev.denismasterherobrine.generatoraccelerator2.compat.FeatureTargets;
+import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
 import dev.denismasterherobrine.generatoraccelerator2.compat.KnownMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.pastel.PastelGeodes;
+import dev.denismasterherobrine.generatoraccelerator2.state.PoiStates;
 import java.util.List;
 import java.util.Set;
 
@@ -19,12 +21,27 @@ public final class SpectrumMixins {
      */
     public static final String GEODE_ORES = "de.dafuqs.spectrum.mixin.GeodesGenerateWithGemstoneOresMixin";
 
+    /**
+     * At the head of {@code ServerLevel.onBlockStateChange}: a game event for the changed block ({@code emitBlockChangedEvent}). A game
+     * event reaches its listeners through {@code getChunkNow}, which has no chunk for worldgen's threads, so nothing happens there. On the
+     * server thread GA2 keeps the call. The mixin's other handlers change entity spawns, sleeping and the time of day.
+     */
+    public static final String SERVER_LEVEL = "de.dafuqs.spectrum.mixin.ServerWorldMixin";
+
     public static final List<KnownMixins.Entry> ENTRIES = List.of(
+        new KnownMixins.Entry(MOD_ID, HookTargets.STATE_POI_SKIP, SERVER_LEVEL,
+            Set.of("emitBlockChangedEvent", "emitSpawnEntityEvent", "sleepThroughDay", "applyWakeupEffects"),
+            "Spectrum's block-change events still fire on the main thread. GA2 skips them on generation threads, where they reach nothing."),
         new KnownMixins.Entry(MOD_ID, FeatureTargets.compatKey("geode"), GEODE_ORES, Set.of("generate"),
             "Spectrum's gemstone ores around geodes still generate. GA2's faster geodes place them at the same point vanilla does."));
 
     public static void register() {
         CompatAdapters.register(FeatureTargets.compatKey("geode"), GEODE_ORES,
             PastelGeodes::bindTail);
+        // Spectrum's block change event acts on the server thread only. There, the POI skip then keeps the call.
+        CompatAdapters.register(HookTargets.STATE_POI_SKIP, SERVER_LEVEL, () -> {
+            PoiStates.keepOnServerThread();
+            return true;
+        });
     }
 }

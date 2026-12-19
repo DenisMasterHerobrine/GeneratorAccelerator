@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.denismasterherobrine.generatoraccelerator2.compat.byepregen.ByePregenMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.yungscavebiomes.YungsCaveBiomesMixins;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -37,6 +38,13 @@ class TakeoverTest {
             "server.tick.compat.sable.SableNaturalSpawnerMixin", "worldgen.feature.ChunkStatusTasksDebugDisableFeaturesMixin")) {
             assertFalse(Takeover.cancels(BP + mixin, true), mixin);
         }
+    }
+
+    /** GA2 asks willCancel before it sets its own step up, and the mod's handler goes only after that (FrostedCaves). */
+    @Test
+    void frostedCavesWaitsForGa2sOwnStep() {
+        assertTrue(Takeover.willCancel(YungsCaveBiomesMixins.AQUIFER));
+        assertFalse(Takeover.cancels(YungsCaveBiomesMixins.AQUIFER, true));
     }
 
     @Test

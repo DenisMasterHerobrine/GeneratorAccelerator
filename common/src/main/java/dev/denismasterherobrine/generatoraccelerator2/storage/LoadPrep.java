@@ -129,7 +129,8 @@ public final class LoadPrep {
 
     /** On the worker pool, with the chunk's upgraded tag before the server thread reads it. */
     public static void prepare(ServerLevel level, ChunkPos pos, CompoundTag chunk) {
-        prepare(level, level.registryAccess().registryOrThrow(Registries.BIOME), pos, chunk, !UNCHANGED.allowed());
+        // a chunk another mod's known read edit would change is prepared the checked way (LoadTagEdits)
+        prepare(level, level.registryAccess().registryOrThrow(Registries.BIOME), pos, chunk, !UNCHANGED.allowed() || LoadTagEdits.any(chunk));
     }
 
     /**

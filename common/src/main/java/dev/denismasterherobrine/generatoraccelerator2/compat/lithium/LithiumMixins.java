@@ -32,7 +32,7 @@ public final class LithiumMixins {
      * computes the height-adjusted temperature itself, and it stays exact because the values match.
      */
     public static final String TEMPERATURE = "net.caffeinemc.mods.lithium.mixin.world.temperature_cache.BiomeMixin";
-    private static final Set<String> GET_TEMPERATURE = Set.of(KnownMixins.overwrite("getTemperature"), KnownMixins.overwrite("method_21740"));
+    public static final Set<String> GET_TEMPERATURE = Set.of(KnownMixins.overwrite("getTemperature"), KnownMixins.overwrite("method_21740"));
 
     /**
      * Lithium's {@code world.chunk_ticking.spread_ice}: redirects in {@code Biome.shouldFreeze} that read the fluid once. GA2's snow
@@ -93,6 +93,13 @@ public final class LithiumMixins {
      */
     public static final String SHAPE_UPDATES = "net.caffeinemc.mods.lithium.mixin.block.hopper.BlockBehaviourMixin";
 
+    /**
+     * Lithium's {@code world.tick_scheduler}: a chunk's scheduled ticks in its own sorted queues, saved in the order {@code getAll}
+     * gives. GA2's save preparation reads the ticks through {@code getAll} then (storage.SavePrep).
+     */
+    public static final String TICK_SCHEDULER = "net.caffeinemc.mods.lithium.mixin.world.tick_scheduler.LevelChunkTicksMixin";
+    private static final Set<String> SAVE = Set.of(KnownMixins.overwrite("save"), KnownMixins.overwrite("method_39365"));
+
     /** The signature GA2's section write calls Lithium's counter callback with (Mojang names). */
     private static final String TRACKER_DESC = "(IIILnet/minecraft/world/level/block/state/BlockState;ZLorg/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable;"
         + "Lnet/minecraft/world/level/block/state/BlockState;)V";
@@ -117,6 +124,7 @@ public final class LithiumMixins {
     private static final String EMPTY = "Fluid emptiness is cached by GA2 instead of Lithium. The answers are the same.";
     private static final String SHAPES = "Full block shapes are cached by GA2 instead of Lithium. The answers are the same.";
     private static final String FLOW = "Lithium's faster fluid flow still works. GA2 only leaves alone water and lava that cannot flow anywhere.";
+    private static final String TICKS = "Lithium's tick scheduler still works. GA2 encodes the scheduled ticks ahead in the order Lithium saves them.";
     private static final String HOPPERS = "Lithium's faster hoppers still work. GA2 only skips block updates in new terrain, before any hopper runs.";
     private static final String LOCKS = "Lithium's lock-free block containers still work. GA2 prepares chunk packets from one thread per container.";
 
@@ -136,7 +144,8 @@ public final class LithiumMixins {
         new KnownMixins.Entry(MOD_ID, FeatureTargets.compatKey("treeLeaves"), SHAPE_UPDATES, Set.of("notifyOnShapeUpdate"), HOPPERS),
         new KnownMixins.Entry(MOD_ID, HookTargets.POST_PROCESS_SHAPES, SHAPE_UPDATES, Set.of("notifyOnShapeUpdate"), HOPPERS),
         new KnownMixins.Entry(MOD_ID, HookTargets.NOISE_SECTION_WRITES, BLOCK_TRACKING, Set.of("updateFlagCounters"), COUNTERS),
-        new KnownMixins.Entry(MOD_ID, HookTargets.SECTION_WRITE, BLOCK_TRACKING, Set.of("updateFlagCounters"), TRACKING));
+        new KnownMixins.Entry(MOD_ID, HookTargets.SECTION_WRITE, BLOCK_TRACKING, Set.of("updateFlagCounters"), TRACKING),
+        new KnownMixins.Entry(MOD_ID, HookTargets.STORAGE_SAVE_PREP_TICKS, TICK_SCHEDULER, SAVE, TICKS));
 
     /**
      * GA2's writer makes the same call that Lithium's redirect makes, and the other answers are the same as GA2's. The noise fill needs

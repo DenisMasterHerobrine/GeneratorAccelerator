@@ -52,4 +52,10 @@ public interface Ga2Aquifer {
      */
     @Nullable
     Aquifer.FluidPicker ga2$skyPicker();
+
+    /**
+     * Only blocks of one column will be asked from this aquifer ({@code structure.HeightWalk}). Its fluid statuses are then computed when a
+     * block of the column can read them. Called before the first block.
+     */
+    void ga2$oneColumn();
 }

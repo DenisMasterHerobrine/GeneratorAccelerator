@@ -3,6 +3,7 @@ package dev.denismasterherobrine.generatoraccelerator2.compat.modernfix;
 import dev.denismasterherobrine.generatoraccelerator2.compat.FeatureTargets;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
 import dev.denismasterherobrine.generatoraccelerator2.compat.KnownMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.lithium.LithiumMixins;
 import java.util.List;
 import java.util.Set;
 
@@ -17,6 +18,9 @@ public final class ModernFixMixins {
      * vanilla's computation for the same placement, biome source and ring seed, which form ModernFix's cache key. Either way
      * the positions are vanilla's. The ring bound depends only on the placement's distance and vanilla's geometry, so the
      * bound holds. Nothing to set up.
+     *
+     * <p>ModernFix before 5.27 splits the cache into two callbacks: one at the head answers with the positions the level saved,
+     * one at the return saves vanilla's computed positions ({@code useCachedDataIfAvailable}, {@code saveCachedData}).
      */
     public static final String STRONGHOLD_CACHE = "org.embeddedt.modernfix.common.mixin.perf.cache_strongholds.ChunkGeneratorMixin";
 
@@ -53,12 +57,13 @@ public final class ModernFixMixins {
     private static final String DEADLOCK = "ModernFix's chunk deadlock fix still works. It acts on the server thread, and GA2 only hands ready chunks to other threads.";
 
     public static final List<KnownMixins.Entry> ENTRIES = List.of(
-        new KnownMixins.Entry(MOD_ID, FeatureTargets.compatKey("climate"), BIOME_TEMPERATURE, Set.of(KnownMixins.overwrite("getTemperature")),
+        new KnownMixins.Entry(MOD_ID, FeatureTargets.compatKey("climate"), BIOME_TEMPERATURE, LithiumMixins.GET_TEMPERATURE,
             "ModernFix's biome temperature change still works. It gives the same values, so GA2 still skips freezing and snow only where it is too warm."),
         new KnownMixins.Entry(MOD_ID, HookTargets.CHUNK_PRESENT_OFF_THREAD, CHUNK_DEADLOCK, Set.of("checkCurrentlyLoading"), DEADLOCK),
         new KnownMixins.Entry(MOD_ID, HookTargets.CHUNK_PRESENT_OFF_THREAD, CHUNK_DEADLOCK_FORGE, Set.of("checkCurrentlyLoading"), DEADLOCK),
-        new KnownMixins.Entry(MOD_ID, HookTargets.STRUCTURE_RING_BOUND, STRONGHOLD_CACHE, Set.of("cacheRingPositions", "useDedicatedService"),
+        new KnownMixins.Entry(MOD_ID, HookTargets.STRUCTURE_RING_BOUND, STRONGHOLD_CACHE,
+            Set.of("cacheRingPositions", "useDedicatedService", "useCachedDataIfAvailable", "saveCachedData"),
             "ModernFix's stronghold cache still works. Stronghold positions stay the same as in vanilla."),
-        new KnownMixins.Entry(MOD_ID, HookTargets.GPU_SURFACE, BIOME_TEMPERATURE, Set.of(KnownMixins.overwrite("getTemperature")),
+        new KnownMixins.Entry(MOD_ID, HookTargets.GPU_SURFACE, BIOME_TEMPERATURE, LithiumMixins.GET_TEMPERATURE,
             "ModernFix's biome temperature change still works. It gives the same values, so GA2's GPU surface stays exact."));
 }

@@ -1,5 +1,6 @@
 package dev.denismasterherobrine.generatoraccelerator2.chunkio;
 
+import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lithium.LithiumSections;
 import java.util.EnumSet;
 import net.minecraft.core.BlockPos;
@@ -30,6 +31,7 @@ import net.minecraft.world.level.levelgen.Heightmap;
 public final class ChunkBlocks {
     private static final BlockState AIR = Blocks.AIR.defaultBlockState();
     private static final BlockState VOID_AIR = Blocks.VOID_AIR.defaultBlockState();
+    private static final HookTargets.Hook SECTION_WRITES = HookTargets.hook(HookTargets.NOISE_SECTION_WRITES);
     private static final ThreadLocal<int[]> REWRITE_IDS = ThreadLocal.withInitial(() -> new int[4096]);
     private static final ThreadLocal<int[]> REWRITE_TARGETS = ThreadLocal.withInitial(() -> new int[16]);
 
@@ -181,11 +183,20 @@ public final class ChunkBlocks {
     }
 
     /**
+     * Whether a section's storage may be written without {@code setBlockState}. Another mod's change to that method keeps every write
+     * going through it ({@link HookTargets#NOISE_SECTION_WRITES}).
+     */
+    public static boolean directWrites() {
+        return SECTION_WRITES.allowed();
+    }
+
+    /**
      * {@link #set} for a state the caller knows is already at that position. The palette and the
-     * section counters cannot change. Only the all-air shortcut and the heightmap updates remain.
+     * section counters cannot change. Only the all-air shortcut and the heightmap updates remain. Where another mod changes
+     * section writes, the state is written through {@link #set} ({@link #directWrites}).
      */
     public void setSame(int lx, int y, int lz, BlockState state) {
-        if (!fast) {
+        if (!fast || !directWrites()) {
             set(lx, y, lz, state);
             return;
         }
@@ -209,7 +220,7 @@ public final class ChunkBlocks {
      * target must affect the section counters as {@code from} does and have no fluid. Every heightmap
      * update must be a no-op, i.e. the blocks lie at least two below each column's heightmap top. The
      * palette may end up ordered differently from per-block writes. The block states are the same, and
-     * saving re-derives the palette from them.
+     * saving re-derives the palette from them. The caller also checks {@link #directWrites}.
      */
     public void rewriteSection(int sectionMinY, BlockState from, BlockState[] targets) {
         LevelChunkSection section = sections[(sectionMinY >> 4) - minSection];

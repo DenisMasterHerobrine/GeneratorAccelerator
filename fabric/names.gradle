@@ -130,6 +130,9 @@ def generateNames = tasks.register('generateGa2Names') {
                 }
             }
         }
+        // Classes only other mods' fingerprinted methods refer to (compat.CodeShape, Moog's processors). Without them such a method
+        // has another fingerprint under runtime names.
+        wanted.addAll(['SpawnerBlock', 'TrialSpawnerBlock', 'VaultBlock'].collect { 'net/minecraft/world/level/block/' + it })
         wanted.retainAll(namedToInter.keySet())
 
         // their supertypes, read from the Mojang-named game jar

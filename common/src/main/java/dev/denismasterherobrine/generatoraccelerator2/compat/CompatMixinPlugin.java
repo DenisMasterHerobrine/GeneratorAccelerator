@@ -1,6 +1,7 @@
 package dev.denismasterherobrine.generatoraccelerator2.compat;
 
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
+import dev.denismasterherobrine.generatoraccelerator2.compat.bettercaves.BetterCavesMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.biomeswevegone.BiomesWeveGoneMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lithostitched.LithostitchedMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lootr.LootrMixins;
@@ -68,6 +69,9 @@ public final class CompatMixinPlugin implements IMixinConfigPlugin {
             // the barnacle search relies on the code it was written against
             return SupplementariesMixins.codeKnown();
         }
+        if (active && mixinClassName.equals(BetterCavesMixins.GPU_AQUIFER_MIXIN)) {
+            return BetterCavesMixins.asksTheAquifer();
+        }
         if (active && mixinClassName.equals(BiomesWeveGoneMixins.ARCH_STRUCTURE_MIXIN)) {
             return BiomesWeveGoneMixins.archShapeKnown();
         }
@@ -98,6 +102,9 @@ public final class CompatMixinPlugin implements IMixinConfigPlugin {
     @Override
     public void preApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo mixinInfo) {
         Coremods.inspect(targetClassName, targetClass);
+        if (mixinClassName.equals(BetterCavesMixins.GPU_AQUIFER_MIXIN)) {
+            BetterCavesMixins.provideRegions(targetClass);
+        }
     }
 
     /**

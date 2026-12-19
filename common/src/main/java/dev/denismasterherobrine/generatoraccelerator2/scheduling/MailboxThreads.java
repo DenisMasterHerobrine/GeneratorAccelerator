@@ -1,12 +1,11 @@
 package dev.denismasterherobrine.generatoraccelerator2.scheduling;
 
-import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
+import dev.denismasterherobrine.generatoraccelerator2.mixin.scheduling.UtilInvoker;
 import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.slf4j.Logger;
 
 /**
  * Own threads for a dimension's chunk scheduling mailboxes.
@@ -22,7 +21,6 @@ import org.slf4j.Logger;
 public final class MailboxThreads {
     private MailboxThreads() {}
 
-    private static final Logger LOGGER = Ga2Log.get("Scheduling");
     private static final AtomicInteger IDS = new AtomicInteger();
 
     /**
@@ -42,7 +40,8 @@ public final class MailboxThreads {
             Thread thread = new Thread(task, name + " #" + id);
             thread.setDaemon(true);
             thread.setPriority(priority);
-            thread.setUncaughtExceptionHandler((t, e) -> LOGGER.error("uncaught exception on {}", t.getName(), e));
+            // as on vanilla's worker threads, which ran this work before: a crash report ends the game, anything else is logged
+            thread.setUncaughtExceptionHandler(UtilInvoker::ga2$onThreadException);
             return thread;
         });
         executor.allowCoreThreadTimeOut(true);

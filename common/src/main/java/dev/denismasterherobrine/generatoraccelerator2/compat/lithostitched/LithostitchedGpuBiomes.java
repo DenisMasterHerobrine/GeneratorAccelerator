@@ -71,6 +71,16 @@ public final class LithostitchedGpuBiomes {
         }
     }
 
+    /** The source an injector source asks for the biome its injectors run on, or null when it cannot be read. */
+    @Nullable
+    public static BiomeSource wrapped(BiomeSource injector) {
+        try {
+            return injector.getClass().getMethod("directDelegate").invoke(injector) instanceof BiomeSource direct ? direct : null;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return null;
+        }
+    }
+
     /** The biome {@code injector} gives at quart {@code x, y, z} when its climate point is {@code point} and its base biome {@code base}. */
     public static Holder<Biome> inject(BiomeSource injector, int x, int y, int z, @Nullable Climate.Sampler sampler, Climate.TargetPoint point, Holder<Biome> base) {
         Pending p = PENDING.get();

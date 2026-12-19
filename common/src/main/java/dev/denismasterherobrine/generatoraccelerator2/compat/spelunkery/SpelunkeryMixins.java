@@ -2,18 +2,27 @@ package dev.denismasterherobrine.generatoraccelerator2.compat.spelunkery;
 
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
 import dev.denismasterherobrine.generatoraccelerator2.compat.CodeShape;
+import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
+import dev.denismasterherobrine.generatoraccelerator2.compat.KnownMixins;
 import java.util.List;
+import java.util.Set;
 import org.objectweb.asm.tree.ClassNode;
 import org.slf4j.Logger;
 
 /**
- * Spelunkery classes that GA2's fused cellular noise ({@link SpelunkeryCells}) works with. Contains no Minecraft types, because
- * the mixin plugin reads it.
+ * Spelunkery classes that GA2's fused cellular noise ({@link SpelunkeryCells}) works with, and the mod's mixins that GA2 handles
+ * ({@link KnownMixins}). Contains no Minecraft types, because the mixin plugin reads it.
  */
 public final class SpelunkeryMixins {
     private static final Logger LOGGER = Ga2Log.get("Compat");
 
     public static final String MOD_ID = "spelunkery";
+    /**
+     * {@code FlowingFluid.getSpread}: water above a channel block does not spread along the channel's open sides. All three handlers sit
+     * behind vanilla's test of a side that takes the fluid. No side of the water whose post-processing tick GA2 leaves out takes any
+     * ({@code fluid.StillWater}), so none of them runs in that tick.
+     */
+    public static final String FLOWING_FLUID = "com.ordana.spelunkery.mixins.FlowingFluidMixin";
     public static final String NOISE = "com.ordana.spelunkery.worldgen.feature_configs.util.FastNoiseLite";
     public static final String STRIPES_MIXIN = "dev.denismasterherobrine.generatoraccelerator2.compat.spelunkery.mixin.BlockStripeFeatureMixin";
 
@@ -31,6 +40,10 @@ public final class SpelunkeryMixins {
         new String[] { "FastRound", "(D)I", "611e2d14d80a25c0" },
         new String[] { "FastMin", "(FF)F", "2268dda849367e54" },
         new String[] { "FastMax", "(FF)F", "632d65ab5782a4f2" });
+
+    public static final List<KnownMixins.Entry> ENTRIES = List.of(
+        new KnownMixins.Entry(MOD_ID, HookTargets.FLUID_POST_PROCESS, FLOWING_FLUID, Set.of("modifyFlag", "getDirection", "addChannelException"),
+            "Spelunkery's channels still guide water. The water GA2 leaves alone cannot flow anywhere anyway."));
 
     private static volatile Boolean known;
 

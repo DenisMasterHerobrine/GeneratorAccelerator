@@ -19,6 +19,7 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.lithostitched.Litho
 import dev.denismasterherobrine.generatoraccelerator2.compat.spelunkery.SpelunkeryCells;
 import dev.denismasterherobrine.generatoraccelerator2.compat.spelunkery.SpelunkeryMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.supplementaries.Barnacles;
+import dev.denismasterherobrine.generatoraccelerator2.compat.yungscavebiomes.FrostedCaves;
 import dev.denismasterherobrine.generatoraccelerator2.compat.zeta.ZetaClusters;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.Compat;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.SurfaceLevels;
@@ -41,11 +42,14 @@ import dev.denismasterherobrine.generatoraccelerator2.storage.RegionSync;
 import dev.denismasterherobrine.generatoraccelerator2.storage.SavePrep;
 import dev.denismasterherobrine.generatoraccelerator2.storage.WriteBatches;
 import dev.denismasterherobrine.generatoraccelerator2.structure.HeightProbes;
+import dev.denismasterherobrine.generatoraccelerator2.structure.HeightWalk;
 import dev.denismasterherobrine.generatoraccelerator2.structure.JigsawRepeats;
+import dev.denismasterherobrine.generatoraccelerator2.structure.JigsawSpace;
 import dev.denismasterherobrine.generatoraccelerator2.structure.PlacementLocks;
 import dev.denismasterherobrine.generatoraccelerator2.structure.TemplatePlacement;
 import dev.denismasterherobrine.generatoraccelerator2.surface.NoiseBiomeMemo;
 import dev.denismasterherobrine.generatoraccelerator2.surface.SurfaceBuilder;
+import dev.denismasterherobrine.generatoraccelerator2.surface.LoopRules;
 import dev.denismasterherobrine.generatoraccelerator2.surface.SurfaceHooks;
 import dev.denismasterherobrine.generatoraccelerator2.surface.compile.SurfaceProgram;
 import net.minecraft.commands.CommandSourceStack;
@@ -133,9 +137,13 @@ public final class StepsCommand {
         send(source, "surface builder: GA2 " + SurfaceHooks.CHUNKS_FAST.sum() + " (with other mods' rules "
             + SurfaceHooks.CHUNKS_OPAQUE.sum() + ", with their column code "
             + SurfaceHooks.CHUNKS_HOOKED.sum() + "), vanilla "
-            + SurfaceHooks.CHUNKS_VANILLA.sum() + "; deep columns "
+            + SurfaceHooks.CHUNKS_VANILLA.sum() + " (with the compiled rules " + LoopRules.CHUNKS.sum() + "); deep columns "
             + SurfaceHooks.COLUMNS_DEEP.sum() + ", bulk sections "
             + SurfaceHooks.SECTIONS_BULK.sum());
+        if (FrostedCaves.active()) {
+            send(source, "YUNG's Frosted Caves water by GA2: aquifers with every cell's biome sure " + FrostedCaves.SURE.sum() + ", in vanilla's order "
+                + FrostedCaves.UNSURE.sum() + ", without the step " + FrostedCaves.NO_REGISTRY.sum());
+        }
         send(source, "modded features on per-thread copies: " + FeatureCopies.MADE.sum() + " copies made");
         send(source, "carver runner: GA2 " + CarverRunner.CHUNKS_FAST.sum() + ", vanilla "
             + CarverRunner.CHUNKS_VANILLA.sum() + "; starts replayed "
@@ -194,6 +202,7 @@ public final class StepsCommand {
         send(source, ExternalChunks.stats());
         send(source, TemplatePlacement.stats());
         send(source, JigsawRepeats.stats());
+        send(source, JigsawSpace.stats());
         send(source, LoadPrep.stats());
         send(source, FastCount.stats());
         long aliased = BlueprintClimate.ALIASED.sum();
@@ -206,7 +215,7 @@ public final class StepsCommand {
         if (probes > 0) {
             send(source, "structure height probes: " + probes + " asked, " + HeightProbes.REMEMBERED.sum()
                 + " answered from earlier probes of the same column; surface levels by the compiled walk "
-                + SurfaceLevels.COLUMNS.sum());
+                + SurfaceLevels.COLUMNS.sum() + "; " + HeightWalk.stats());
         }
         long outsideAsked = BiomeAnswers.ASKED.sum();
         if (outsideAsked > 0) {

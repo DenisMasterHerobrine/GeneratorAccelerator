@@ -28,7 +28,8 @@ final class BiolithAccess {
 
     private static final Logger LOGGER = Ga2Log.get("Compat");
     private static final String IMPL = "com.terraformersmc.biolith.impl.biome.";
-    private static final String NODES = "com.terraformersmc.biolith.api.biome.BiolithFittestNodes";
+    /** Biolith's answer class. Biolith 3 has it in its API, Biolith 1.0 in its implementation. */
+    private static final String[] NODES = { "com.terraformersmc.biolith.api.biome.BiolithFittestNodes", IMPL + "BiolithFittestNodes" };
     /** Biolith's placement per dimension: the coordinator's field and the placement class. */
     private static final String[][] PLACEMENTS = {
         { "OVERWORLD", "OverworldBiomePlacement" }, { "NETHER", "NetherBiomePlacement" }, { "END", "EndBiomePlacement" } };
@@ -85,13 +86,21 @@ final class BiolithAccess {
             VarHandle penultimate = tree.findVarHandle(Climate.RTree.class, "previousPenultimateNode", ThreadLocal.class);
             // The var handle of a final field cannot set it
             boolean fixed = !ultimate.isAccessModeSupported(VarHandle.AccessMode.SET) && !penultimate.isAccessModeSupported(VarHandle.AccessMode.SET);
-            Class<?> nodes = Class.forName(NODES, false, Climate.RTree.class.getClassLoader());
+            Class<?> nodes = nodes(Climate.RTree.class.getClassLoader());
             Single single = (Single) factory(Single.class, nodes, MethodType.methodType(Object.class, Climate.RTree.Leaf.class, long.class));
             Pair pair = (Pair) factory(Pair.class, nodes, MethodType.methodType(Object.class, Climate.RTree.Leaf.class, long.class, Climate.RTree.Leaf.class, long.class));
             return new Shape(ultimate, penultimate, fixed, single, pair);
         } catch (Throwable t) {
             LOGGER.warn("Biolith climate search: unknown shape ({}) -> Biolith's own search", t.toString());
             return NO_SHAPE;
+        }
+    }
+
+    private static Class<?> nodes(ClassLoader loader) throws ClassNotFoundException {
+        try {
+            return Class.forName(NODES[0], false, loader);
+        } catch (ClassNotFoundException e) {
+            return Class.forName(NODES[1], false, loader);
         }
     }
 

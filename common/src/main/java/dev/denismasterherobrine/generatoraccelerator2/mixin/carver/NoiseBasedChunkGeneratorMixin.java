@@ -5,9 +5,11 @@ import dev.denismasterherobrine.generatoraccelerator2.carver.AquiferDiag;
 import dev.denismasterherobrine.generatoraccelerator2.carver.CarverRunner;
 import dev.denismasterherobrine.generatoraccelerator2.carver.CarvingMaskRelease;
 import dev.denismasterherobrine.generatoraccelerator2.chunkio.ChunkCopy;
+import dev.denismasterherobrine.generatoraccelerator2.compat.yungscavebiomes.FrostedCaves;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.Ga2NoiseChunk;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.Ga2GpuChunk;
 import dev.denismasterherobrine.generatoraccelerator2.memory.NoiseChunkRelease;
+import dev.denismasterherobrine.generatoraccelerator2.mixin.gpu.NoiseChunkFactoryInvoker;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.scheduling.ChunkAccessAccessor;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.WorldGenRegion;
@@ -19,6 +21,7 @@ import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseChunk;
 import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.blending.Blender;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
@@ -38,10 +41,12 @@ public abstract class NoiseBasedChunkGeneratorMixin {
     @Inject(method = "applyCarvers", at = @At("HEAD"), cancellable = true)
     private void ga2$applyCarvers(WorldGenRegion region, long seed, RandomState randomState, BiomeManager biomeManager, StructureManager structureManager,
                                   ChunkAccess chunk, GenerationStep.Carving step, CallbackInfo ci) {
-        ProtoChunk expected = null;
+        ProtoChunk copy = null;
+        Runnable restore = () -> {};
+        CarverRunner.KeptBlocks kept = CarverRunner.kept();
         if (CarverRunner.enabled() && CarverRunner.VERIFY.sample(chunk)) {
-            // With -Dgeneratoraccelerator2.verify.carvers=N, vanilla carves a copy first, including every other mod's changes
-            ProtoChunk copy = ChunkCopy.copy((ProtoChunk) chunk, region.registryAccess().registryOrThrow(Registries.BIOME));
+            // With -Dgeneratoraccelerator2.verify.carvers=N, vanilla carves a copy as well, including every other mod's changes
+            copy = ChunkCopy.copy((ProtoChunk) chunk, region.registryAccess().registryOrThrow(Registries.BIOME));
             NoiseChunk noiseChunk = ((ChunkAccessAccessor) chunk).ga2$noiseChunk();
             if (FRESH_REFERENCE) {
                 // Vanilla carves the copy with its own NoiseChunk, made as for a chunk without one.
@@ -50,26 +55,47 @@ public abstract class NoiseBasedChunkGeneratorMixin {
                 // and answers differently in about 1% of chunks. Vanilla carving with a fresh NoiseChunk does not differ. Neither does GA2's
                 // carving with the fill's NoiseChunk.
                 ((ChunkAccessAccessor) copy).ga2$setNoiseChunk(null);
+                if (FrostedCaves.active() && noiseChunk != null) {
+                    // YUNG's Cave Biomes notes its biome lookup on the chunk's NoiseChunk at the biome step. The game carves with that
+                    // NoiseChunk, so the fresh one, made as vanilla's carving makes it, gets the same notes
+                    NoiseChunk fill = noiseChunk;
+                    NoiseChunk fresh = copy.getOrCreateNoiseChunk(c -> ((NoiseChunkFactoryInvoker) (Object) this).ga2$createNoiseChunk(c, structureManager,
+                        Blender.of(region), randomState));
+                    FrostedCaves.copyStep(fill, fresh);
+                }
                 noiseChunk = null;
             }
-            Runnable restore = noiseChunk == null ? () -> {} : ChunkCopy.snapshot(noiseChunk.aquifer());
-            CarverRunner.runVanilla(() -> ((NoiseBasedChunkGenerator) (Object) this).applyCarvers(region, seed, randomState, biomeManager, structureManager, copy, step));
-            restore.run();
-            expected = copy;
+            if (noiseChunk != null) {
+                restore = ChunkCopy.snapshot(noiseChunk.aquifer());
+            }
         }
-        if (CarverRunner.apply((NoiseBasedChunkGenerator) (Object) this, region::getChunk, region.registryAccess(), seed, randomState, biomeManager, chunk, step)) {
-            if (expected != null && CarverRunner.VERIFY.compare(null, expected, chunk,
-                    CarverRunner.openTop((NoiseBasedChunkGenerator) (Object) this, randomState, biomeManager)) && AquiferDiag.ENABLED) {
-                NoiseChunk fill = ((ChunkAccessAccessor) chunk).ga2$noiseChunk();
-                NoiseChunk fresh = ((ChunkAccessAccessor) expected).ga2$noiseChunk();
-                if (fill != null && fresh != null && fill != fresh) {
-                    Ga2Log.get("Verify").warn("carvers: chunk {} aquifer, fill vs fresh: {}", chunk.getPos(),
-                        AquiferDiag.compare(fill, fresh, randomState, chunk.getPos(), chunk.getMinBuildHeight(), chunk.getHeight()));
-                }
+        if (CarverRunner.apply((NoiseBasedChunkGenerator) (Object) this, region::getChunk, region.registryAccess(), seed, randomState, biomeManager, chunk, step, kept)) {
+            if (copy != null) {
+                ProtoChunk expected = copy;
+                restore.run();
+                // Vanilla's turn comes second. Mods leave the carvers a note for one call of applyCarvers: YUNG's Better Caves the level,
+                // Moog's Structure Lib the blocks to keep. The first carving on the thread uses it up, and this call leaves a new one.
+                CarverRunner.runVanilla(() -> ((NoiseBasedChunkGenerator) (Object) this).applyCarvers(region, seed, randomState, biomeManager, structureManager, expected, step));
+                ga2$compareCarving(expected, chunk, randomState, biomeManager);
             }
             ga2$releaseFill(chunk);
             CarvingMaskRelease.carved(chunk, step);
             ci.cancel();
+        }
+    }
+
+    @Unique
+    private void ga2$compareCarving(ProtoChunk expected, ChunkAccess chunk, RandomState randomState, BiomeManager biomeManager) {
+        boolean differs = CarverRunner.VERIFY.compare(null, expected, chunk,
+            CarverRunner.openTop((NoiseBasedChunkGenerator) (Object) this, randomState, biomeManager));
+        if (!differs || !AquiferDiag.ENABLED) {
+            return;
+        }
+        NoiseChunk fill = ((ChunkAccessAccessor) chunk).ga2$noiseChunk();
+        NoiseChunk fresh = ((ChunkAccessAccessor) expected).ga2$noiseChunk();
+        if (fill != null && fresh != null && fill != fresh) {
+            Ga2Log.get("Verify").warn("carvers: chunk {} aquifer, fill vs fresh: {}", chunk.getPos(),
+                AquiferDiag.compare(fill, fresh, randomState, chunk.getPos(), chunk.getMinBuildHeight(), chunk.getHeight()));
         }
     }
 

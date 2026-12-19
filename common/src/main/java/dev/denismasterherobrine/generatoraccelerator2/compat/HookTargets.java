@@ -108,7 +108,11 @@ public final class HookTargets {
      * handled.
      */
     public static final String SURFACE_STEP_BODY = "scheduling.surfaceStepBody";
-    /** {@code ChunkStatusTasks.generateCarvers}, likewise. */
+    /**
+     * {@code ChunkStatusTasks.generateCarvers}. GA2 runs the generator call on a worker and the rest of the step on the worldgen thread.
+     * A mod may leave a note for its carver in a thread local before the call ({@code scheduling.StepNotes}). Every change another mod
+     * makes to the method must be handled.
+     */
     public static final String CARVER_STEP = "scheduling.carverStep";
     public static final String CARVER_ENTRY = "carvers.applyCarvers";
     /** The vanilla carver classes whose work the carver runner replays. Any change to these classes keeps those carvers on vanilla's code. */
@@ -165,6 +169,11 @@ public final class HookTargets {
     public static final String SURFACE_BUILD = "surface.buildSurface";
     public static final String SURFACE_TOP_MATERIAL = "surface.topMaterial";
     public static final String SURFACE_BIOME_ZOOM = "surface.biomeZoom";
+    /**
+     * {@code SurfaceSystem.buildSurface}'s call of {@code RuleSource.apply}. Where vanilla builds a chunk's surface, the call gives the
+     * compiled rules ({@code surface.LoopRules}). Another mod's redirect, wrapper or modifier of the call keeps vanilla's rule.
+     */
+    public static final String SURFACE_LOOP_RULES = "surface.loopRules";
     public static final String BIOME_CLIMATE_SEARCH = "biomes.climateSearch";
     /** {@code MultiNoiseBiomeSource.parameters()}: once the parameter list is known, it is returned without the method's own work (compat). */
     public static final String BIOME_PARAMETERS = "biomes.parameters";
@@ -249,6 +258,12 @@ public final class HookTargets {
     public static final String FULL_BLOCK_SHAPE = "state.fullBlockShape";
     /** The per-block state FastFill computes in place ({@code getInterpolatedState} and what that runs). When changed, FastFill asks the real method. */
     public static final String NOISE_FILL_STATE = "noise.fillState";
+    /**
+     * The {@code NoiseChunk} constructor's final-density cell cache, built from the router's final density. The compiled final density
+     * is bound to that cache ({@code dfc.runtime.ChunkBinding}). When another mod changes how the cache is built (a redirect of the
+     * router's final density, a wrapper of its functions), the cache fills itself the vanilla way.
+     */
+    public static final String NOISE_FINAL_DENSITY = "noise.finalDensity";
     /** {@code MaterialRuleList.calculate} walked by index. */
     public static final String NOISE_MATERIAL_RULES = "noise.materialRules";
     /** Vanilla's ore vein rule ({@code OreVeinifier}). When changed, FastFill runs the rule for every solid block instead of skipping whole cells. */
@@ -265,10 +280,18 @@ public final class HookTargets {
      */
     public static final String STRUCTURE_JIGSAW_REPEATS = "structures.jigsawRepeats";
     /**
+     * The shapes of {@code JigsawPlacement.Placer.tryPlacingChildren}: placed pieces are kept as boxes instead of being cut out of the
+     * free space's shape ({@code structure.JigsawSpace}). Any handler of another mod that takes a shape or the space's holder keeps
+     * vanilla's shapes.
+     */
+    public static final String STRUCTURE_JIGSAW_SPACE = "structures.jigsawSpace";
+    /**
      * {@code StructureTemplate.placeInWorld}'s call of {@code processBlockInfos}, that method and the position transform, whose work
      * {@code structure.TemplatePlacement} does for the blocks inside the bounding box only. When changed, every placement processes the whole template.
      */
     public static final String STRUCTURE_TEMPLATE_CLIP = "structures.templateClip";
+    /** {@code CappedProcessor.finalizeProcessing}, transcribed by {@code structure.CappedPlacement}. When changed, lists with a capped processor process the whole template. */
+    public static final String STRUCTURE_TEMPLATE_CAPPED = "structures.templateCapped";
     /** Nether fossil placement ({@code NetherFossilStructure.findGenerationPoint} and the biome check behind it). When changed, every probe runs. */
     public static final String STRUCTURE_FOSSIL_PROBE = "structures.fossilProbe";
     /** Where ring placements (strongholds) can put positions ({@code RingBounds}). When the ring computation or the check is changed, every check waits for the positions. */
@@ -332,8 +355,8 @@ public final class HookTargets {
     public static final String STORAGE_CLEAN_LOAD_TICKS = "storage.cleanLoadTicks";
     /**
      * The tick lists' save methods ({@code ChunkSerializer.saveTicks}, {@code LevelChunkTicks.save}, {@code ProtoChunkTicks.save}). Another
-     * mod's change to these methods leaves the ticks to the save. The sections are still encoded ahead ({@link #STORAGE_SAVE_PREP}). An
-     * example is Lithium's tick scheduler, which keeps its own queues and writes them in its own order.
+     * mod's change to these methods leaves the ticks to the save. The sections are still encoded ahead ({@link #STORAGE_SAVE_PREP}).
+     * Lithium's tick scheduler, which keeps its own queues, is handled: the ticks are read in the order it writes them.
      */
     public static final String STORAGE_SAVE_PREP_TICKS = "storage.savePrepTicks";
     /** {@code IOWorker.loadAsync} and {@code RegionFileStorage.read}: a loaded chunk's bytes read by the IO thread, decompressed and parsed on the worker pool ({@code storage.ParallelRead}). */

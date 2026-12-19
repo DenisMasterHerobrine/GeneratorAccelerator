@@ -6,6 +6,8 @@ import dev.denismasterherobrine.generatoraccelerator2.features.region.RegionChun
 import dev.denismasterherobrine.generatoraccelerator2.features.region.RegionReads;
 import dev.denismasterherobrine.generatoraccelerator2.surface.BiomeZoom;
 import dev.denismasterherobrine.generatoraccelerator2.surface.SurfaceHooks;
+import java.lang.reflect.Field;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -21,6 +23,7 @@ import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
@@ -63,15 +66,18 @@ import net.minecraft.world.level.entity.EntityTypeTest;
 import net.minecraft.world.level.gameevent.GameEvent;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.placement.PlacementContext;
 import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.storage.LevelData;
+import net.minecraft.world.level.storage.WorldData;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.ticks.LevelTickAccess;
 import net.minecraft.world.ticks.WorldGenTickAccess;
+import sun.misc.Unsafe;
 
 /**
  * A {@code WorldGenLevel} over a square grid of real {@code ProtoChunk}s, mirroring the semantics of
@@ -92,6 +98,8 @@ public final class HarnessLevel implements WorldGenLevel, Ga2Region {
     private final LevelHeightAccessor heights;
     private final DimensionType dimension;
     private final long seed;
+    /** What getLevel answers. Null: unsupported, which keeps the features that need it out of the matrix. */
+    private ServerLevel serverLevel;
     private final RandomSource random;
     private final BiomeManager biomeManager;
     private final WorldGenTickAccess<Block> blockTicks = new WorldGenTickAccess<>(pos -> this.getChunk(pos).getBlockTicks());
@@ -426,7 +434,41 @@ public final class HarnessLevel implements WorldGenLevel, Ga2Region {
 
     @Override
     public ServerLevel getLevel() {
-        throw new UnsupportedOperationException("getLevel");
+        if (this.serverLevel == null) {
+            throw new UnsupportedOperationException("getLevel");
+        }
+        return this.serverLevel;
+    }
+
+    /**
+     * Lets getLevel answer a level that knows only its seed (vanilla's capped processor seeds from it). The level and its
+     * server are made without constructors, every other call on them fails.
+     */
+    public HarnessLevel withSeededServerLevel() {
+        try {
+            Field f = Unsafe.class.getDeclaredField("theUnsafe");
+            f.setAccessible(true);
+            Unsafe unsafe = (Unsafe) f.get(null);
+            ServerLevel level = (ServerLevel) unsafe.allocateInstance(ServerLevel.class);
+            MinecraftServer server = (MinecraftServer) unsafe.allocateInstance(DedicatedServer.class);
+            WorldOptions options = new WorldOptions(this.seed, false, false);
+            Object data = Proxy.newProxyInstance(WorldData.class.getClassLoader(), new Class<?>[] { WorldData.class }, (proxy, method, args) -> {
+                if (method.getName().equals("worldGenOptions")) {
+                    return options;
+                }
+                throw new UnsupportedOperationException(method.getName());
+            });
+            Field worldData = MinecraftServer.class.getDeclaredField("worldData");
+            worldData.setAccessible(true);
+            worldData.set(server, data);
+            Field owner = ServerLevel.class.getDeclaredField("server");
+            owner.setAccessible(true);
+            owner.set(level, server);
+            this.serverLevel = level;
+            return this;
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     @Override

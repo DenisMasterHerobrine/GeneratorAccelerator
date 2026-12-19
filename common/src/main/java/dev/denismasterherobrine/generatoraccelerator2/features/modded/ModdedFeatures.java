@@ -56,8 +56,6 @@ public final class ModdedFeatures {
         }
     };
 
-    /** The profile of a feature class, or null for vanilla's own classes. */
-    @Nullable
     /** Set once a feature was placed under its class's lock. */
     private static volatile boolean locksUsed;
 
@@ -73,6 +71,8 @@ public final class ModdedFeatures {
         return locksUsed;
     }
 
+    /** The profile of a feature class, or null for vanilla's own classes. */
+    @Nullable
     public static Profile of(Class<?> type) {
         return PROFILES.get(type);
     }

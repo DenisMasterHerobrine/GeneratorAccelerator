@@ -3,6 +3,7 @@ package dev.denismasterherobrine.generatoraccelerator2.gpu;
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
 import dev.denismasterherobrine.generatoraccelerator2.GeneratorAccelerator;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lithostitched.LithostitchedGpuBiomes;
+import dev.denismasterherobrine.generatoraccelerator2.compat.yungscavebiomes.FrostedCaves;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.cl.ClDeviceInfo;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.cl.ClLoader;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.codegen.ClEmitter;
@@ -407,6 +408,10 @@ public final class Gpu {
         if (GpuWorldgen.C2D_CPU.sum() > 0) {
             out.add(String.format(Locale.ROOT, "  given back to the CPU: %,d chunks whose aquifer cells' order decides a cache_2d value",
                 GpuWorldgen.C2D_CPU.sum()));
+        }
+        if (FrostedCaves.GPU_KEPT.sum() + FrostedCaves.GPU_BACK.sum() > 0) {
+            out.add(String.format(Locale.ROOT, "  YUNG's Frosted Caves water: %,d GPU answers kept, %,d given back to the CPU (a cell to turn to water, or a biome tie)",
+                FrostedCaves.GPU_KEPT.sum(), FrostedCaves.GPU_BACK.sum()));
         }
         if (GpuWorldgen.GRID_CPU.sum() > 0) {
             out.add(String.format(Locale.ROOT, "  left to the CPU: %,d chunks that hold a cell point whose condition reads the chunk's flat_cache",

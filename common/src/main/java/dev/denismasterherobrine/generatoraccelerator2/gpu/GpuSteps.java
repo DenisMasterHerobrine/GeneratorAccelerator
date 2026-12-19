@@ -11,6 +11,7 @@ import dev.denismasterherobrine.generatoraccelerator2.beardifier.BeardExtras;
 import dev.denismasterherobrine.generatoraccelerator2.beardifier.EnhancedBeard;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
 import dev.denismasterherobrine.generatoraccelerator2.compat.distanthorizons.DHThreads;
+import dev.denismasterherobrine.generatoraccelerator2.compat.yungscavebiomes.FrostedCaves;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.BeardCuller;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.FastFill;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.FillSteps;
@@ -23,6 +24,7 @@ import dev.denismasterherobrine.generatoraccelerator2.memory.NoiseChunkRelease;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.dfc.BeardifierAccessor;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.gpu.NoiseChunkFactoryInvoker;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.gpu.NoiseChunkSamplerInvoker;
+import dev.denismasterherobrine.generatoraccelerator2.mixin.scheduling.ChunkAccessAccessor;
 import dev.denismasterherobrine.generatoraccelerator2.platform.Names;
 import dev.denismasterherobrine.generatoraccelerator2.scheduling.StepLane;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
@@ -218,7 +220,11 @@ public final class GpuSteps {
         return onAnswer(gpu, res -> {
             long t1 = System.nanoTime();
             NOISE_WAIT.add(t1 - t0);
-            if (res != null && Apply.noise(wg, chunk, res)) {
+            // YUNG's Frosted Caves water, which GA2 does in place of the mod's handler (FrostedCaves): the GPU's aquifer has no such
+            // step, so its answer stands only where the step changes none of the chunk's cells
+            boolean frostedFits = res == null || res.terrain() == null || !FrostedCaves.active() || FrostedCaves.holdsWithout(
+                ((ChunkAccessAccessor) chunk).ga2$noiseChunk(), GpuTerrain.cells(res.terrain(), wg.gen.cellsPerChunk, wg.gen.minGridY(), pos.x, pos.z, wg.gen.fluidLava));
+            if (res != null && frostedFits && Apply.noise(wg, chunk, res)) {
                 NOISE_GPU.increment();
                 long t2 = System.nanoTime();
                 NOISE_APPLY.add(t2 - t1);
@@ -230,7 +236,8 @@ public final class GpuSteps {
                     GpuTerrain terrain = new GpuTerrain(spec, res.terrain(), pos.x, pos.z);
                     if (LiquidRegions.active()) {
                         // the carvers' aquifer applies Better Caves' step as the chunk's NoiseChunk aquifer would
-                        terrain.liquids = LiquidRegions.table(LiquidRegions.regionsOf(randomState), pos.x, pos.z);
+                        terrain.liquidRegions = LiquidRegions.regionsOf(randomState);
+                        terrain.liquids = LiquidRegions.table(terrain.liquidRegions, pos.x, pos.z);
                     }
                     gc.ga2$setGpuTerrain(terrain);
                     GpuTerrain.CHUNKS.increment();

@@ -225,7 +225,7 @@ public final class SurfaceBuilder {
     }
 
     /** Applies the opaque sources to the vanilla context in the program's (= vanilla's) apply order. */
-    private static void instantiateOpaques(SurfaceProgram program, SurfaceEval eval, SurfaceRules.Context shadow) {
+    static void instantiateOpaques(SurfaceProgram program, SurfaceEval eval, SurfaceRules.Context shadow) {
         int n = program.opaques.size();
         eval.opaqueRules = new SurfaceRules.SurfaceRule[n];
         eval.opaqueConds = new SurfaceRules.Condition[n];
@@ -359,7 +359,13 @@ public final class SurfaceBuilder {
                     }
                 }
                 boolean frozenOcean = hooks != null ? hooks.frozen(frame, Biomes.FROZEN_OCEAN) : holder.is(Biomes.FROZEN_OCEAN);
-                if (frozenOcean || holder.is(Biomes.DEEP_FROZEN_OCEAN)) {
+                if (!frozenOcean) {
+                    if (hooks != null) {
+                        hooks.deepFrozen(frame);
+                    }
+                    frozenOcean = holder.is(Biomes.DEEP_FROZEN_OCEAN);
+                }
+                if (frozenOcean) {
                     system.ga2$frozenOceanExtension(eval.minSurface, holder.value(), column, biomePos, x, z, k1);
                 }
             }
@@ -455,8 +461,10 @@ public final class SurfaceBuilder {
             this.eligible = new boolean[n];
             this.count = new int[n];
             this.columns = new long[n][4];
-            for (int s = 0; s < n; s++) {
-                eligible[s] = deep.bulkSection((blocks.minSection() + s) << 4, defaultBlock);
+            if (ChunkBlocks.directWrites()) {
+                for (int s = 0; s < n; s++) {
+                    eligible[s] = deep.bulkSection((blocks.minSection() + s) << 4, defaultBlock);
+                }
             }
         }
 

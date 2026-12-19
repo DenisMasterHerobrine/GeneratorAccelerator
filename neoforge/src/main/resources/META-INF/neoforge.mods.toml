@@ -69,6 +69,9 @@ config = "generatoraccelerator2.mixins.json"
 
 # Compat with other worldgen mods, one config per mod (compat/<modid>/mixin); each applies only while its mod is loaded
 [[mixins]]
+config = "generatoraccelerator2.compat.bettercaves.mixins.json"
+
+[[mixins]]
 config = "generatoraccelerator2.compat.biolith.mixins.json"
 [[mixins]]
 config = "generatoraccelerator2.compat.blueprint.mixins.json"
