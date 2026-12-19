@@ -56,6 +56,21 @@ public final class ModdedFeatures {
         }
     };
 
+    /** Set once a feature was placed under its class's lock. */
+    private static volatile boolean locksUsed;
+
+    /** A feature is about to be placed under its class's lock. */
+    public static void lockUsed() {
+        if (!locksUsed) {
+            locksUsed = true;
+        }
+    }
+
+    /** Whether any feature of this game was placed under its class's lock so far: decorations may hold such a lock. */
+    public static boolean locksUsed() {
+        return locksUsed;
+    }
+
     /** The profile of a feature class, or null for vanilla's own classes. */
     @Nullable
     public static Profile of(Class<?> type) {
@@ -157,7 +172,7 @@ public final class ModdedFeatures {
                     }
                 }
             }
-        } catch (LinkageError e) {
+        } catch (RuntimeException | LinkageError e) {
             // a method signature names a class this side does not have (a client class on a dedicated server). The feature's own code runs.
             return false;
         }

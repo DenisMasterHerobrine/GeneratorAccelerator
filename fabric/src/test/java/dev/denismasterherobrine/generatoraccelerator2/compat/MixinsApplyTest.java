@@ -7,14 +7,18 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import dev.denismasterherobrine.generatoraccelerator2.mixin.dfc.DfcMixinPlugin;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.lang.reflect.Field;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import org.junit.jupiter.api.Test;
@@ -32,7 +36,8 @@ import org.objectweb.asm.tree.MethodNode;
 /**
  * Every target of GA2's mixins loads. Each config has {@code defaultRequire: 1}, so an injector that finds nothing in the game's
  * code fails its target's load. Targets of other mods' classes are skipped when the mod is absent, as their configs apply only
- * with their mod. And every field initialiser of a mixin reaches its target's constructors.
+ * with their mod. Every field initialiser of a mixin reaches its target's constructors. And every hook the plugin inspects
+ * belongs to a mixin.
  */
 class MixinsApplyTest {
     @Test
@@ -83,6 +88,26 @@ class MixinsApplyTest {
             }
         }
         assertTrue(dropped.isEmpty(), "initialisers Mixin leaves out: " + dropped);
+    }
+
+    /** The plugin's hook tables name the mixins by their simple names. Under a name no mixin has, the hook would never be inspected. */
+    @Test
+    void everyInspectedHookHasItsMixin() throws Exception {
+        Set<String> names = new HashSet<>();
+        for (ClassNode mixin : mixins(getClass().getClassLoader())) {
+            names.add(mixin.name.substring(mixin.name.lastIndexOf('/') + 1));
+        }
+        List<String> unknown = new ArrayList<>();
+        for (String table : List.of("FEATURE_HOOKS", "STEP_HOOKS")) {
+            Field field = DfcMixinPlugin.class.getDeclaredField(table);
+            field.setAccessible(true);
+            for (Object key : ((Map<?, ?>) field.get(null)).keySet()) {
+                if (!names.contains(key)) {
+                    unknown.add(table + " " + key);
+                }
+            }
+        }
+        assertTrue(unknown.isEmpty(), "no mixin for " + unknown);
     }
 
     /** The fields whose initialiser lies inside the constructor's line range, as Mixin's {@code Constructor.getRange} computes it. */

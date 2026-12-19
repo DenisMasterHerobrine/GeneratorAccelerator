@@ -2,10 +2,12 @@ package dev.denismasterherobrine.generatoraccelerator2.light;
 
 import dev.denismasterherobrine.generatoraccelerator2.chunkio.StateReads;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
+import java.util.function.Predicate;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LightChunkGetter;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ImposterProtoChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -44,6 +46,22 @@ public final class FastLight {
     public static final byte KIND_OTHER = 0;
     public static final byte KIND_PROTO = 1;
     public static final byte KIND_LEVEL = 2;
+
+    /**
+     * Levels where another mod's handled change to the light engine acts right now ({@code compat/<modid>}). Their engines run vanilla's
+     * code. Asked once per batch of updates.
+     */
+    private static volatile Predicate<LightChunkGetter> vetoes;
+
+    public static synchronized void addVeto(Predicate<LightChunkGetter> veto) {
+        vetoes = vetoes == null ? veto : vetoes.or(veto);
+    }
+
+    /** Whether the engine of {@code source} runs vanilla's code for its next batch. */
+    public static boolean vetoed(LightChunkGetter source) {
+        Predicate<LightChunkGetter> v = vetoes;
+        return v != null && v.test(source);
+    }
 
     /** Also refreshes {@link LightSnapshot}. */
     public static void refresh() {

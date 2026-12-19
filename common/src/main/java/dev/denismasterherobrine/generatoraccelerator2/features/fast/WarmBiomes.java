@@ -2,8 +2,9 @@ package dev.denismasterherobrine.generatoraccelerator2.features.fast;
 
 import dev.denismasterherobrine.generatoraccelerator2.compat.FeatureTargets;
 import dev.denismasterherobrine.generatoraccelerator2.features.region.Ga2Region;
-import dev.denismasterherobrine.generatoraccelerator2.mixin.features.ClimateInspectMixin;
+import dev.denismasterherobrine.generatoraccelerator2.platform.PlatformHooks;
 import dev.denismasterherobrine.generatoraccelerator2.surface.BiomeZoom;
+import java.util.function.Predicate;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.biome.Biome;
 
@@ -25,8 +26,9 @@ final class WarmBiomes {
     private static final float MARGIN = 0.01F;
 
     /**
-     * True when every biome the region's lookups can answer for the 16x16 columns from {@code x0, z0} is {@link #alwaysWarm}: the
-     * biomes stored around the centre chunk, a superset of the zoom's answers inside its box ({@code Ga2Region.ga2$zoomBiomes}).
+     * True when every biome the region's lookups can answer for the 16x16 columns from {@code x0, z0} is {@link #alwaysWarm}, and none
+     * is one that another mod freezes ({@link FeatureWraps#freezes}): the biomes stored around the centre chunk, a superset of the
+     * zoom's answers inside its box ({@code Ga2Region.ga2$zoomBiomes}).
      */
     static boolean everyBiome(Ga2Region region, int x0, int z0, int minY, int maxY, int seaLevel) {
         BiomeZoom zoom = region.ga2$zoom();
@@ -37,8 +39,9 @@ final class WarmBiomes {
         if (biomes == null || biomes.length == 0) {
             return false;
         }
+        Predicate<Holder<Biome>> freezes = FeatureWraps.freezes;
         for (Holder<Biome> b : biomes) {
-            if (!alwaysWarm(b.value(), maxY, seaLevel)) {
+            if (!alwaysWarm(b.value(), maxY, seaLevel) || freezes != null && freezes.test(b)) {
                 return false;
             }
         }
@@ -53,7 +56,8 @@ final class WarmBiomes {
         if (!CLIMATE.allowed()) {
             return false;
         }
-        Biome.ClimateSettings c = ((ClimateInspectMixin) (Object) biome).ga2$climateSettings();
+        // as the biome's own methods read it (on NeoForge through its getter, with biome modifiers)
+        Biome.ClimateSettings c = PlatformHooks.climateSettings(biome);
         if (c.temperatureModifier() != Biome.TemperatureModifier.NONE) {
             return false;
         }

@@ -3,10 +3,13 @@ package dev.denismasterherobrine.generatoraccelerator2.compat.chunky;
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
 import dev.denismasterherobrine.generatoraccelerator2.memory.MemoryPressure;
 import dev.denismasterherobrine.generatoraccelerator2.compat.Reflect;
+import dev.denismasterherobrine.generatoraccelerator2.memory.UnloadBacklog;
+import dev.denismasterherobrine.generatoraccelerator2.memory.WriteBacklog;
 import dev.denismasterherobrine.generatoraccelerator2.scheduling.SchedulingConfig;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
-import java.util.HashSet;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.Set;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.MinecraftServer;
@@ -26,9 +29,13 @@ import org.slf4j.Logger;
  * {@code -Dchunky.maxWorkingCount} JVM argument is kept. Nothing is saved differently, and without GA2 Chunky is back at its own
  * default.
  *
- * <p>While the heap is nearly full ({@link MemoryPressure}), Chunky's task thread waits before each new request until fewer than
- * Chunky's own 50 are open ({@code mixin.GenerationTaskMixin}). A large pack's heavy chunks on top of GA2's count once filled a 12 GB
- * heap, and the collector then took the rate from 250 to 20 chunks a second. Fewer open requests let the loaded chunks go.
+ * <p>While the heap is nearly full ({@link MemoryPressure}) or the server thread is far behind with unloads ({@link UnloadBacklog}),
+ * Chunky's task thread waits before each new request until fewer than Chunky's own 50 are open ({@code mixin.GenerationTaskMixin}).
+ * A large pack's heavy chunks on top of GA2's count once filled a 12 GB heap, and the collector then took the rate from 250 to 20
+ * chunks a second. Fewer open requests let the loaded chunks go.
+ *
+ * <p>While the IO threads are far behind with chunk saves ({@link WriteBacklog}), the task thread makes no new request until they
+ * have caught up to half of that backlog. This holds whoever set Chunky's count, since every new chunk adds a save to the heap.
  */
 public final class ChunkyRequests {
     private ChunkyRequests() {}
@@ -39,14 +46,18 @@ public final class ChunkyRequests {
     private static final String[] WORLD_CLASSES = { "org.popcraft.chunky.platform.NeoForgeWorld", "org.popcraft.chunky.platform.FabricWorld" };
     /** Chunky's own default. Automatic counts never go below it. */
     static final int CHUNKY_DEFAULT = 50;
-    /** On 16 threads 256 open requests were as fast as 512 (vanilla terrain, GPU on). */
-    static final int PER_PROCESSOR = 16;
+    /**
+     * Open requests per 16 processor threads. On 16 threads 256 open requests were as fast as 512 (vanilla terrain, GPU on). Since
+     * Dec 2026 GA2 opens 300 there.
+     */
+    static final int PER_16_PROCESSORS = 300;
     static final int MAX = 1024;
     /**
      * Heap allowed per open request in a world of {@link #BASE_SECTIONS} sections. More open requests keep more chunks loaded:
      * halfway through a pregeneration of vanilla terrain the live heap was 0.45 GB with 50, 1.2 GB with 256 and 3.6 GB with 512.
+     * 20 MB lets a 6 GB heap hold the 300 requests of 16 threads. It was 24 MB, which held that heap to 256.
      */
-    static final long HEAP_PER_REQUEST = 24L << 20;
+    static final long HEAP_PER_REQUEST = 20L << 20;
     /** The vanilla overworld's height in sections (384 blocks), where {@link #HEAP_PER_REQUEST} was measured. */
     static final int BASE_SECTIONS = 24;
 
@@ -101,7 +112,8 @@ public final class ChunkyRequests {
 
     /** The ticket types Chunky makes, from the static fields of its world class. Empty when the class is not there. */
     static Set<TicketType> ticketTypes() {
-        Set<TicketType> out = new HashSet<>();
+        // by identity: a record type equals vanilla's and GA2's types of the same timeout and flags
+        Set<TicketType> out = Collections.newSetFromMap(new IdentityHashMap<>());
         for (String name : WORLD_CLASSES) {
             Class<?> world = Reflect.type(name);
             if (world == null) {
@@ -131,7 +143,7 @@ public final class ChunkyRequests {
             return configured;
         }
         long byHeap = maxHeap / (HEAP_PER_REQUEST * Math.max(sections, BASE_SECTIONS) / BASE_SECTIONS);
-        long count = Math.min(Math.min((long) PER_PROCESSOR * processors, byHeap), MAX);
+        long count = Math.min(Math.min((long) PER_16_PROCESSORS * processors / 16, byHeap), MAX);
         return (int) Math.max(CHUNKY_DEFAULT, count);
     }
 
@@ -139,13 +151,17 @@ public final class ChunkyRequests {
     static final long MAX_WAIT_NANOS = TimeUnit.SECONDS.toNanos(30);
     /** Requests Chunky's task thread held back while the heap was nearly full. */
     public static final LongAdder HELD_BACK = new LongAdder();
+    /** Requests Chunky's task thread held back while the chunk saves waited for the disk. */
+    public static final LongAdder HELD_FOR_WRITES = new LongAdder();
 
     /**
-     * On Chunky's task thread, before it takes a permit of {@code working} for its next request. While the heap is nearly full and
-     * GA2 raised Chunky's count, waits until fewer than {@link #CHUNKY_DEFAULT} requests are open.
+     * On Chunky's task thread, before it takes a permit of {@code working} for its next request. While the IO threads are far
+     * behind with chunk saves, waits until they caught up. While the heap is nearly full and GA2 raised Chunky's count, waits until
+     * fewer than {@link #CHUNKY_DEFAULT} requests are open.
      */
     public static void waitForRoom(Semaphore working) {
-        if (!ours || !MemoryPressure.high()) {
+        waitForWrites();
+        if (!ours || !behind()) {
             return;
         }
         int max = Integer.getInteger(PROPERTY, CHUNKY_DEFAULT);
@@ -154,7 +170,7 @@ public final class ChunkyRequests {
         }
         HELD_BACK.increment();
         long until = System.nanoTime() + MAX_WAIT_NANOS;
-        while (MemoryPressure.high() && crowded(max, working.availablePermits()) && System.nanoTime() < until) {
+        while (behind() && crowded(max, working.availablePermits()) && System.nanoTime() < until) {
             try {
                 Thread.sleep(20);
             } catch (InterruptedException e) {
@@ -162,6 +178,28 @@ public final class ChunkyRequests {
                 return;
             }
         }
+    }
+
+    /** Waits while the IO threads are far behind with chunk saves ({@link WriteBacklog}), at most {@link #MAX_WAIT_NANOS}. */
+    private static void waitForWrites() {
+        if (!WriteBacklog.high()) {
+            return;
+        }
+        HELD_FOR_WRITES.increment();
+        long until = System.nanoTime() + MAX_WAIT_NANOS;
+        while (WriteBacklog.high() && System.nanoTime() < until) {
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
+    /** The heap is nearly full, or the server thread is far behind with unloading chunks ({@link UnloadBacklog}). */
+    private static boolean behind() {
+        return MemoryPressure.high() || UnloadBacklog.high();
     }
 
     /** Whether {@code max - available} open requests are as many as Chunky's own default or more. */

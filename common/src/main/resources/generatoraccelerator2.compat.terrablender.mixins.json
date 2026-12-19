@@ -5,6 +5,7 @@
   "compatibilityLevel": "JAVA_25",
   "plugin": "dev.denismasterherobrine.generatoraccelerator2.compat.CompatMixinPlugin",
   "mixins": [
+    "BiomeSourceBiomesMixin",
     "ParameterListRegionSearchMixin"
   ],
   "injectors": {

@@ -26,6 +26,7 @@
   "accessWidener": "generatoraccelerator2.accesswidener",
   "mixins": [
     "generatoraccelerator2.mixins.json",
+    "generatoraccelerator2.compat.bettercaves.mixins.json",
     "generatoraccelerator2.compat.biolith.mixins.json",
     "generatoraccelerator2.compat.blueprint.mixins.json",
     "generatoraccelerator2.compat.biomeswevegone.mixins.json",
@@ -46,5 +47,11 @@
     "fabric-api": "*",
     "minecraft": "~26.1.2",
     "java": ">=25"
+  },
+  "conflicts": {
+    "noisium": "*",
+    "zfastnoise": "*",
+    "smoothchunk": "*",
+    "byepregen": "*"
   }
 }

@@ -1,11 +1,13 @@
 package dev.denismasterherobrine.generatoraccelerator2.gpu.codegen;
 
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.CoordDeps;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.GridTests;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.RefCount;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.BlendedSpec;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.INode;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.Node;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.NoiseSpec;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.PointSites;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.ExternSamplers;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.SurfaceLevels;
 import dev.denismasterherobrine.generatoraccelerator2.platform.Names;
@@ -20,12 +22,15 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Function;
+import java.util.function.Predicate;
+import javax.annotation.Nullable;
 
 /**
  * GA2's IR as OpenCL C. Mirrors GA2's chunk-mode code generator (the {@code COLUMN} and {@code CELL} modes of
@@ -37,11 +42,12 @@ import java.util.function.Function;
  * <ul>
  *   <li>{@code k_flat}: every {@code flat_cache} at every quart column of the region (y = 0, as vanilla's FlatCache fills it);</li>
  *   <li>{@code k_hoist}: the x/z-only parts of the interpolated roots that sample something, once per corner column;</li>
- *   <li>{@code k_corner}: every interpolated root at every cell corner. When the roots read the beardifier, corners are computed
- *   per chunk instead ({@code k_corner_pc});</li>
+ *   <li>{@code k_corner}: every interpolated root at every cell corner. When the roots read the beardifier, or a flat cache at another
+ *   column, corners are computed per chunk instead ({@code k_corner_pc});</li>
  *   <li>{@code k_bhoist}: the per-block tree's x/z-only parts, once per block column;</li>
  *   <li>{@code k_surface}: the preliminary surface level ({@code NoiseChunk.preliminarySurfaceLevel}) of every quart column the
- *   region's aquifers ask for. When a flat cache reads y, {@code k_surface_in} also covers each chunk's own columns;</li>
+ *   region's aquifers ask for. When a flat cache reads y, or the levels read one elsewhere, {@code k_surface_in} also covers each
+ *   chunk's own columns;</li>
  *   <li>{@code k_status}: for every aquifer cell of every chunk, the cell's randomized centre and its {@code FluidStatus}
  *   ({@code NoiseBasedAquifer.computeFluid}), using the chunk's own flat-cache view;</li>
  *   <li>{@code k_biome}: the chunk climate sampler at every quart point and the climate R-tree search (vanilla's walk, no
@@ -51,7 +57,7 @@ import java.util.function.Function;
  *
  * <p>Batch kernels run over a list of the region's chunks. The structures of those chunks are known by then:
  * <ul>
- *   <li>{@code k_corner_pc}: the listed chunks' own corners, when the roots read the beardifier;</li>
+ *   <li>{@code k_corner_pc}: the listed chunks' own corners, when neighbours can disagree about them;</li>
  *   <li>{@code k_block}: per block, the final density cell cache (lerp3 of the corners, as in vanilla's cell fill). Then the block
  *   the noise fill writes, from the aquifer's {@code computeSubstance}, the ore vein rule and the default block. The vein rule
  *   reads interpolators in the per-block Y, X, Z order. Output is one byte per block. Bit 7 is the aquifer's fluid update flag;</li>
@@ -146,12 +152,47 @@ public final class ClEmitter {
      * ({@code IS_WATER}, {@code IS_LAVA}).
      */
     public boolean fluidLava;
-    /** The interpolated roots read the beardifier (Terralith), so each chunk gets its own corners. Set by {@link #source()}. */
+    /**
+     * Each chunk gets its own corners: the interpolated roots read the beardifier (Terralith), or a flat cache at another column
+     * ({@link #chunkHoist}). Set by {@link #source()}.
+     */
     public boolean perChunkCorners;
-    /** Some flat cache reads y. Each chunk then also walks the surface levels of its own quart columns ({@code k_surface_in}). */
+    /**
+     * A flat cache's function reads a flat cache at another column. Inside the asking chunk's grid that gives the stored value, outside
+     * the function's value at the position. Neighbouring chunks then disagree about the columns on their border, so every chunk fills
+     * flat caches of its own (5 x 5 quart columns each). Set by {@link #source()}.
+     */
+    public boolean chunkFlats;
+    /** The same for the interpolated roots. Every chunk gets its own hoisted values and corners. Set by {@link #source()}. */
+    public boolean chunkHoist;
+    /**
+     * Some flat cache reads y, or the surface levels read a flat cache at another block of the column's quart. Each chunk then also
+     * walks the surface levels of its own quart columns ({@code k_surface_in}).
+     */
     public boolean surfacePerChunk;
     /** The router's surface level as a {@code find_top_surface} ({@code SurfaceLevels.Top#of}), or null for any other function. */
     public SurfaceLevels.Top surfaceTop;
+    /**
+     * The surface levels read a flat cache at another column. Each chunk then has every level its aquifer asks ({@link #LEVELS_X} by
+     * {@link #LEVELS_Z} quart columns). The shared walk records the quarts whose flat caches a column asks. A chunk walks the columns
+     * that ask its own grid and takes the other levels from the shared walk.
+     */
+    public boolean surfaceWindow;
+    /**
+     * The quart columns around a chunk whose levels its aquifer asks. The cells' centres lie in the chunk and its neighbours, at most 9
+     * blocks into a chunk, and a cell asks up to 3 chunks west, 1 east, 1 north and 1 south of it.
+     */
+    private static final int LEVELS_X0 = -16, LEVELS_Z0 = -8, LEVELS_X = 27, LEVELS_Z = 19;
+    /**
+     * Known positions ({@link PointSites}) that the program asks per chunk all the same. They change so many chunks that leaving those
+     * to the CPU would cost more.
+     */
+    public Predicate<PointSites> sitesPerChunk = s -> false;
+    /**
+     * Known positions where a chunk's flat-cache grid can change a function's answer ({@link Node.InFlatGrid}). The program answers
+     * there as outside every grid. The CPU generates the chunks for which that is wrong ({@link GridTests#differ}).
+     */
+    public final Set<PointSites> gridSites = new LinkedHashSet<>();
     public String nonce;
     /** Noise tables ({@link #tables}): ints (spec records, octave and blended permutation offsets), doubles, floats. */
     public int[] oi = new int[4];
@@ -225,6 +266,10 @@ public final class ClEmitter {
         this.hoist = hoist;
         this.specs = specs;
         this.blendedSpecs = blendedSpecs;
+        // the octaves a world leaves out are decided before the code and the tables are made from them (TerrainDetail)
+        for (BlendedSpec b : blendedSpecs) {
+            b.resolve();
+        }
         for (int i = 0; i < rootMarkers.size(); i++) {
             roots.add(rootMarkers.get(i).child());
             lerpIndex.put(rootMarkers.get(i), i);
@@ -297,6 +342,15 @@ public final class ClEmitter {
         return n;
     }
 
+    /** The functions the surface level evaluates: a {@code find_top_surface}'s density and upper bound, or the whole function. */
+    private List<Node> levelRoots() {
+        List<Node> out = new ArrayList<>(2);
+        for (String field : SurfaceLevels.fields(router)) {
+            out.add(routerRoot(field));
+        }
+        return out;
+    }
+
     /** Builds the whole program; throws {@link Unsupported} naming the first node the GPU path does not cover. */
     public String source() {
         if (source != null) {
@@ -334,10 +388,23 @@ public final class ClEmitter {
         for (Node.Marker m : flats) {
             surfacePerChunk |= !deps.of(m.child()).isXzOrConst();
         }
+        // a chunk walks the columns of its own grid itself. It takes its neighbours' columns from the shared walk, unless they read the
+        // chunk's flat caches
+        for (Node.InFlatGrid t : GridTests.of(levelRoots())) {
+            if (sites(t) == null && !GridTests.unmoved(t)) {
+                surfacePerChunk = true;
+                surfaceWindow |= !GridTests.inside(t, false);
+            }
+        }
         Map<Node, Boolean> seenB = new IdentityHashMap<>();
         for (Node r : roots) {
             perChunkCorners |= readsBeardifier(r, seenB);
         }
+        for (Node.Marker m : flats) {
+            chunkFlats |= dependsOnChunk(List.of(m.child()));
+        }
+        chunkHoist = dependsOnChunk(roots);
+        perChunkCorners |= chunkHoist;
         if (hoist) {
             Map<Node, Boolean> seenH = new IdentityHashMap<>();
             for (Node r : roots) {
@@ -429,7 +496,27 @@ public final class ClEmitter {
             // whether floodedness reached the cache_2d whose child reads y, and the child's value there (k_status)
             src.append("  int c2h; R c2v;\n");
         }
+        if (surfaceWindow) {
+            // the quarts the context's grid tests asked (least and greatest, x and z)
+            src.append("  int tx0, tx1, tz0, tz1;\n");
+        }
         src.append("} Ctx;\n");
+        if (surfaceWindow) {
+            src.append("""
+                int in_grid(Ctx* c, int qx, int qz) {
+                  c->tx0 = min(c->tx0, qx); c->tx1 = max(c->tx1, qx); c->tz0 = min(c->tz0, qz); c->tz1 = max(c->tz1, qz);
+                  return (uint) (qx - c->cqx0) < 5u && (uint) (qz - c->cqz0) < 5u;
+                }
+                """);
+        }
+        if (chunkFlats || chunkHoist) {
+            // the region's chunk b asks: its flat-cache grid, and its own flat caches when it has them
+            src.append("void ask_as(Ctx* c, int b) {\n  int hc = (c->nqz - 1) >> 2;\n  c->cqx0 = c->qx0 + (b / hc) * 4; c->cqz0 = c->qz0 + (b % hc) * 4;\n");
+            if (chunkFlats) {
+                src.append("  c->flat += (long) b * ").append(25 * flats.size()).append("; c->qx0 = c->cqx0; c->qz0 = c->cqz0; c->nqz = 5; c->fstride = 25;\n");
+            }
+            src.append("}\n");
+        }
         src.append(resets);
         if (certify) {
             src.append(reset32);
@@ -488,6 +575,43 @@ public final class ClEmitter {
 
     public int hoistCount() {
         return hoisted.size();
+    }
+
+    /** Quart columns at which {@code k_flat} fills the flat caches of a region of {@code w} by {@code h} chunks. */
+    public int flatColumns(int w, int h) {
+        return chunkFlats ? w * h * 25 : (4 * w + 1) * (4 * h + 1);
+    }
+
+    /** Corner columns at which {@code k_hoist} computes a region's hoisted values. */
+    public int hoistColumns(int w, int h) {
+        int per = 16 / cellWidth;
+        return chunkHoist ? w * h * (per + 1) * (per + 1) : (per * w + 1) * (per * h + 1);
+    }
+
+    /** Ints of a region's shared surface levels over {@code columns} quart columns: the levels, then the quarts each walk asked. */
+    public int surfaceInts(int columns) {
+        return surfaceWindow ? 5 * columns : columns;
+    }
+
+    /** Surface levels a chunk has for itself ({@code k_surface_in}). */
+    public int ownLevels() {
+        return surfaceWindow ? LEVELS_X * LEVELS_Z : 25;
+    }
+
+    /** The known positions {@code t} is asked at, or null when its answer is taken per chunk. */
+    @Nullable
+    private PointSites sites(Node.InFlatGrid t) {
+        return t.sites() == null || sitesPerChunk.test(t.sites()) ? null : t.sites();
+    }
+
+    /** Whether chunks that share a quart-aligned column can get different values of {@code fs} there. The column is in both grids. */
+    private boolean dependsOnChunk(List<Node> fs) {
+        for (Node.InFlatGrid t : GridTests.of(fs)) {
+            if (sites(t) == null && !GridTests.unmoved(t) && !GridTests.inside(t, true)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void rootFunctions(Mode mode, String prefix, List<Node> group, String[] names, StringBuilder out, StringBuilder protos) {
@@ -595,6 +719,7 @@ public final class ClEmitter {
             case Node.Blended x -> true;
             case Node.NoiseAt x -> true;
             case Node.EndIslands x -> true;
+            case Node.StaticCall x when extern(x) != null || isTrig(x) -> true;
             case Node.Marker m when m.type() == Node.MarkerType.FLAT_CACHE -> false;
             default -> {
                 boolean any = false;
@@ -664,6 +789,25 @@ public final class ClEmitter {
         return sb.toString();
     }
 
+    /** The statement with which chunk {@code b} of the region asks. Empty when nothing depends on the chunk. */
+    private String askAs(String b) {
+        return chunkFlats || chunkHoist ? "  ask_as(c, " + b + ");\n" : "";
+    }
+
+    /** The statement for a corner column that chunks share: one of the chunks that have it asks, and the others would get the same. */
+    private String askAsOneOf(String cornerX, String cornerZ) {
+        int per = 16 / cellWidth;
+        return askAs("min((" + cornerX + ") / " + per + ", ((nqx - 1) >> 2) - 1) * ((nqz - 1) >> 2) + min((" + cornerZ + ") / " + per + ", ((nqz - 1) >> 2) - 1)");
+    }
+
+    /** Where a batch kernel's corner column {@code (lcx, lcz)} of chunk {@code b}, at {@code (ix, iz)} in the region, has its hoisted values. */
+    private String hoistBase(String b, String ix, String iz, String lcx, String lcz) {
+        int per = 16 / cellWidth;
+        int nh = Math.max(1, hoisted.size());
+        return chunkHoist ? "((" + b + " * " + (per + 1) + " + " + lcx + ") * " + (per + 1) + " + " + lcz + ") * " + nh
+            : "((" + ix + " * " + per + " + " + lcx + ") * ncz + " + iz + " * " + per + " + " + lcz + ") * " + nh;
+    }
+
     private String kernels() {
         StringBuilder k = new StringBuilder();
         int cw = cellWidth;
@@ -675,17 +819,31 @@ public final class ClEmitter {
         // ---- region kernels (no structures) ----
         // flat caches
         k.append("__kernel void k_flat(").append(COMMON_ARGS).append(") {\n");
-        k.append("  int g = get_global_id(0); if (g >= nqx * nqz) return;\n").append(ctxInit()).append(COMMON_INIT);
-        k.append("  c->bx = (qx0 + g / nqz) << 2; c->by = 0; c->bz = (qz0 + g % nqz) << 2;\n");
-        k.append("  __global R* out = (__global R*) flat;\n");
+        if (chunkFlats) {
+            k.append("  int g = get_global_id(0); if (g >= ((nqx - 1) >> 2) * ((nqz - 1) >> 2) * 25) return;\n").append(ctxInit()).append(COMMON_INIT);
+            k.append("  int b = g / 25, col = g % 25;\n").append(askAs("b"));
+            k.append("  c->bx = (c->cqx0 + col / 5) << 2; c->by = 0; c->bz = (c->cqz0 + col % 5) << 2;\n");
+            k.append("  __global R* out = (__global R*) c->flat;\n");
+        } else {
+            k.append("  int g = get_global_id(0); if (g >= nqx * nqz) return;\n").append(ctxInit()).append(COMMON_INIT);
+            k.append("  c->bx = (qx0 + g / nqz) << 2; c->by = 0; c->bz = (qz0 + g % nqz) << 2;\n");
+            k.append("  __global R* out = (__global R*) flat;\n");
+        }
         for (int i = 0; i < flats.size(); i++) {
-            k.append("  out[").append(i).append(" * nqx * nqz + g] = fl_").append(i).append("(c);\n");
+            k.append("  out[").append(i).append(chunkFlats ? " * 25 + col] = fl_" : " * nqx * nqz + g] = fl_").append(i).append("(c);\n");
         }
         k.append("}\n");
         // hoisted x/z values, per corner column of the region
         k.append("__kernel void k_hoist(").append(COMMON_ARGS).append(", __global R* hz, int bx0, int bz0, int ncx, int ncz) {\n");
-        k.append("  int g = get_global_id(0); if (g >= ncx * ncz) return;\n").append(ctxInit()).append(COMMON_INIT);
-        k.append("  c->bx = bx0 + (g / ncz) * ").append(cw).append("; c->by = 0; c->bz = bz0 + (g % ncz) * ").append(cw).append(";\n");
+        if (chunkHoist) {
+            k.append("  int g = get_global_id(0); int hc = (nqz - 1) >> 2; if (g >= ((nqx - 1) >> 2) * hc * ").append(pc).append(") return;\n").append(ctxInit()).append(COMMON_INIT);
+            k.append("  int b = g / ").append(pc).append(", col = g % ").append(pc).append(";\n").append(askAs("b"));
+            k.append("  c->bx = bx0 + (b / hc) * 16 + (col / ").append(per + 1).append(") * ").append(cw).append("; c->by = 0; c->bz = bz0 + (b % hc) * 16 + (col % ").append(per + 1)
+                .append(") * ").append(cw).append(";\n");
+        } else {
+            k.append("  int g = get_global_id(0); if (g >= ncx * ncz) return;\n").append(ctxInit()).append(COMMON_INIT).append(askAsOneOf("g / ncz", "g % ncz"));
+            k.append("  c->bx = bx0 + (g / ncz) * ").append(cw).append("; c->by = 0; c->bz = bz0 + (g % ncz) * ").append(cw).append(";\n");
+        }
         for (int i = 0; i < hoisted.size(); i++) {
             k.append("  hz[g * ").append(nh).append(" + ").append(i).append("] = hz_").append(i).append("(c);\n");
         }
@@ -695,7 +853,7 @@ public final class ClEmitter {
         int fp64Kernel = k.length();
         k.append("__kernel void k_corner(").append(COMMON_ARGS).append(", __global const R* hz, __global R* corners, int bx0, int bz0, int ncx, int ncz, int ncy) {\n");
         k.append("  int g = get_global_id(0); if (g >= ncx * ncz * ncy) return;\n");
-        k.append("  int col = g / ncy; int cy = g % ncy;\n").append(ctxInit()).append(COMMON_INIT);
+        k.append("  int col = g / ncy; int cy = g % ncy;\n").append(ctxInit()).append(COMMON_INIT).append(askAsOneOf("col / ncz", "col % ncz"));
         k.append("  c->bps = 0; c->bpn = 0; c->bjs = 0; c->bjn = 0; c->epn = 0; c->ovr = 0;\n");
         k.append("  c->hz = hz; c->hbase = col * ").append(nh).append(";\n");
         k.append("  c->bx = bx0 + (col / ncz) * ").append(cw).append("; c->bz = bz0 + (col % ncz) * ").append(cw)
@@ -711,25 +869,49 @@ public final class ClEmitter {
         }
         // the block tree's x/z-only parts, once per block column of the region
         k.append("__kernel void k_bhoist(").append(COMMON_ARGS).append(", __global R* bh, int bx0, int bz0, int nbx, int nbz) {\n");
-        k.append("  int g = get_global_id(0); if (g >= nbx * nbz) return;\n").append(ctxInit()).append(COMMON_INIT);
+        k.append("  int g = get_global_id(0); if (g >= nbx * nbz) return;\n").append(ctxInit()).append(COMMON_INIT)
+            .append(askAs("((g / nbz) >> 4) * (nbz >> 4) + ((g % nbz) >> 4)"));
         k.append("  c->bx = bx0 + g / nbz; c->by = 0; c->bz = bz0 + g % nbz;\n");
         for (int i = 0; i < blockHoisted.size(); i++) {
             k.append("  bh[g * ").append(nb).append(" + ").append(i).append("] = xb_").append(i).append("(c);\n");
         }
         k.append("}\n");
-        // preliminary surface levels (chunk-independent: no chunk's flat range applies)
+        // preliminary surface levels, asked by no chunk: no flat-cache grid applies. With per-chunk levels, the quarts each walk asked
+        // follow the levels
         k.append("__kernel void k_surface(").append(COMMON_ARGS).append(", __global int* surf, int sqx0, int sqz0, int nsx, int nsz) {\n");
         k.append("  int g = get_global_id(0); if (g >= nsx * nsz) return;\n").append(ctxInit()).append(COMMON_INIT);
         k.append("  c->cqx0 = 0x40000000; c->cqz0 = 0x40000000;\n");
+        if (surfaceWindow) {
+            k.append("  c->tx0 = INT_MAX; c->tx1 = INT_MIN; c->tz0 = INT_MAX; c->tz1 = INT_MIN;\n");
+        }
         k.append("  c->bx = (sqx0 + g / nsz) << 2; c->bz = (sqz0 + g % nsz) << 2;\n");
         k.append(surfaceWalk());
-        k.append("  surf[g] = res;\n}\n");
-        // each chunk's own 5x5 quart columns, with the chunk's flat cache view (only used when a flat cache reads y)
-        k.append("__kernel void k_surface_in(").append(COMMON_ARGS).append(", __global int* surfIn, int cx0, int cz0, int hchunks, int nchunks) {\n");
-        k.append("  int g = get_global_id(0); if (g >= nchunks * 25) return;\n").append(ctxInit()).append(COMMON_INIT);
-        k.append("  int b = g / 25; int col = g % 25; int bcx = cx0 + b / hchunks; int bcz = cz0 + b % hchunks;\n");
-        k.append("  c->cqx0 = bcx * 4; c->cqz0 = bcz * 4;\n");
-        k.append("  c->bx = (bcx * 4 + col / 5) << 2; c->bz = (bcz * 4 + col % 5) << 2;\n");
+        k.append("  surf[g] = res;\n");
+        if (surfaceWindow) {
+            k.append("  __global int* t = surf + nsx * nsz + g * 4; t[0] = c->tx0; t[1] = c->tx1; t[2] = c->tz0; t[3] = c->tz1;\n");
+        }
+        k.append("}\n");
+        // each chunk's own quart columns, as the chunk sees its flat caches (surfacePerChunk)
+        int levels = ownLevels();
+        k.append("__kernel void k_surface_in(").append(COMMON_ARGS).append(", __global int* surfIn, int cx0, int cz0, int hchunks, int nchunks,"
+            + " __global const int* surf, int sqx0, int sqz0, int nsx, int nsz) {\n");
+        k.append("  int g = get_global_id(0); if (g >= nchunks * ").append(levels).append(") return;\n");
+        k.append("  int b = g / ").append(levels).append("; int col = g % ").append(levels).append("; int bcx = cx0 + b / hchunks; int bcz = cz0 + b % hchunks;\n");
+        if (surfaceWindow) {
+            // a column outside the chunk's grid has the shared level when its walk asked no quart of the grid: every test then answers
+            // no here too. The aquifer's cells ask no column at a chunk's last quart (their centres lie at most 9 blocks into a chunk).
+            // skip_sampling asks every quart from 4 before the chunk to 6 after its start
+            k.append("  int qx = bcx * 4 + ").append(LEVELS_X0).append(" + col / ").append(LEVELS_Z).append(", qz = bcz * 4 + ").append(LEVELS_Z0).append(" + col % ").append(LEVELS_Z)
+                .append(";\n");
+            k.append("  if ((uint) (qx - bcx * 4) >= 5u || (uint) (qz - bcz * 4) >= 5u) {\n    int s = (qx - sqx0) * nsz + (qz - sqz0); __global const int* t = surf + nsx * nsz + s * 4;\n");
+            k.append("    int every = (uint) (qx - bcx * 4 + 4) < 11u && (uint) (qz - bcz * 4 + 4) < 11u;\n");
+            k.append("    if (!every && ((qx & 3) == 3 || (qz & 3) == 3) || t[1] < bcx * 4 || t[0] > bcx * 4 + 4 || t[3] < bcz * 4 || t[2] > bcz * 4 + 4) { surfIn[g] = surf[s]; return; }\n  }\n");
+        } else {
+            k.append("  int qx = bcx * 4 + col / 5, qz = bcz * 4 + col % 5;\n");
+        }
+        k.append(ctxInit()).append(COMMON_INIT);
+        k.append("  c->cqx0 = bcx * 4; c->cqz0 = bcz * 4;\n").append(askAs("b"));
+        k.append("  c->bx = qx << 2; c->bz = qz << 2;\n");
         k.append(surfaceWalk());
         k.append("  surfIn[g] = res;\n}\n");
         // aquifer cells of every chunk of the region
@@ -739,7 +921,7 @@ public final class ClEmitter {
         k.append("  int g = get_global_id(0); if (g >= nchunks * ").append(cellsPerChunk).append(") return;\n").append(ctxInit()).append(COMMON_INIT);
         k.append("  int b = g / ").append(cellsPerChunk).append("; int ci = g % ").append(cellsPerChunk).append(";\n");
         k.append("  int bcx = cx0 + b / hchunks; int bcz = cz0 + b % hchunks;\n");
-        k.append("  c->cqx0 = bcx * 4; c->cqz0 = bcz * 4;\n");
+        k.append("  c->cqx0 = bcx * 4; c->cqz0 = bcz * 4;\n").append(askAs("b"));
         k.append("  int ii = ci % 3; int t = ci / 3; int kk = t % 3; int jj = t / 3;\n");
         k.append("  int gx = bcx - 1 + ii; int gy = ").append(minGridY).append(" + jj; int gz = bcz - 1 + kk;\n");
         k.append("  Xo r = xo_at(aqLo, aqHi, gx, gy, gz);\n");
@@ -802,7 +984,8 @@ public final class ClEmitter {
         k.append("  } else if (k == ").append(terrainInts() - 1).append(") {\n");
         k.append("    out[g] = blocks[(long) i * ").append(256 * height).append(" + 255 * ").append(height).append("] >> 7 & 1;\n");
         k.append("  } else {\n    int col = k - ").append(2 * cpc).append("; int qx = bcx * 4 + col / 5, qz = bcz * 4 + col % 5;\n");
-        k.append("    out[g] = ").append(surfacePerChunk ? "surfIn[b * 25 + col]" : "surf[(qx - sqx0) * nsz + (qz - sqz0)]").append(";\n  }\n}\n");
+        String own = surfaceWindow ? "surfIn[b * " + levels + " + (col / 5 - " + LEVELS_X0 + ") * " + LEVELS_Z + " + col % 5 - " + LEVELS_Z0 + "]" : "surfIn[b * 25 + col]";
+        k.append("    out[g] = ").append(surfacePerChunk ? own.replace("- -", "+ ") : "surf[(qx - sqx0) * nsz + (qz - sqz0)]").append(";\n  }\n}\n");
         if (biomes) {
             climateKernels(k);
         }
@@ -821,7 +1004,7 @@ public final class ClEmitter {
         k.append("  int g = get_global_id(0); if (g == 0) *tieCount = 0; if (g >= nchunks * 16) return;\n").append(ctxInit()).append(COMMON_INIT);
         k.append("  int b = g / 16; int qx = (g % 16) / 4; int qz = g % 4;\n");
         k.append("  int bcx = cx0 + b / hchunks; int bcz = cz0 + b % hchunks;\n");
-        k.append("  c->cqx0 = bcx * 4; c->cqz0 = bcz * 4;\n");
+        k.append("  c->cqx0 = bcx * 4; c->cqz0 = bcz * 4;\n").append(askAs("b"));
         k.append("  c->bx = bcx * 16 + qx * 4; c->by = ").append(minY).append("; c->bz = bcz * 16 + qz * 4;\n");
         for (int i = 0; i < climate.length; i++) {
             if (xz[i]) {
@@ -845,7 +1028,7 @@ public final class ClEmitter {
             .append("; int qx = r / ").append(4 * quartsY).append("; int qz = (r / ").append(quartsY).append(") % 4;\n");
         k.append("  int g = b * ").append(16 * quartsY).append(" + qy * 16 + qx * 4 + qz;\n");
         k.append("  int bcx = cx0 + b / hchunks; int bcz = cz0 + b % hchunks;\n");
-        k.append("  c->cqx0 = bcx * 4; c->cqz0 = bcz * 4;\n");
+        k.append("  c->cqx0 = bcx * 4; c->cqz0 = bcz * 4;\n").append(askAs("b"));
         k.append("  c->bx = bcx * 16 + qx * 4; c->by = ").append(minY).append(" + qy * 4; c->bz = bcz * 16 + qz * 4;\n");
         k.append("  __global const R* col = cz + (b * 16 + qx * 4 + qz) * ").append(climate.length).append(";\n");
         for (int i = 0; i < climate.length; i++) {
@@ -922,18 +1105,18 @@ public final class ClEmitter {
     }
 
     private void batchKernels(StringBuilder k, int cw, int per, int pc, int nh, int nb, int h) {
-        // each listed chunk's own corners. The roots read the chunk's beardifier, so border corners differ by chunk. Then the blocks.
-        // Both kernels are double. As with k_corner, a certified program leaves them out.
+        // each listed chunk's own corners. The roots read the chunk's beardifier or its flat-cache grid, so border corners differ by chunk.
+        // Then the blocks. Both kernels are double. As with k_corner, a certified program leaves them out.
         int fp64Kernel = k.length();
         k.append("__kernel void k_corner_pc(").append(COMMON_ARGS).append(", __global const R* hz, __global R* corners, int bx0, int bz0, int ncz, int ncy,"
             + " int hchunks, int n, __global const int* lst, __global const int* bp, __global const int* bj, __global const int* bidx, __global const float* bk, __global const int* ek) {\n");
         k.append("  int g = get_global_id(0); if (g >= n * ").append(pc).append(" * ncy) return;\n");
         k.append("  int li = g / (").append(pc).append(" * ncy); int rem = g % (").append(pc).append(" * ncy); int col = rem / ncy; int cy = rem % ncy;\n");
         k.append("  int b = lst[li]; int lcx = col / ").append(per + 1).append(", lcz = col % ").append(per + 1).append("; int ix = b / hchunks, iz = b % hchunks;\n");
-        k.append(ctxInit()).append(COMMON_INIT);
+        k.append(ctxInit()).append(COMMON_INIT).append(askAs("b"));
         k.append("  c->bp = bp; c->bj = bj; c->bk = bk; c->bps = bidx[li * 8]; c->bpn = bidx[li * 8 + 1]; c->bjs = bidx[li * 8 + 2]; c->bjn = bidx[li * 8 + 3];"
             + " c->ek = ek; c->epn = bidx[li * 8 + 4]; c->ovr = 0;\n");
-        k.append("  c->hz = hz; c->hbase = ((ix * ").append(per).append(" + lcx) * ncz + iz * ").append(per).append(" + lcz) * ").append(nh).append(";\n");
+        k.append("  c->hz = hz; c->hbase = ").append(hoistBase("b", "ix", "iz", "lcx", "lcz")).append(";\n");
         k.append("  c->bx = bx0 + ix * 16 + lcx * ").append(cw).append("; c->bz = bz0 + iz * 16 + lcz * ").append(cw)
             .append("; c->by = (cy + ").append(cellNoiseMinY).append(") * ").append(cellHeight).append(";\n");
         if (perChunkCorners) {
@@ -951,7 +1134,7 @@ public final class ClEmitter {
         k.append("  int li = g / ").append(256 * h).append("; int r = g % ").append(256 * h).append("; int Y = r % ").append(h).append("; int t = r / ").append(h)
             .append("; int lz = t & 15; int lx = t >> 4;\n");
         k.append("  int b = lst[li]; int X = (b / hchunks) * 16 + lx; int Z = (b % hchunks) * 16 + lz;\n");
-        k.append(ctxInit()).append(COMMON_INIT);
+        k.append(ctxInit()).append(COMMON_INIT).append(askAs("b"));
         k.append("  c->bp = bp; c->bj = bj; c->bk = bk; c->bps = bidx[li * 8]; c->bpn = bidx[li * 8 + 1]; c->bjs = bidx[li * 8 + 2]; c->bjn = bidx[li * 8 + 3];"
             + " c->ek = ek; c->epn = bidx[li * 8 + 4]; c->ovr = 0;\n");
         k.append("  int cellX = X / ").append(cw).append(", cellY = Y / ").append(cellHeight).append(", cellZ = Z / ").append(cw).append(";\n");
@@ -1139,6 +1322,7 @@ public final class ClEmitter {
             #define MINGY %d
             #define SKIP_AT SKIP_AT_VALUE
             #define SURF_PER_CHUNK SPC_VALUE
+            SURF_WINDOW
             #define FLUID_LAVA FLUID_LAVA_VALUE
             #define IS_LAVA(t) ((t) == ID_LAVA || (FLUID_LAVA && (t) == ID_WATER))
             #define IS_WATER(t) (!FLUID_LAVA && (t) == ID_WATER)
@@ -1150,7 +1334,7 @@ public final class ClEmitter {
             int iwrap_sub(int a, int b) { return (int) ((uint) a - (uint) b); }
             double jmap(double v, double a, double b, double c, double d) { return c + ((v - a) / (b - a)) * (d - c); }
             int surf_at(Ctx* c, __global const int* surf, __global const int* surfIn, int b, int sqx0, int sqz0, int nsz, int x, int z) {
-              if (SURF_PER_CHUNK) { int ix = (x >> 2) - c->cqx0, iz = (z >> 2) - c->cqz0; if ((unsigned) ix < 5u && (unsigned) iz < 5u) return surfIn[b * 25 + ix * 5 + iz]; }
+              if (SURF_PER_CHUNK) { int ix = (x >> 2) - c->cqx0 - SURF_X0, iz = (z >> 2) - c->cqz0 - SURF_Z0; if ((unsigned) ix < SURF_NX && (unsigned) iz < SURF_NZ) return surfIn[(b * SURF_NX + ix) * SURF_NZ + iz]; }
               return surf[((x >> 2) - sqx0) * nsz + ((z >> 2) - sqz0)];
             }
             /* NoiseBasedAquifer.skipSamplingAboveY: above the highest surface level over the chunk's cells (maxPreliminarySurfaceLevel) */
@@ -1395,13 +1579,71 @@ public final class ClEmitter {
               int p = tree_other(tb, toff, first, count, key, root, key[u], q0, q1, q2, q3, q4, q5, &t);
               return p < 0 ? -2 : t == 1 ? p : -1;
             }
-            """.replace("SPC_VALUE", surfacePerChunk ? "1" : "0").replace("SKIP_AT_VALUE", Integer.toString(cellsPerChunk * 5)).replace("FLUID_LAVA_VALUE", fluidLava ? "1" : "0").replace("PICKER_FN", pickerFunction()))
+            """.replace("SPC_VALUE", surfacePerChunk ? "1" : "0").replace("SURF_WINDOW", "#define SURF_X0 (" + (surfaceWindow ? LEVELS_X0 : 0) + ")\n#define SURF_Z0 ("
+                + (surfaceWindow ? LEVELS_Z0 : 0) + ")\n#define SURF_NX " + (surfaceWindow ? LEVELS_X : 5) + "\n#define SURF_NZ " + (surfaceWindow ? LEVELS_Z : 5))
+            .replace("SKIP_AT_VALUE", Integer.toString(cellsPerChunk * 5)).replace("FLUID_LAVA_VALUE", fluidLava ? "1" : "0").replace("PICKER_FN", pickerFunction()))
             .formatted(ID_AIR, ID_WATER, ID_LAVA, seaLevel,
                 Math.min(-54, seaLevel), minGridY,
                 ID_RAW_COPPER, ID_RAW_IRON, ID_COPPER_ORE, ID_DEEPSLATE_IRON_ORE, ID_GRANITE, ID_TUFF);
     }
 
     // ---- per-function emission -------------------------------------------------------------------------------------
+
+    /** What {@link Node.InFlatGrid} answers for every value {@code mode} computes, or null when it depends on the chunk ({@link #gridTest}). */
+    private Boolean gridAnswer(Node.InFlatGrid t, Mode mode) {
+        PointSites sites = sites(t);
+        if (sites != null) {
+            gridSites.add(sites);
+            return false;
+        }
+        return switch (mode) {
+            // a quart column that is in the grid of every chunk that asks it
+            case FLAT, HOIST, CORNER -> GridTests.unmoved(t) ? Boolean.FALSE : GridTests.inside(t, true) ? Boolean.TRUE : null;
+            default -> null;
+        };
+    }
+
+    /**
+     * Whether the block column is in the flat-cache grid of the chunk that asks. A context without a chunk has no grid. A block names
+     * its chunk. A column on a border does not, so there the kernel names the chunk ({@link #askAs}).
+     */
+    private String gridTest(Mode mode, String x, String z) {
+        if (mode == Mode.APOINT && surfaceWindow) {
+            return "in_grid(c, " + x + " >> 2, " + z + " >> 2)";
+        }
+        boolean block = mode == Mode.BLOCK || mode == Mode.VEIN || mode == Mode.XZBLOCK;
+        String cx = block ? "((c->bx >> 4) << 2)" : "c->cqx0", cz = block ? "((c->bz >> 4) << 2)" : "c->cqz0";
+        return "((uint) ((" + x + " >> 2) - " + cx + ") < 5u && (uint) ((" + z + " >> 2) - " + cz + ") < 5u)";
+    }
+
+    /** Whether the program computes {@code Math.sin} or {@code Math.cos} ({@link ClTrig}). The setup then checks this GPU's results. */
+    public boolean usesTrig;
+
+    /** {@code Math.sin} or {@code Math.cos} of a double expression. */
+    private String trig(Node.StaticCall c, String arg) {
+        if (!ClTrig.matchesJvm()) {
+            throw new Unsupported("Math." + c.name() + ": this JVM computes it by another algorithm than the one the GPU's form follows");
+        }
+        usesTrig = true;
+        return "java_" + c.name() + "(" + arg + ")";
+    }
+
+    /** By identity, and open to entries made while one is computed. */
+    private static final class MemoMap extends IdentityHashMap<Node, Boolean> {
+        @Override
+        public Boolean computeIfAbsent(Node n, Function<? super Node, ? extends Boolean> f) {
+            Boolean b = get(n);
+            if (b == null) {
+                b = f.apply(n);
+                put(n, b);
+            }
+            return b;
+        }
+    }
+
+    private static boolean isTrig(Node.StaticCall c) {
+        return c.owner().equals("java/lang/Math") && c.desc().equals("(D)D") && (c.name().equals("sin") || c.name().equals("cos"));
+    }
 
     private final class Fn {
         final Mode mode;
@@ -1589,6 +1831,10 @@ public final class ClEmitter {
                 }
                 case Node.IntToDouble i -> tmp(sb, "(R) (double) (" + evInt(i.value(), sb) + ")");
                 case Node.RoundFloat r -> tmp(sb, "(R) (float) " + ev(r.value(), sb));
+                case Node.InFlatGrid g -> {
+                    Boolean known = gridAnswer(g, mode);
+                    yield known != null ? lit(known ? 1.0 : 0.0) : tmp(sb, gridTest(mode, evInt(g.x(), sb), evInt(g.z(), sb)) + " ? " + lit(1.0) + " : " + lit(0.0));
+                }
             };
         }
 
@@ -1755,6 +2001,7 @@ public final class ClEmitter {
                 case "java/lang/Math.floor(D)D" -> "floor(" + args.get(0) + ")";
                 case "java/lang/Math.ceil(D)D" -> "ceil(" + args.get(0) + ")";
                 case "java/lang/Math.sqrt(D)D" -> "sqrt(" + args.get(0) + ")";
+                case "java/lang/Math.sin(D)D", "java/lang/Math.cos(D)D" -> "(R) " + trig(c, "(double) " + args.get(0));
                 case "net/minecraft/util/Mth.clamp(DDD)D" -> "jclamp(" + args.get(0) + ", " + args.get(1) + ", " + args.get(2) + ")";
                 // y_clamped_gradient at another position (dfc.ir.CoordSubstitution)
                 case "net/minecraft/util/Mth.clampedMap(DDDDD)D" -> "jclampedMap(" + String.join(", ", args) + ")";
@@ -2060,6 +2307,10 @@ public final class ClEmitter {
                     String[] x = ffCoordinate(na.x(), sb), y = ffCoordinate(na.y(), sb), z = ffCoordinate(na.z(), sb);
                     yield noise32(na.spec(), x[0], y[0], z[0], x[1], y[1], z[1], sb);
                 }
+                case Node.InFlatGrid g -> {
+                    Boolean known = gridAnswer(g, base);
+                    yield known != null ? constant(known ? 1.0 : 0.0) : tmp(sb, gridTest(base, evInt32(g.x(), sb), evInt32(g.z(), sb)) + " ? 1.0f : 0.0f", "0.0f");
+                }
                 default -> throw new Unsupported("certified fp32 does not cover " + n.getClass().getSimpleName());
             };
         }
@@ -2067,6 +2318,9 @@ public final class ClEmitter {
         /** Lifted code's static calls: double arithmetic and the {@code Math}/{@code Mth} functions GA2's emitter knows to be exact. */
         private V staticCall32(Node.StaticCall c, StringBuilder sb) {
             String extern = extern(c);
+            if (isCellPoint(c)) {
+                throw new Unsupported("certified fp32: a cell's point outside a position");
+            }
             if (extern != null) {
                 // a coordinate made of block coordinates and constants is computed in double as Java computes it (exact). Any other
                 // coordinate is the certified value. It is exact when its error is 0. Otherwise the cell is rechecked in fp64.
@@ -2153,6 +2407,14 @@ public final class ClEmitter {
                         .append(", 0.0f)), 0x1p-126f) + RND(").append(n0).append(");\n");
                     return v;
                 }
+                case "java/lang/Math.sin(D)D", "java/lang/Math.cos(D)D" -> {
+                    // Computed in double, then rounded. Neither changes faster than its argument, and the constant is far above the
+                    // error of the double computation itself.
+                    V x = a.get(0);
+                    V v = tmp(sb, "(float) " + trig(c, "(double) " + x.v()), "0.0f");
+                    sb.append("  ").append(v.e()).append(" = ").append(x.e()).append(" + 0x1p-48f + RND(").append(n0).append(");\n");
+                    return v;
+                }
                 case "net/minecraft/util/Mth.clamp(DDD)D" -> {
                     // 1-Lipschitz in each argument while lo <= hi. With lo > hi, it steps from lo to hi at x = lo.
                     V x = a.get(0), lo = a.get(1), hi = a.get(2);
@@ -2221,6 +2483,12 @@ public final class ClEmitter {
                     };
                 }
                 case INode.IntNeg g -> "(-" + evInt32(g.a(), sb) + ")";
+                case INode.DoubleToInt d when exactPosition(d.value()) -> {
+                    // the double program's function, once per corner or block
+                    String r = "q" + tmp++;
+                    sb.append("  int ").append(r).append(" = convert_int_sat_rtz((double) ").append(fns.get(base).sharedCall(d.value())).append(");\n");
+                    yield r;
+                }
                 case INode.DoubleToInt d when d.value() instanceof Node.StaticCall s && s.owner().equals("$op") && s.name().equals("dadd")
                     && s.args().get(0) instanceof Node.IntToDouble i && s.args().get(1) instanceof Node shift -> {
                     // (int) ((double) coordinate + shift), a shifted position: the int part stays exact in double. Only the shift's error
@@ -2260,6 +2528,37 @@ public final class ClEmitter {
                     String b = evInt32(s.whenFall(), sb);
                     yield "((" + cond + ") ? (" + a + ") : (" + b + "))";
                 }
+            };
+        }
+
+        /**
+         * Whether {@code n} is a position made of whole numbers: coordinates, constants, cells' points, grid tests and the operations on
+         * them. The double program's function then costs no noise. Such a position can be beyond what a float holds.
+         */
+        private boolean exactPosition(Node n) {
+            return exact.computeIfAbsent(n, m -> switch (m) {
+                case Node.Const k -> true;
+                case Node.IntToDouble i -> exactInt(i.value());
+                case Node.InFlatGrid g -> exactInt(g.x()) && exactInt(g.z());
+                case Node.StaticCall s when isCellPoint(s) -> true;
+                case Node.StaticCall s when s.owner().equals("$op") || s.owner().equals("java/lang/Math") && s.name().equals("floor") ->
+                    s.args().stream().allMatch(a -> a instanceof Node c && exactPosition(c));
+                default -> false;
+            });
+        }
+
+        private final Map<Node, Boolean> exact = new MemoMap();
+
+        private boolean exactInt(INode n) {
+            return switch (n) {
+                case INode.IntConst c -> true;
+                case INode.IntCoord c -> true;
+                case INode.IntBin b -> exactInt(b.a()) && exactInt(b.b());
+                case INode.IntNeg g -> exactInt(g.a());
+                case INode.DoubleToInt d -> exactPosition(d.value());
+                case INode.IntStaticCall c -> false;
+                case INode.SelectInt s -> s.cond().a() != null && exactPosition(s.cond().a()) && exactPosition(s.cond().b()) && exactInt(s.whenJump())
+                    && exactInt(s.whenFall());
             };
         }
 
@@ -2588,31 +2887,9 @@ public final class ClEmitter {
      */
     private static final Set<String> INSIDE_ONLY = Set.of("final_density", "vein_toggle", "vein_ridged", "vein_gap", "barrier");
 
-    /**
-     * Whether every flat cache in a router field holds a function of x and z alone. Inside its range, a NoiseChunk's flat cache
-     * answers from its fill at y = 0. When this holds, the flat cache gives the field's value at the point wherever it is asked.
-     */
-    public boolean flatCachesXz(String field) {
-        Node root = router.get(field);
-        if (root == null) {
-            return true;
-        }
-        Set<Node> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-        ArrayDeque<Node> stack = new ArrayDeque<>();
-        stack.push(root);
-        seen.add(root);
-        while (!stack.isEmpty()) {
-            Node n = stack.pop();
-            if (n instanceof Node.Marker m && m.type() == Node.MarkerType.FLAT_CACHE && !pointDeps.of(m.child()).isXzOrConst()) {
-                return false;
-            }
-            for (Node c : RefCount.children(n)) {
-                if (seen.add(c)) {
-                    stack.push(c);
-                }
-            }
-        }
-        return true;
+    /** Whether the surface level function reads a flat cache at another column than the one it is asked at. */
+    public boolean levelsReadElsewhere() {
+        return !GridTests.of(levelRoots()).isEmpty();
     }
 
     /** Sets {@link #c2dKind} from which router fields reach a cache_2d whose child reads y. */
@@ -2754,9 +3031,9 @@ public final class ClEmitter {
         if (!exactPow2) {
             throw new Unsupported("a noise octave's input factor is not a float");
         }
-        // |improved noise| < 1.04: the limit noises of blended noise are bounded by 1.1 * (2^16 - 1) / 512
+        // a smeared octave stays within FusedNoise.SMEARED_BOUND (1.5377), so a limit sum within 1.5377 * (2^16 - 1) / 512 = 196.8
         return """
-            #define BL_LIM 141.0f
+            #define BL_LIM 198.0f
             /* one lattice coordinate of an octave: vanilla's wrap(x * f) + offset (in double) as float-float, its cell and fraction; the noise is
                continuous across cells, so a cell other than vanilla's (a coordinate within its error of an integer) only moves the point by that
                error, which the caller bounds; a coordinate within its error of the wrap's step (vanilla's own discontinuity) marks the cell */
@@ -2770,11 +3047,12 @@ public final class ClEmitter {
                 d = ff_add(d, (ff) (-k * 0x1p25f, 0.0f));
               }
               ff p = ff_add(d, (ff) (oh, ol));
+              /* the cell as an int: the wrapped coordinate plus the offset can be beyond 2^24, where a float holds no odd number */
               float fl = floor(p.x);
-              if (p.x == fl && p.y < 0.0f) fl -= 1.0f;
-              *frac = ff_fast(p.x - fl, p.y);
+              int below = p.x == fl && p.y < 0.0f;
+              *frac = ff_fast(p.x - fl + (float) below, p.y);
               *el = ea;
-              return (int) fl;
+              return (int) fl - below;
             }
             /* lat2 with the fraction rounded to a float */
             int lat(ff x, float f, float oh, float ol, float ein, float* frac, float* el, int* unc) {
@@ -3191,7 +3469,7 @@ public final class ClEmitter {
         // region corners
         k.append("__kernel void k_corner32(").append(COMMON_ARGS).append(", __global const R* hz, __global float* corners, __global float* cornersE, int bx0, int bz0, int ncx, int ncz, int ncy) {\n");
         k.append("  int g = get_global_id(0); if (g >= ncx * ncz * ncy) return;\n");
-        k.append("  int col = g / ncy; int cy = g % ncy;\n").append(ctxInit()).append(COMMON_INIT).append("  reset32(c);\n");
+        k.append("  int col = g / ncy; int cy = g % ncy;\n").append(ctxInit()).append(COMMON_INIT).append(askAsOneOf("col / ncz", "col % ncz")).append("  reset32(c);\n");
         k.append("  c->bps = 0; c->bpn = 0; c->bjs = 0; c->bjn = 0; c->epn = 0; c->ovr = 0;\n");
         k.append("  c->hz = hz; c->hbase = col * ").append(nh).append(";\n");
         k.append("  c->bx = bx0 + (col / ncz) * ").append(cw).append("; c->bz = bz0 + (col % ncz) * ").append(cw)
@@ -3212,10 +3490,10 @@ public final class ClEmitter {
         k.append("  int g = get_global_id(0); if (g >= n * ").append(pc).append(" * ncy) return;\n");
         k.append("  int li = g / (").append(pc).append(" * ncy); int rem = g % (").append(pc).append(" * ncy); int col = rem / ncy; int cy = rem % ncy;\n");
         k.append("  int b = lst[li]; int lcx = col / ").append(per + 1).append(", lcz = col % ").append(per + 1).append("; int ix = b / hchunks, iz = b % hchunks;\n");
-        k.append(ctxInit()).append(COMMON_INIT).append("  reset32(c);\n");
+        k.append(ctxInit()).append(COMMON_INIT).append(askAs("b")).append("  reset32(c);\n");
         k.append("  c->bp = bp; c->bj = bj; c->bk = bk; c->bps = bidx[li * 8]; c->bpn = bidx[li * 8 + 1]; c->bjs = bidx[li * 8 + 2]; c->bjn = bidx[li * 8 + 3];"
             + " c->ek = ek; c->epn = bidx[li * 8 + 4]; c->ovr = 0;\n");
-        k.append("  c->hz = hz; c->hbase = ((ix * ").append(per).append(" + lcx) * ncz + iz * ").append(per).append(" + lcz) * ").append(nh).append(";\n");
+        k.append("  c->hz = hz; c->hbase = ").append(hoistBase("b", "ix", "iz", "lcx", "lcz")).append(";\n");
         k.append("  c->bx = bx0 + ix * 16 + lcx * ").append(cw).append("; c->bz = bz0 + iz * 16 + lcz * ").append(cw)
             .append("; c->by = (cy + ").append(cellNoiseMinY).append(") * ").append(cellHeight).append(";\n");
         if (perChunkCorners) {
@@ -3239,7 +3517,7 @@ public final class ClEmitter {
         k.append("  int li = g / ").append(256 * h).append("; int r = g % ").append(256 * h).append("; int Y = r % ").append(h).append("; int t = r / ").append(h)
             .append("; int lz = t & 15; int lx = t >> 4;\n");
         k.append("  int b = lst[li]; int X = (b / hchunks) * 16 + lx; int Z = (b % hchunks) * 16 + lz;\n");
-        k.append(ctxInit()).append(COMMON_INIT).append("  reset32(c);\n");
+        k.append(ctxInit()).append(COMMON_INIT).append(askAs("b")).append("  reset32(c);\n");
         k.append("  c->bp = bp; c->bj = bj; c->bk = bk; c->bps = bidx[li * 8]; c->bpn = bidx[li * 8 + 1]; c->bjs = bidx[li * 8 + 2]; c->bjn = bidx[li * 8 + 3];"
             + " c->ek = ek; c->epn = bidx[li * 8 + 4]; c->ovr = 0;\n");
         k.append("  int cellX = X / ").append(cw).append(", cellY = Y / ").append(cellHeight).append(", cellZ = Z / ").append(cw).append(";\n");
@@ -3298,11 +3576,11 @@ public final class ClEmitter {
         k.append("  int g = get_global_id(0); int ri = g / ccap; int kk = g % ccap; if (ri >= ").append(nr).append(" || kk >= rcount[1]) return;\n");
         k.append("  int idx = clist[kk]; int cy = idx % ncy; int t = idx / ncy; int col = t % ").append(pc).append("; int li = t / ").append(pc).append(";\n");
         k.append("  int b = lst[li]; int ix = b / hchunks, iz = b % hchunks;\n");
-        k.append(ctxInit()).append(COMMON_INIT);
+        k.append(ctxInit()).append(COMMON_INIT).append(askAs("b"));
         k.append("  c->bp = bp; c->bj = bj; c->bk = bk; c->bps = bidx[li * 8]; c->bpn = bidx[li * 8 + 1]; c->bjs = bidx[li * 8 + 2]; c->bjn = bidx[li * 8 + 3];"
             + " c->ek = ek; c->epn = bidx[li * 8 + 4]; c->ovr = 0;\n");
         k.append("  int colX = ix * ").append(per).append(" + col / ").append(per + 1).append(", colZ = iz * ").append(per).append(" + col % ").append(per + 1).append(";\n");
-        k.append("  c->hz = hz; c->hbase = (colX * ncz + colZ) * ").append(nh).append(";\n");
+        k.append("  c->hz = hz; c->hbase = ").append(chunkHoist ? "(b * " + pc + " + col) * " + nh : "(colX * ncz + colZ) * " + nh).append(";\n");
         k.append("  c->bx = bx0 + colX * ").append(cw).append("; c->bz = bz0 + colZ * ").append(cw).append("; c->by = (cy + ").append(cellNoiseMinY)
             .append(") * ").append(cellHeight).append(";\n");
         k.append("  R v = 0;\n  switch (ri) {\n");
@@ -3321,7 +3599,7 @@ public final class ClEmitter {
             .append("; t /= ").append(per).append("; int cellX = t % ").append(per).append("; int li = t / ").append(per).append(";\n");
         k.append("  int b = lst[li]; int lx = cellX * ").append(cw).append(" + ixc, lz = cellZ * ").append(cw).append(" + izc; int X = (b / hchunks) * 16 + lx, Z = (b % hchunks) * 16 + lz;")
             .append(" int Y = cellY * ").append(cellHeight).append(" + iy;\n");
-        k.append(ctxInit()).append(COMMON_INIT);
+        k.append(ctxInit()).append(COMMON_INIT).append(askAs("b"));
         k.append("  c->bp = bp; c->bj = bj; c->bk = bk; c->bps = bidx[li * 8]; c->bpn = bidx[li * 8 + 1]; c->bjs = bidx[li * 8 + 2]; c->bjn = bidx[li * 8 + 3];"
             + " c->ek = ek; c->epn = bidx[li * 8 + 4]; c->ovr = 0;\n");
         k.append("  c->cr = cval; c->rstride = ").append(pc).append(" * ncy; c->csx = ").append(per + 1).append(" * ncy; c->csz = ncy; c->cbase = li * ").append(nr * pc)
@@ -3900,6 +4178,9 @@ public final class ClEmitter {
             """);
         sb.append(prec == Prec.F64 ? "#define lerp3 lerp3d\n#define lerpR lerpd\n" : "#define lerp3 lerp3f\n#define lerpR lerpf\n");
         sb.append(XO).append(ExternSamplers.gpuSource());
+        if (usesTrig) {
+            sb.append(ClTrig.source());
+        }
         return sb.toString();
     }
 
@@ -3971,9 +4252,15 @@ public final class ClEmitter {
         }
         return switch (form.kind()) {
             case ExternSamplers.GpuForm.FNL_CELLULAR -> "fnl_cellular";
-            case ExternSamplers.GpuForm.LITHO_CELLULAR -> "litho_cellular";
+            case ExternSamplers.GpuForm.FNL_GRADIENT -> "fnl_gradient";
+            case ExternSamplers.GpuForm.LITHO_CELLULAR, ExternSamplers.GpuForm.LITHO_CELL_POINT -> "litho_cellular";
             default -> null;
         };
+    }
+
+    /** A call that gives a cell's point ({@code ExternSamplers.GpuForm.LITHO_CELL_POINT}). */
+    private static boolean isCellPoint(Node.StaticCall c) {
+        return extern(c) != null && ExternSamplers.gpu(((INode.IntConst) c.args().get(0)).value()).kind() == ExternSamplers.GpuForm.LITHO_CELL_POINT;
     }
 
     private final Map<Integer, String> externArgs = new LinkedHashMap<>();
@@ -4022,7 +4309,8 @@ public final class ClEmitter {
     static final String BEARD = """
         double bury(double a, double b, double cz) { double d = sqrt(a * a + b * b + cz * cz); return jclampedMap(d, 0.0, 6.0, 1.0, 0.0); }
         double fast_inv_sqrt(double n) { double d0 = 0.5 * n; long i = as_long(n); i = 6910469410427058090L - (i >> 1); double x = as_double(i); return x * (1.5 - d0 * x * x); }
-        /* EnhancedTerrainAdaptation.computeDensityFactor of YUNG's API (t[7] == 0) and Integrated API, over the batch's adaptation table */
+        /* EnhancedTerrainAdaptation.computeDensityFactor of YUNG's API (bit 0 of t[7] clear) and Integrated API, over the batch's
+           adaptation table. Bit 1: the mod takes Mth.invSqrt (JOML's 1 / sqrt), else Mth.fastInvSqrt */
         double enh_factor(__global const int* ek, __global const int* t, int dx, int dy, int dz, int yRel) {
           int size = t[0]; int rad = size / 2;
           int i = dx + rad, j = dy + rad, k = dz + rad;
@@ -4030,12 +4318,13 @@ public final class ClEmitter {
           float kv = as_float(ek[t[1] + (k * size * size + i * size + j)]);
           double d0 = (double) yRel + 0.5;
           double d1 = (double) dx * (double) dx + d0 * d0 + (double) dz * (double) dz;
-          if (t[7] == 0) {
-            double d2 = fabs((d0 * fast_inv_sqrt(d1 / 2.0)) / 2.0);
+          double root = (t[7] & 2) != 0 ? 1.0 / sqrt(d1 / 2.0) : fast_inv_sqrt(d1 / 2.0);
+          if ((t[7] & 1) == 0) {
+            double d2 = fabs((d0 * root) / 2.0);
             int mod = d0 > 0.0 ? t[2] : t[3];
             return (d2 * (double) kv) * (double) mod;
           }
-          double d2 = ((-d0) * fast_inv_sqrt(d1 / 2.0)) / 2.0;
+          double d2 = ((-d0) * root) / 2.0;
           if (d2 > 0.0 && !t[5]) return 0.0;
           if (d2 < 0.0 && !t[4]) return 0.0;
           return d2 * (double) kv;

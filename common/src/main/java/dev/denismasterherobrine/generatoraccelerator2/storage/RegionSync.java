@@ -28,7 +28,9 @@ import javax.annotation.Nullable;
  *
  * <p>Here the files are opened without {@code DSYNC}. The IO thread writes the same bytes to the same places, and the file
  * is forced to the disk once per batch: when {@link #MAX_BATCH} chunks were written since the last force, or
- * {@link #delayMs} after the first of them (a thread of its own forces files whose time is up). Vanilla's own flush points
+ * {@link #delayMs} after the first of them. A thread of its own forces the files, those whose time is up and, since Dec 2026,
+ * those whose batch is full: the IO thread used to force a full batch itself and wrote nothing for as long as the force took
+ * (2 ms on an NVMe drive, 35 to 40 ms on a hard disk, every 64 chunks). It now wakes that thread and goes on writing. Vanilla's own flush points
  * stay: {@code RegionFile.flush} (a {@code /save-all flush}, the shutdown) and {@code close} force the file as before. So
  * what reaches the disk is the same, and a crash loses at most the last batch, the way vanilla's {@code sync-chunk-writes=false}
  * loses the last writes. {@code syncDelayMs = 0} in the storage config keeps vanilla's write-through, as does any other mod's
@@ -40,6 +42,8 @@ public final class RegionSync {
     private static final Logger LOGGER = Ga2Log.get("Storage");
     /** Writes to a file before it is forced ahead of its time. */
     static final int MAX_BATCH = 64;
+    /** {@code -Dgeneratoraccelerator2.syncForceInline=true}: the IO thread forces a full batch itself, as before Dec 2026. */
+    private static final boolean INLINE_FORCE = Boolean.getBoolean("generatoraccelerator2.syncForceInline");
     public static final LongAdder WRITES = new LongAdder();
     public static final LongAdder FORCES = new LongAdder();
     /** Forces because a batch was full, because its time was up, and by vanilla's own flush. */
@@ -90,12 +94,15 @@ public final class RegionSync {
      * Whether a synced write costs enough here for batching to pay, decided once per run by {@link #probe}. Null until probed.
      * Measured on a Windows desktop: a write-through write of a chunk and its header costs 0.3 to 0.5 ms more than a plain
      * write on a hard disk (the disk's own cache takes the write) and 0.16 ms on an NVMe drive, while a full flush costs 35 to
-     * 40 ms on the hard disks and 2 ms on the NVMe drive. Batching loses there. It pays where the system waits for the platter
-     * on every write-through write, 10 to 30 ms each.
+     * 40 ms on the hard disks and 2 ms on the NVMe drive. Batching loses on those hard disks. It pays where the system waits for
+     * the platter on every write-through write, 10 to 30 ms each, and on a drive whose force is cheap: a batch of 64 costs the
+     * NVMe drive 0.06 ms per write against 0.19 write-through. The probe times both ways.
      */
     private static volatile Boolean worthIt;
     /** Write-through cost, in ms per 8 KB write, from which batching pays. 0 skips the probe and batches everywhere. {@code -Dgeneratoraccelerator2.syncProbeMs}. */
     static final double PROBE_THRESHOLD_MS = Double.parseDouble(System.getProperty("generatoraccelerator2.syncProbeMs", "2.0"));
+    /** Batching also pays where a batched write costs less than this share of a write-through write. */
+    static final double BATCH_SHARE = 0.6;
     private static volatile double probedMs = Double.NaN;
 
     /**
@@ -139,23 +146,41 @@ public final class RegionSync {
                 buffer.put(i, (byte) (i * 31));
             }
             double ms;
+            double plainMs;
+            double forceMs;
+            int writes = 4;
             try (FileChannel channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
                 StandardOpenOption.DSYNC)) {
                 buffer.position(0);
                 channel.write(buffer, 0L); // the file's first write, which also makes it
-                int writes = 4;
                 long start = System.nanoTime();
                 for (int i = 1; i <= writes; i++) {
                     buffer.position(0);
                     channel.write(buffer, (long) i * 8192L);
                 }
                 ms = (System.nanoTime() - start) / 1e6 / writes;
+            }
+            // the batched way: plain writes, then one force of the file
+            try (FileChannel channel = FileChannel.open(file, StandardOpenOption.WRITE)) {
+                long start = System.nanoTime();
+                for (int i = 1; i <= writes; i++) {
+                    buffer.position(0);
+                    channel.write(buffer, (long) (i + writes) * 8192L);
+                }
+                long written = System.nanoTime();
+                channel.force(false);
+                plainMs = (written - start) / 1e6 / writes;
+                forceMs = (System.nanoTime() - written) / 1e6;
             } finally {
                 Files.deleteIfExists(file);
             }
             probedMs = ms;
-            boolean worth = ms >= PROBE_THRESHOLD_MS;
-            LOGGER.info("region write-through costs {} ms per write -> {}", String.format(Locale.ROOT, "%.2f", ms),
+            // A batch of MAX_BATCH writes costs its plain writes and one force. On an NVMe drive that is 0.03 + 2 / 64 ms per write
+            // against 0.19 ms write-through. On a hard disk with a write cache the force alone costs 35-40 ms, and batching loses.
+            double batchedMs = plainMs + forceMs / MAX_BATCH;
+            boolean worth = ms >= PROBE_THRESHOLD_MS || batchedMs < BATCH_SHARE * ms;
+            LOGGER.info("region write-through costs {} ms per write, batched {} ms (force {} ms) -> {}", String.format(Locale.ROOT, "%.2f", ms),
+                String.format(Locale.ROOT, "%.3f", batchedMs), String.format(Locale.ROOT, "%.1f", forceMs),
                 worth ? "files synced in batches" : "vanilla's write-through kept");
             return worth;
         } catch (IOException e) {
@@ -174,11 +199,16 @@ public final class RegionSync {
 
     /** A chunk or header write of {@code file} ended. */
     public static void written(Batched file) {
+        written(file, 1);
+    }
+
+    /** {@code count} chunk writes of {@code file} ended together ({@link WriteBatches}). */
+    public static void written(Batched file, int count) {
         if (!file.ga2$batched()) {
             return;
         }
-        WRITES.increment();
-        int writes = file.ga2$dirtyWrites() + 1;
+        WRITES.add(count);
+        int writes = file.ga2$dirtyWrites() + count;
         file.ga2$setDirtyWrites(writes);
         if (file.ga2$dirtySince() == 0L) {
             file.ga2$setDirtySince(System.nanoTime());
@@ -186,7 +216,16 @@ public final class RegionSync {
             ensureTimer();
         }
         if (writes >= MAX_BATCH) {
-            force(file, FORCES_FULL);
+            if (INLINE_FORCE) {
+                force(file, FORCES_FULL);
+            } else if (writes - count < MAX_BATCH) {
+                // the batch just became full: the sync thread forces it now. A wake-up while it forces another file is kept
+                ensureTimer();
+                Thread thread = timer;
+                if (thread != null) {
+                    LockSupport.unpark(thread);
+                }
+            }
         }
     }
 
@@ -231,12 +270,18 @@ public final class RegionSync {
         }
     }
 
-    /** Forces every file whose first unforced write is at least {@code delayNanos} old. For the timer and the tests. */
+    /** Forces every file whose batch is full or whose first unforced write is at least {@code delayNanos} old. For the timer and the tests. */
     static int forceDue(long now, long delayNanos) {
         int forced = 0;
         for (Batched file : DIRTY) {
             long since = file.ga2$dirtySince();
-            if (since != 0L && now - since >= delayNanos) {
+            if (since == 0L) {
+                continue;
+            }
+            if (file.ga2$dirtyWrites() >= MAX_BATCH) {
+                force(file, FORCES_FULL);
+                forced++;
+            } else if (now - since >= delayNanos) {
                 force(file, FORCES_DUE);
                 forced++;
             }

@@ -1,7 +1,13 @@
 package dev.denismasterherobrine.generatoraccelerator2.chunkload;
 
 import dev.denismasterherobrine.generatoraccelerator2.compat.chunky.ChunkyHolds;
+import dev.denismasterherobrine.generatoraccelerator2.compat.chunky.ChunkyRequests;
+import dev.denismasterherobrine.generatoraccelerator2.fluid.PostProcessShapes;
 import dev.denismasterherobrine.generatoraccelerator2.fluid.StillWater;
+import dev.denismasterherobrine.generatoraccelerator2.memory.NoiseChunkRelease;
+import dev.denismasterherobrine.generatoraccelerator2.memory.ProtoDrops;
+import dev.denismasterherobrine.generatoraccelerator2.memory.UnloadBacklog;
+import dev.denismasterherobrine.generatoraccelerator2.memory.WriteBacklog;
 import it.unimi.dsi.fastutil.longs.Long2LongLinkedOpenHashMap;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -64,6 +70,8 @@ public final class ChunkLoadStats {
     public static final LongAdder UNLOADS = new LongAdder();
     public static final LongAdder RELOADS = new LongAdder();
     public static final LongAdder RELOAD_AGE_MS = new LongAdder();
+    /** Chunks read from disk that unloaded with nothing changed and were not written again ({@code storage.CleanLoads}). */
+    public static final LongAdder CLEAN_UNLOADS = new LongAdder();
     // server thread
     public static final Timer MAIN_TASKS = new Timer();
     public static final Timer ENTITY_ADDS = new Timer();
@@ -73,6 +81,8 @@ public final class ChunkLoadStats {
     public static final Timer POST_PROCESS = new Timer();
     public static final LongAdder FLUID_TICKS = new LongAdder();
     public static final LongAdder FLUID_TICKS_SKIPPED = new LongAdder();
+    /** Of those, the ticks that needed a wall or were lava. */
+    public static final LongAdder FLUID_TICKS_SKIPPED_WALLS = new LongAdder();
     // chunk packets
     public static final Timer SEND = new Timer();
     public static final Timer PREPARE = new Timer();
@@ -86,13 +96,19 @@ public final class ChunkLoadStats {
     public static final LongAdder GRAPH_SHOWN = new LongAdder();
     public static final LongAdder GRAPH_TRAVEL = new LongAdder();
     public static final AtomicLong GRAPH_TRAVEL_MAX = new AtomicLong();
+    public static final LongAdder GRAPH_KEPT = new LongAdder();
+    public static final LongAdder GRAPH_KEPT_TIMES = new LongAdder();
 
     /** On the render thread, when a rebuilt graph is shown. {@code travel} is how far the camera moved meanwhile, in blocks. */
-    public static void graphShown(long travel) {
+    public static void graphShown(long travel, int kept) {
         GRAPH_SHOWN.increment();
         GRAPH_TRAVEL.add(travel);
         if (travel > GRAPH_TRAVEL_MAX.get()) {
             GRAPH_TRAVEL_MAX.set(travel);
+        }
+        if (kept > 0) {
+            GRAPH_KEPT.add(kept);
+            GRAPH_KEPT_TIMES.increment();
         }
     }
 
@@ -138,13 +154,18 @@ public final class ChunkLoadStats {
         for (Timer t : List.of(SLOT_WAIT, TICKET_READY, DISK_LOAD, MAIN_TASKS, ENTITY_ADDS, POST_PROCESS, SEND, PREPARE, CLIENT_CHUNK, GRAPH_REBUILD)) {
             t.reset();
         }
-        for (LongAdder a : List.of(TICKETS_QUEUED, UNLOADS, RELOADS, RELOAD_AGE_MS,
-            ENTITY_CHUNKS, ENTITY_DEFERRED, FLUID_TICKS, FLUID_TICKS_SKIPPED, PREPARED, PREPARED_USED, PREPARED_STALE,
-            GRAPH_SHOWN, GRAPH_TRAVEL)) {
+        for (LongAdder a : List.of(TICKETS_QUEUED, UNLOADS, RELOADS, RELOAD_AGE_MS, CLEAN_UNLOADS,
+            ENTITY_CHUNKS, ENTITY_DEFERRED, FLUID_TICKS, FLUID_TICKS_SKIPPED, FLUID_TICKS_SKIPPED_WALLS, PostProcessShapes.SHAPES_ASKED,
+            PostProcessShapes.SHAPES_LEFT_OUT, PREPARED, PREPARED_USED, PREPARED_STALE, GRAPH_SHOWN, GRAPH_TRAVEL, GRAPH_KEPT,
+            GRAPH_KEPT_TIMES)) {
             a.reset();
         }
         GRAPH_TRAVEL_MAX.set(0);
+        UnloadBacklog.reset();
+        WriteBacklog.reset();
+        ChunkyRequests.HELD_FOR_WRITES.reset();
         ChunkyHolds.resetCounts();
+        ProtoDrops.resetCounts();
         PresentChunks.ANSWERED.reset();
         UNLOADED.clear();
         since = System.nanoTime();
@@ -164,9 +185,16 @@ public final class ChunkLoadStats {
         out.add("chunks read from disk on the server thread: " + DISK_LOAD.describe() + "; unloaded " + String.format(Locale.ROOT, "%,d", UNLOADS.sum())
             + ", read back within " + RELOAD_WINDOW_MS / 1000 + " s of their unload " + String.format(Locale.ROOT, "%,d", RELOADS.sum())
             + (RELOADS.sum() > 0 ? String.format(Locale.ROOT, " (%.1f s after it on average)", RELOAD_AGE_MS.sum() / 1000.0 / RELOADS.sum()) : ""));
+        out.add(String.format(Locale.ROOT, "saves: chunks read from disk and unloaded unchanged, not written again %,d; "
+            + "NoiseChunks released after their last step %,d; unload backlog %s; saves waiting for their write %s, Chunky held back for them %,d times",
+            CLEAN_UNLOADS.sum(), NoiseChunkRelease.RELEASED.sum(), UnloadBacklog.describe(), WriteBacklog.describe(), ChunkyRequests.HELD_FOR_WRITES.sum()));
         String holds = ChunkyHolds.report();
         if (holds != null) {
             out.add(holds);
+        }
+        String drops = ProtoDrops.describe();
+        if (drops != null) {
+            out.add(drops);
         }
         long present = PresentChunks.ANSWERED.sum();
         if (present > 0) {
@@ -179,8 +207,11 @@ public final class ChunkLoadStats {
         long fluidTicks = FLUID_TICKS.sum();
         long skipped = FLUID_TICKS_SKIPPED.sum();
         out.add("chunks made ticking, post-processing on the server thread: " + POST_PROCESS.describe() + "; fluid updates "
-            + String.format(Locale.ROOT, "%,d, of them still water left out %,d (%s)", fluidTicks, skipped, percent(skipped, fluidTicks))
-            + (StillWater.postProcessSkipOn() ? "" : " (skip off)"));
+            + String.format(Locale.ROOT, "%,d, of them still water and lava left out %,d (%s; held by walls or lava %,d)", fluidTicks, skipped,
+                percent(skipped, fluidTicks), FLUID_TICKS_SKIPPED_WALLS.sum())
+            + (StillWater.postProcessSkipOn() ? "" : " (skip off)")
+            + String.format(Locale.ROOT, "; other blocks' shape updates %,d, left out %,d%s",
+                PostProcessShapes.SHAPES_ASKED.sum(), PostProcessShapes.SHAPES_LEFT_OUT.sum(), PostProcessShapes.shapesOn() ? "" : " (off)"));
         out.add("chunk packets: " + SEND.describe() + " each on the server thread, " + String.format(Locale.ROOT, "%.1f", SEND.count() / seconds)
             + " per second; block data encoded ahead " + String.format(Locale.ROOT, "%,d", PREPARED.sum()) + " (used "
             + String.format(Locale.ROOT, "%,d", PREPARED_USED.sum()) + ", changed meanwhile " + PREPARED_STALE.sum() + "), batches " + PREPARE.describe());
@@ -190,7 +221,9 @@ public final class ChunkLoadStats {
         long shown = GRAPH_SHOWN.sum();
         if (GRAPH_REBUILD.count() > 0) {
             out.add("client: visible sections rebuilt " + GRAPH_REBUILD.describe() + "; camera moved until shown "
-                + (shown > 0 ? String.format(Locale.ROOT, "avg %.0f, max %d blocks", GRAPH_TRAVEL.sum() / (double) shown, GRAPH_TRAVEL_MAX.get()) : "-"));
+                + (shown > 0 ? String.format(Locale.ROOT, "avg %.0f, max %d blocks", GRAPH_TRAVEL.sum() / (double) shown, GRAPH_TRAVEL_MAX.get()) : "-")
+                + "; sections at the view's edge kept " + String.format(Locale.ROOT, "%,d", GRAPH_KEPT.sum()) + " in "
+                + String.format(Locale.ROOT, "%,d", GRAPH_KEPT_TIMES.sum()) + " of " + String.format(Locale.ROOT, "%,d", shown) + " rebuilds");
         }
         return out;
     }

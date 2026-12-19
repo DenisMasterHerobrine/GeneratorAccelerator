@@ -1,16 +1,14 @@
 package dev.denismasterherobrine.generatoraccelerator2.structure;
 
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
-import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
+import dev.denismasterherobrine.generatoraccelerator2.chunkio.VerifyCounter;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
-import org.slf4j.Logger;
 
 /**
  * A jigsaw piece's jigsaw blocks at position zero, kept per template and rotation. The jigsaw assembly asks every candidate piece
@@ -26,23 +24,20 @@ import org.slf4j.Logger;
  * again ({@code load}, {@code fillFromWorld}).
  *
  * <p>Only while no other mod changes the call or {@code getJigsaws} (hook {@code structures.jigsawLists}).
- * {@code -Dgeneratoraccelerator2.jigsawLists=false} turns it off.
+ * {@code -Dgeneratoraccelerator2.jigsawCache=false} turns it off.
  */
 public final class JigsawLists {
     private JigsawLists() {}
 
-    public static final boolean ENABLED = !"false".equals(System.getProperty("generatoraccelerator2.jigsawLists"));
+    public static final boolean ENABLED = !"false".equals(System.getProperty("generatoraccelerator2.jigsawCache"));
     private static final HookTargets.Hook HOOK = HookTargets.hook(HookTargets.STRUCTURE_JIGSAW_LISTS);
     private static final int ROTATIONS = Rotation.values().length;
 
     /**
-     * {@code -Dgeneratoraccelerator2.verify.jigsaws=N}: every N-th kept list is compared with a list made by vanilla. The made
+     * {@code -Dgeneratoraccelerator2.verify.jigsaw=N}: every N-th kept list is compared with a list made by vanilla. The made
      * list is handed out then.
      */
-    private static final int VERIFY_EVERY = Integer.getInteger("generatoraccelerator2.verify.jigsaws", 0);
-    private static final AtomicLong VERIFY_COUNTER = new AtomicLong();
-    public static final LongAdder VERIFIED = new LongAdder(), DIFFERING = new LongAdder();
-    private static final Logger LOGGER = Ga2Log.get("Verify");
+    private static final VerifyCounter VERIFY = new VerifyCounter("jigsaw");
 
     /** Lists handed out from the kept ones, and lists made by vanilla to keep. */
     public static final LongAdder KEPT = new LongAdder(), MADE = new LongAdder();
@@ -77,13 +72,9 @@ public final class JigsawLists {
             MADE.increment();
             return made;
         }
-        if (VERIFY_EVERY > 0 && VERIFY_COUNTER.incrementAndGet() % VERIFY_EVERY == 0) {
+        if (VERIFY.sample()) {
             List<StructureTemplate.JigsawBlockInfo> made = original.call(template, pos, rotation);
-            VERIFIED.increment();
-            if (!kept.equals(made)) {
-                DIFFERING.increment();
-                LOGGER.error("jigsaw list mismatch for rotation {}: expected {}, got {}", rotation, made, kept);
-            }
+            VERIFY.result(kept.equals(made), rotation, made, kept);
             return made;
         }
         KEPT.increment();

@@ -1,10 +1,12 @@
 package dev.denismasterherobrine.generatoraccelerator2.gpu.cl;
 
+import dev.denismasterherobrine.generatoraccelerator2.scheduling.ThreadPriorities;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -29,8 +31,8 @@ import java.util.zip.ZipInputStream;
 public final class ClLoader {
     private ClLoader() {}
 
-    /** The bundled LWJGL, as {@code lwjgl_version} in gradle.properties (the game's own LWJGL). */
-    public static final String LWJGL_VERSION = "3.4.1";
+    /** The LWJGL version of the bundled jars, which the build writes next to them ({@code lwjgl.version}). */
+    public static final String LWJGL_VERSION = bundledVersion();
     private static final String IMPL = "dev.denismasterherobrine.generatoraccelerator2.gpu.cl.lwjgl.LwjglCl";
     private static final String IMPL_PACKAGE = "dev.denismasterherobrine.generatoraccelerator2.gpu.cl.lwjgl.";
     private static final String GA2_PACKAGE = "dev.denismasterherobrine.generatoraccelerator2.";
@@ -138,7 +140,20 @@ public final class ClLoader {
         Path jvm = Path.of(System.getProperty("java.home"), "bin", windows ? "javaw.exe" : "java");
         String cp = String.join(File.pathSeparator, classes.toString(), core.toString(), opencl.toString());
         return List.of(jvm.toString(), "-XX:+IgnoreUnrecognizedVMOptions", "-Xmx64m", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-Djava.awt.headless=true",
-            "-Dorg.lwjgl.librarypath=" + nativeDir, "-cp", cp, worker);
+            "-Dorg.lwjgl.librarypath=" + nativeDir,
+            "-Dgeneratoraccelerator2.buildPriority=" + ThreadPriorities.gpuBuild(), "-cp", cp, worker);
+    }
+
+    /** The version the build bundled. Minecraft 26.1.2's LWJGL when the file is missing (a jar built without it). */
+    private static String bundledVersion() {
+        try (InputStream in = ClLoader.class.getClassLoader().getResourceAsStream(BUNDLE + "lwjgl.version")) {
+            if (in != null) {
+                return new String(in.readAllBytes(), StandardCharsets.UTF_8).trim();
+            }
+        } catch (IOException e) {
+            // the fallback below
+        }
+        return "3.4.1";
     }
 
     /** Copies a bundled jar out of GA2's jar, once per content. The file is replaced when its size or contents differ. */

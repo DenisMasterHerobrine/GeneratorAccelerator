@@ -16,7 +16,6 @@ import net.minecraft.core.Direction;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.MultifaceBlock;
 import net.minecraft.world.level.block.MultifaceSpreadeableBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
@@ -60,8 +59,8 @@ public final class Barnacles {
                 FEATURE = Class.forName(SupplementariesMixins.FEATURE, false, loader);
                 Class<?> config = Class.forName(SupplementariesMixins.CONFIG, false, loader);
                 MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-                PLACE_BLOCK = lookup.findVirtual(config, "placeBlock", MethodType.methodType(MultifaceBlock.class))
-                    .asType(MethodType.methodType(MultifaceBlock.class, Object.class));
+                PLACE_BLOCK = lookup.findVirtual(config, "placeBlock", MethodType.methodType(MultifaceSpreadeableBlock.class))
+                    .asType(MethodType.methodType(MultifaceSpreadeableBlock.class, Object.class));
                 SEARCH_RANGE = lookup.findVirtual(config, "searchRange", MethodType.methodType(int.class))
                     .asType(MethodType.methodType(int.class, Object.class));
                 SHUFFLED = lookup.findVirtual(config, "getShuffledDirections", MethodType.methodType(Collection.class, RandomSource.class))
@@ -103,10 +102,10 @@ public final class Barnacles {
     @SuppressWarnings("unchecked")
     private static boolean search(WorldGenLevel level, BlockPos origin, RandomSource random, Object config) throws Throwable {
         PLACEMENTS.increment();
-        MultifaceBlock placeBlock = (MultifaceBlock) Handles.PLACE_BLOCK.invokeExact(config);
+        MultifaceSpreadeableBlock placeBlock = (MultifaceSpreadeableBlock) Handles.PLACE_BLOCK.invokeExact(config);
         BlockState state = level.getBlockState(origin);
-        if (state.is(placeBlock) && placeBlock instanceof MultifaceSpreadeableBlock spreading) {
-            spreading.getSpreader().spreadFromRandomFaceTowardRandomDirection(state, level, origin, random);
+        if (state.is(placeBlock)) {
+            placeBlock.getSpreader().spreadFromRandomFaceTowardRandomDirection(state, level, origin, random);
             return true;
         }
         if (!isAirOrWater(state)) {
@@ -146,7 +145,7 @@ public final class Barnacles {
     }
 
     /** The mod's other {@code range - 1} rounds in that direction, as it runs them. True when one places, which the search left out. */
-    private static boolean rounds(WorldGenLevel level, BlockPos origin, Direction direction, BlockPos.MutableBlockPos pos, MultifaceBlock placeBlock,
+    private static boolean rounds(WorldGenLevel level, BlockPos origin, Direction direction, BlockPos.MutableBlockPos pos, MultifaceSpreadeableBlock placeBlock,
                                   Object config, RandomSource random, Collection<Direction> others, int range) throws Throwable {
         for (int i = 1; i < range; i++) {
             pos.setWithOffset(origin, direction);

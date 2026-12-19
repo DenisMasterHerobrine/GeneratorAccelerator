@@ -9,8 +9,9 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * C2ME mixins that GA2 handles ({@link KnownMixins}). They are chunk-system changes to hooked methods. GA2's hooks compose with them and stay on. C2ME mixins on code that GA2
- * replaces are cancelled instead ({@code compat.Takeover}). Contains no Minecraft types, because the mixin plugin reads it.
+ * C2ME mixins that GA2 handles ({@link KnownMixins}). They are chunk-system changes to hooked methods. GA2's hooks compose with them
+ * and stay on. C2ME mixins on code that GA2 replaces are cancelled instead ({@code compat.Takeover}). Contains no
+ * Minecraft types, because the mixin plugin reads it.
  */
 public final class C2MEMixins {
     private C2MEMixins() {}
@@ -30,8 +31,8 @@ public final class C2MEMixins {
      */
     public static final String REGION_NOTIFY = "com.ishland.c2me.rewrites.chunksystem.mixin.async_serialization.MixinChunkRegion";
     /**
-     * C2ME's async serialization runs the chunk IO worker's mailbox on C2ME's IO executor ({@code @Redirect} of
-     * {@code Util.ioPool} in the constructor). The mailbox still runs one task at a time in order, so GA2's compression
+     * C2ME's async serialization runs the chunk IO worker's tasks on C2ME's IO executor ({@code @Redirect} of
+     * {@code Util.ioPool} in the constructor). The worker still runs one task at a time in order, so GA2's compression
      * ahead of the write is unaffected. The mixin also overwrites {@code createOldDataForRegion}. GA2's region scan answers
      * at the head of that method, so C2ME's body only runs with the region scan off.
      */

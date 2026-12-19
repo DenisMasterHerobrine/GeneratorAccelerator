@@ -16,12 +16,16 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.levelgen.Aquifer;
+import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.DensityFunctions;
 import net.minecraft.world.level.levelgen.NoiseChunk;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.level.levelgen.NoiseRouter;
 import net.minecraft.world.level.levelgen.NoiseSettings;
+import net.minecraft.world.level.levelgen.Noises;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.blending.Blender;
+import net.minecraft.world.level.levelgen.synth.NormalNoise;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -35,6 +39,35 @@ public class ChunkSamplerTest {
         NoiseGeneratorSettings.OVERWORLD, NoiseGeneratorSettings.AMPLIFIED, NoiseGeneratorSettings.LARGE_BIOMES,
         NoiseGeneratorSettings.NETHER, NoiseGeneratorSettings.END, NoiseGeneratorSettings.CAVES, NoiseGeneratorSettings.FLOATING_ISLANDS);
     private static final int[][] CHUNKS = { { 0, 0 }, { 5, -3 }, { -7, 9 }, { 1000, 1000 }, { -31250, 12345 }, { 1875000, -1875000 } };
+
+    /** Climate functions with noises that read y, in every one of the six. The biome fill goes from column to column at each height. */
+    @Test
+    void noisesThatReadYMatchVanilla() {
+        HolderLookup.Provider lookup = VanillaRegistries.createLookup();
+        HolderLookup.RegistryLookup<NormalNoise.NoiseParameters> noises = lookup.lookupOrThrow(Registries.NOISE);
+        NoiseGeneratorSettings base = lookup.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(NoiseGeneratorSettings.OVERWORLD).value();
+        NoiseRouter r = base.noiseRouter();
+        DensityFunction a = DensityFunctions.noise(noises.getOrThrow(Noises.TEMPERATURE), 20.0, 30.0), b = DensityFunctions.noise(noises.getOrThrow(Noises.EROSION), 9.0, 14.0);
+        NoiseRouter router = new NoiseRouter(r.barrierNoise(), r.fluidLevelFloodednessNoise(), r.fluidLevelSpreadNoise(), r.lavaNoise(),
+            a, DensityFunctions.add(r.vegetation(), b), DensityFunctions.add(r.continents(), DensityFunctions.mul(a, b)), DensityFunctions.max(r.erosion(), a),
+            DensityFunctions.add(r.depth(), b), DensityFunctions.cacheOnce(DensityFunctions.add(a, b)), r.preliminarySurfaceLevel(), r.finalDensity(), r.veinToggle(),
+            r.veinRidged(), r.veinGap());
+        NoiseGeneratorSettings settings = new NoiseGeneratorSettings(base.noiseSettings(), base.defaultBlock(), base.defaultFluid(), router, base.surfaceRule(), List.of(),
+            base.seaLevel(), false, true, true, false);
+        RandomState state = RandomState.create(settings, noises, 20261218L);
+        Aquifer.FluidPicker picker = (x, y, z) -> new Aquifer.FluidStatus(63, Blocks.WATER.defaultBlockState());
+        for (int[] c : CHUNKS) {
+            NoiseChunk chunk = new NoiseChunk(4, state, c[0] * 16, c[1] * 16, settings.noiseSettings(), DensityFunctions.BeardifierMarker.INSTANCE, settings, picker, Blender.empty());
+            Climate.Sampler sampler = ((NoiseChunkAccessor) chunk).ga2$cachedClimateSampler(state.router(), List.of());
+            assertNotNull(BoundSampler.lookup(sampler), "chunk sampler not bound");
+            for (int i = 0; i < 1536; i++) {
+                int qx = c[0] * 4 + (i >> 2 & 3), qy = -16 + (i >> 4), qz = c[1] * 4 + (i & 3);
+                Climate.TargetPoint[] vanilla = new Climate.TargetPoint[1];
+                DfcHooks.runVanilla(() -> vanilla[0] = sampler.sample(qx, qy, qz));
+                assertEquals(vanilla[0], sampler.sample(qx, qy, qz), "chunk " + c[0] + "," + c[1] + " quart " + qx + "," + qy + "," + qz);
+            }
+        }
+    }
 
     @Test
     void chunkSamplerMatchesVanilla() {

@@ -88,7 +88,8 @@ public record GpuSurfaceJob(GpuWorldgen wg, CompletableFuture<SurfaceBatches.Res
         NOT_A_REGION("no generation region"),
         STALE("tags or rules changed since the build"),
         NO_NEIGHBOUR("a neighbour without biomes"),
-        OTHER_BIOME("a biome another mod writes in or the program lacks");
+        OTHER_BIOME("a biome another mod writes in or the program lacks"),
+        PAUSED("paused after late answers");
 
         final String what;
 
@@ -188,6 +189,10 @@ public record GpuSurfaceJob(GpuWorldgen wg, CompletableFuture<SurfaceBatches.Res
         if (!allowed() || structures == null || cpuNow()) {
             return decline(Decline.NOT_ALLOWED);
         }
+        if (!wg.askingSurfaces()) {
+            // late answers gave the surfaces to the CPU for a while (GpuWorldgen.surfaceGovernor)
+            return decline(Decline.PAUSED);
+        }
         if (GpuWorldgen.SHARE && batches.behind()) {
             // the GPU's surface batches are behind: the SURFACE step builds this one on the CPU
             GpuWorldgen.SHARED_SURFACES.increment();
@@ -282,9 +287,10 @@ public record GpuSurfaceJob(GpuWorldgen wg, CompletableFuture<SurfaceBatches.Res
 
     /**
      * The SURFACE step. Writes the GPU's surface into the chunk. Returns false when the CPU must build it: no answer, a late answer, or a
-     * chunk the GPU left to the CPU.
+     * chunk the GPU left to the CPU. {@code records} runs other mods' recording code before the GPU's blocks are written, {@code after}
+     * their code that writes once the blocks are in ({@code ColumnHooks.afterBlocks}).
      */
-    public static boolean apply(ChunkAccess chunk, Consumer<ChunkAccess> cpuSurface, Runnable records) {
+    public static boolean apply(ChunkAccess chunk, Consumer<ChunkAccess> cpuSurface, Runnable records, Runnable after) {
         Ga2GpuChunk gc = Ga2GpuChunk.of(chunk);
         GpuSurfaceJob job = gc == null ? null : gc.ga2$gpuSurface();
         if (job == null) {
@@ -300,13 +306,14 @@ public record GpuSurfaceJob(GpuWorldgen wg, CompletableFuture<SurfaceBatches.Res
             r = QuietWait.get(job.future, WAIT_MS);
         } catch (TimeoutException e) {
             LATE.increment();
-            // A late surface means the GPU is busy elsewhere. The governor counts it with the late blocks and biomes.
-            job.wg.answered(true);
+            // A late surface means the GPU is busy elsewhere. The surfaces' governor counts it
+            job.wg.surfaceAnswered(true);
             return false;
         } catch (Exception e) {
             GpuSteps.GPU_ERRORS.increment();
             return false;
         }
+        job.wg.surfaceAnswered(false);
         if (r == null || r.cpu()) {
             CPU.increment();
             return false;
@@ -318,6 +325,7 @@ public record GpuSurfaceJob(GpuWorldgen wg, CompletableFuture<SurfaceBatches.Res
             CPU.increment();
             return false;
         }
+        after.run();
         APPLIED.increment();
         if (compare != null) {
             compare.run();

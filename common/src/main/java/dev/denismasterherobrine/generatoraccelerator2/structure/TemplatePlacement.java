@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.BiPredicate;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
@@ -141,6 +142,16 @@ public final class TemplatePlacement {
     }
 
     /**
+     * Placements another mod's handled change to {@code processBlockInfos} acts on ({@code compat/<modid>}). They run vanilla's call,
+     * with that change in it.
+     */
+    private static volatile BiPredicate<StructurePlaceSettings, List<StructureTemplate.StructureBlockInfo>> keepVanilla = (s, b) -> false;
+
+    public static synchronized void keepVanilla(BiPredicate<StructurePlaceSettings, List<StructureTemplate.StructureBlockInfo>> test) {
+        keepVanilla = keepVanilla.or(test);
+    }
+
+    /**
      * {@code processBlockInfos(level, offset, pivot, settings, blocks)} over the blocks that can land inside the settings' bounding
      * box, or null when the call has to run as vanilla's. {@code template} is NeoForge's extra argument (null on Fabric).
      */
@@ -153,6 +164,9 @@ public final class TemplatePlacement {
         BoundingBox box = settings.getBoundingBox();
         if (box == null) {
             return standDown("no box");
+        }
+        if (keepVanilla.test(settings, blocks)) {
+            return standDown("another mod's step");
         }
         List<StructureProcessor> processors = settings.getProcessors();
         boolean gravity = false;
@@ -333,7 +347,6 @@ public final class TemplatePlacement {
             + SKIPPED.sum() + ", processed " + PROCESSED.sum() + "; " + TemplatePositions.counts() + "; templates loaded " + TemplateLoads.LOADED.sum()
             + ", lookups that waited for the same template " + TemplateLoads.WAITED.sum()
             + "; jigsaw lists kept " + JigsawLists.MADE.sum() + ", handed out again " + JigsawLists.KEPT.sum()
-            + (JigsawLists.VERIFIED.sum() > 0 ? " (verified " + JigsawLists.VERIFIED.sum() + ", differing " + JigsawLists.DIFFERING.sum() + ")" : "")
             + (STOOD_DOWN.isEmpty() ? "" : "; left to vanilla for " + STOOD_DOWN.entrySet().stream()
                 .sorted((a, b) -> Long.compare(b.getValue().sum(), a.getValue().sum())).limit(6)
                 .map(e -> e.getKey() + " " + e.getValue().sum()).collect(Collectors.joining(", ")));

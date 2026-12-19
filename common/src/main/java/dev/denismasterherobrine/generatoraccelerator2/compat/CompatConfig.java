@@ -18,7 +18,8 @@ public final class CompatConfig {
         ConfigSpec.Builder b = new ConfigSpec.Builder();
         TAKE_OVER = b.comment("Let GA2 replace the world generation tweaks of other performance mods (C2ME, ModernFix, ...) with its own",
             "exact versions. With C2ME, GA2 also handles chunk saving and loading. Everything else in those mods keeps working.",
-            "Set to false to keep their tweaks. GA2 then turns off its own speedup wherever the two overlap. Requires a restart.").define("takeOver", true);
+            "Set to false to keep their tweaks. GA2 then turns off its own speedup wherever the two overlap. Requires a restart.",
+            "The block storage of ByePregen (its Arena) stays off either way, because ores and trees go missing with it.").define("takeOver", true);
         WORLDGEN_WARNINGS = b.comment("Vanilla's warnings about other mods' features and structures: writes into far chunks, POI data mismatches and",
             "missing block entities. They are not errors, and the world generates fine. A broken feature can log thousands of",
             "them a minute, and every line slows generation down. Real errors and crashes are always logged.",

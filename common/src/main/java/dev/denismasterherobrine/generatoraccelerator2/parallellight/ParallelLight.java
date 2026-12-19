@@ -1,12 +1,15 @@
 package dev.denismasterherobrine.generatoraccelerator2.parallellight;
 
+import dev.denismasterherobrine.generatoraccelerator2.light.LucisCompat;
 import dev.denismasterherobrine.generatoraccelerator2.parallellight.mixin.LayerLightSectionStorageAccessor;
 import dev.denismasterherobrine.generatoraccelerator2.parallellight.mixin.LightEngineAccessor;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.List;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import net.minecraft.server.level.ServerChunkCache;
+import net.minecraft.world.level.chunk.LightChunkGetter;
 import net.minecraft.world.level.lighting.BlockLightEngine;
 import net.minecraft.world.level.lighting.LightEngine;
 import net.minecraft.world.level.lighting.SkyLightEngine;
@@ -30,7 +33,7 @@ public final class ParallelLight {
     private ParallelLight() {}
 
     /** {@code -Dgeneratoraccelerator2.parallelLight=false} turns it off. Not final, so tests can compare both ways. */
-    public static boolean ENABLED = !"false".equals(System.getProperty("generatoraccelerator2.parallelLight"));
+    public static boolean ENABLED = !"false".equals(System.getProperty("generatoraccelerator2.parallelLight")) && !LucisCompat.ACTIVE;
     /** Tests: also engines that do not belong to a server level. */
     public static volatile boolean anyEngine;
     /** Tests: helper threads and batch threshold instead of the config's (-1 = config). */
@@ -62,6 +65,13 @@ public final class ParallelLight {
         offload = o;
     }
 
+    private static volatile Predicate<LightChunkGetter> engineVeto = s -> false;
+
+    /** Levels where another mod's handled change acts right now: their engines run vanilla's method (checked per batch). */
+    public static synchronized void addEngineVeto(Predicate<LightChunkGetter> veto) {
+        engineVeto = engineVeto.or(veto);
+    }
+
     /** Whether other mods' changes to the light engine leave it on (checked per batch). */
     public static void setCompatGate(BooleanSupplier gate) {
         compatGate = gate;
@@ -84,7 +94,7 @@ public final class ParallelLight {
         if (!anyEngine && !(e.ga2pl$chunkSource() instanceof ServerChunkCache)) {
             return -1;
         }
-        if (!ParallelLightConfig.enabled() || !compatGate.getAsBoolean()) {
+        if (!ParallelLightConfig.enabled() || !compatGate.getAsBoolean() || engineVeto.test(e.ga2pl$chunkSource())) {
             return -1;
         }
         int layer = sky ? 1 : 0;

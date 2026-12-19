@@ -115,6 +115,35 @@ public class TopSurfaceWalkTest {
         }
     }
 
+    /**
+     * {@code blend_density} in the walked density (ATM11, Aether II): vanilla's walk computes each step with a {@code SinglePointContext},
+     * whose blender is the empty one, so the walk lowers with the function's input in its place.
+     */
+    @Test
+    void blendDensityInTheDensityLowersAndMatches() {
+        DensityFunctions.FindTopSurface plain = (DensityFunctions.FindTopSurface) walk(false, false);
+        DensityFunction blended = DensityFunctions.findTopSurface(DensityFunctions.blendDensity(plain.density()), plain.upperBound(), plain.lowerBound(),
+            plain.cellHeight());
+        DensityFunction fn = bound(DensityFunctions.add(DensityFunctions.mul(DensityFunctions.constant(0.01), blended), noise(Noises.VEGETATION, 1.0, 0.0)));
+        CoverageReport report = new CoverageReport();
+        IrBuilder builder = new IrBuilder(report);
+        Node node = builder.build("test", fn);
+        for (CoverageReport.Entry e : report.entries()) {
+            assertTrue(e.kind != CoverageReport.Kind.FALLBACK, "fell back: " + e.line());
+        }
+        PointProgram program = ProgramCompiler.compilePoint("top-surface-blend-test", List.of(node), builder.specs(), builder.blendedSpecs());
+        double[] scratch = new double[Math.max(1, program.scratchSize)];
+        double[] out = new double[1];
+        Random random = new Random(12);
+        for (int i = 0; i < 2000; i++) {
+            DensityFunction.SinglePointContext ctx = new DensityFunction.SinglePointContext(random.nextInt(60000) - 30000, random.nextInt(384) - 64,
+                random.nextInt(60000) - 30000);
+            program.computeAll(ctx, scratch, out);
+            double expected = fn.compute(ctx);
+            assertEquals(Double.doubleToRawLongBits(expected), Double.doubleToRawLongBits(out[0]), "at " + ctx + ": " + expected + " vs " + out[0]);
+        }
+    }
+
     @Test
     void flatCacheInTheDensityDeclines() {
         CoverageReport report = new CoverageReport();

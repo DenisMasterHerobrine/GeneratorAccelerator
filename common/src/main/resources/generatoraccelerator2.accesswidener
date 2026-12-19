@@ -113,7 +113,11 @@ accessible method net/minecraft/world/level/chunk/Strategy getConfigurationForPa
 accessible method net/minecraft/world/level/chunk/Strategy getConfigurationForBitCount (I)Lnet/minecraft/world/level/chunk/Configuration;
 # storage: the region old-chunk scan as one IO task
 accessible class net/minecraft/world/level/chunk/storage/IOWorker$PendingStore
+# storage: a region file write's commit, wrapped to leave out deletes of external chunk files that do not exist
+accessible class net/minecraft/world/level/chunk/storage/RegionFile$CommitOp
 accessible field net/minecraft/world/level/chunk/storage/IOWorker$PendingStore data Lnet/minecraft/nbt/CompoundTag;
+# storage: saves written in groups answer each save's future at the group's end
+accessible field net/minecraft/world/level/chunk/storage/IOWorker$PendingStore result Ljava/util/concurrent/CompletableFuture;
 # The noise fill skips the ore vein rule over whole cells where its toggle stays below the vein threshold; the y ranges come from here.
 accessible class net/minecraft/world/level/levelgen/OreVeinifier$VeinType
 accessible field net/minecraft/world/level/levelgen/OreVeinifier$VeinType minY I
@@ -141,8 +145,15 @@ accessible field net/minecraft/world/level/levelgen/feature/MonsterRoomFeature M
 accessible class net/minecraft/world/level/biome/Biome$ClimateSettings
 # join.JoinWait looks up the spawn area's chunk holders
 accessible method net/minecraft/server/level/ChunkMap getVisibleChunkIfPresent (J)Lnet/minecraft/server/level/ChunkHolder;
-# view.mixin.SectionOcclusionGraphMixin notes which graph a rebuild made
+# view.mixin.SectionOcclusionGraphMixin notes which graph a rebuild made and keeps the sections at the view's edge
 accessible class net/minecraft/client/renderer/SectionOcclusionGraph$GraphState
+accessible class net/minecraft/client/renderer/SectionOcclusionGraph$GraphStorage
+accessible class net/minecraft/client/renderer/SectionOcclusionGraph$GraphEvents
+accessible class net/minecraft/client/renderer/SectionOcclusionGraph$SectionToNodeMap
+accessible method net/minecraft/client/renderer/ViewArea getRenderSection (J)Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection;
+accessible class net/minecraft/client/renderer/Octree$Branch
+accessible field net/minecraft/client/renderer/Octree root Lnet/minecraft/client/renderer/Octree$Branch;
+accessible field net/minecraft/client/renderer/Octree$Branch boundingBox Lnet/minecraft/world/level/levelgen/structure/BoundingBox;
 accessible field net/minecraft/world/level/levelgen/blockpredicates/HasSturdyFacePredicate offset Lnet/minecraft/core/Vec3i;
 accessible field net/minecraft/world/level/levelgen/blockpredicates/HasSturdyFacePredicate direction Lnet/minecraft/core/Direction;
 accessible field net/minecraft/world/level/levelgen/feature/configurations/MultifaceGrowthConfiguration validDirections Lit/unimi/dsi/fastutil/objects/ObjectArrayList;

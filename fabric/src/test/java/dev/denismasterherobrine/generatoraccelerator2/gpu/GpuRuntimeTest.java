@@ -1,5 +1,8 @@
 package dev.denismasterherobrine.generatoraccelerator2.gpu;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 import com.mojang.datafixers.util.Pair;
 import dev.denismasterherobrine.generatoraccelerator2.aquifer.LiquidRegions;
 import dev.denismasterherobrine.generatoraccelerator2.aquifer.LiquidRegionsTest;
@@ -10,9 +13,12 @@ import dev.denismasterherobrine.generatoraccelerator2.biome.Ga2ClimateLeaf;
 import dev.denismasterherobrine.generatoraccelerator2.biome.Ga2ClimateTree;
 import dev.denismasterherobrine.generatoraccelerator2.chunkio.SectionWriter;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
+import dev.denismasterherobrine.generatoraccelerator2.compat.lithostitched.LithostitchedDensity;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lithostitched.LithostitchedFunctions;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lithostitched.LithostitchedGpuBiomes;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.DfcHooks;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.FillHeights;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.SurfaceLevels;
 import dev.denismasterherobrine.generatoraccelerator2.features.HarnessWorld;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.cl.ClApi;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.cl.ClDeviceInfo;
@@ -28,6 +34,8 @@ import dev.denismasterherobrine.generatoraccelerator2.gpu.runtime.GpuWorldgen;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.runtime.SelfTest;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.gpu.GpuBiomeSourceInspectMixin;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.gpu.NoiseChunkSamplerInvoker;
+import dev.denismasterherobrine.generatoraccelerator2.mixin.scheduling.ChunkAccessAccessor;
+import dev.denismasterherobrine.generatoraccelerator2.testutil.FillHarness;
 import dev.denismasterherobrine.generatoraccelerator2.testutil.TerrainHarness;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -44,14 +52,24 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.DoubleFunction;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
+import dev.worldgen.lithostitched.api.worldgen.densityfunction.fastnoise.FNL;
+import dev.worldgen.lithostitched.api.worldgen.densityfunction.fastnoise.FastNoiseConfig;
 import dev.worldgen.lithostitched.impl.LithostitchedInternalHooks;
 import dev.worldgen.lithostitched.impl.worldgen.biomeinjector.internal.InjectorBiomeSource;
+import dev.worldgen.lithostitched.impl.worldgen.densityfunction.AxisDensityFunction;
 import dev.worldgen.lithostitched.impl.worldgen.densityfunction.CellularDensityFunction;
+import dev.worldgen.lithostitched.impl.worldgen.densityfunction.CosDensityFunction;
+import dev.worldgen.lithostitched.impl.worldgen.densityfunction.FastNoiseDensityFunction;
 import dev.worldgen.lithostitched.impl.worldgen.densityfunction.MixDensityFunction;
 import dev.worldgen.lithostitched.impl.worldgen.densityfunction.SelectDensityFunction;
 import dev.worldgen.lithostitched.impl.worldgen.densityfunction.ShiftDensityFunction;
+import dev.worldgen.lithostitched.impl.worldgen.densityfunction.SinDensityFunction;
+import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.util.InclusiveRange;
@@ -62,6 +80,7 @@ import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.dimension.BuiltinDimensionTypes;
 import net.minecraft.world.level.levelgen.Beardifier;
@@ -71,6 +90,7 @@ import net.minecraft.world.level.levelgen.NoiseChunk;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.NoiseRouter;
 import net.minecraft.world.level.levelgen.Noises;
+import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.blending.Blender;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.pools.JigsawJunction;
@@ -122,12 +142,17 @@ public class GpuRuntimeTest {
 
     /** As {@link #open(String, String, String)}, for the world of {@code s}. */
     private static GpuWorldgen open(GpuProbe.Setup s, String name, String precision, String defines) throws Exception {
+        return open(s, name, precision, defines, wg -> {});
+    }
+
+    private static GpuWorldgen open(GpuProbe.Setup s, String name, String precision, String defines, Consumer<GpuWorldgen> options) throws Exception {
         GpuDevice d = device();
         String old = System.getProperty("generatoraccelerator2.gpu.precision");
         System.setProperty("generatoraccelerator2.gpu.precision", precision);
         try {
             GpuWorldgen wg = GpuRuntime.worldgen(d, name, s.world.settings, s.world.randomState);
             wg.buildDefines = defines;
+            options.accept(wg);
             long t0 = System.nanoTime();
             GpuRuntime.prepare(wg, s.world.biomeSource);
             d.addPump(wg);
@@ -200,7 +225,10 @@ public class GpuRuntimeTest {
             EnhancedBeard.Kind.INTEGRATED, 20, kernel(20, 5.0, r), 0, 0, true, true, false, 0, null);
         var integratedUp = new EnhancedBeard.Adaptation(
             EnhancedBeard.Kind.INTEGRATED, 12, kernel(12, 3.0, r), 0, 0, true, false, true, 0, null);
-        var kinds = new EnhancedBeard.Adaptation[] { yung, yungCarve, integrated, integratedUp, null };
+        // YUNG's API 4.0 and Integrated API 1.5 take Mth.invSqrt (1 / sqrt)
+        var integratedExact = new EnhancedBeard.Adaptation(
+            EnhancedBeard.Kind.INTEGRATED, 18, kernel(18, 4.5, r), 0, 0, true, true, false, 0, null, true);
+        var kinds = new EnhancedBeard.Adaptation[] { yung, yungCarve, integrated, integratedUp, integratedExact, null };
         List<EnhancedBeard.Piece> pieces = new ArrayList<>();
         List<EnhancedBeard.Junction> junctions = new ArrayList<>();
         int[][] origins = { { -2, -2 }, { 5, 6 }, { -1953, 771 }, { 117187, -117187 }, { 1048574, 1048574 } };
@@ -247,6 +275,31 @@ public class GpuRuntimeTest {
             .ga2$cachedClimateSampler(s.world.randomState.router(), s.world.settings.spawnTarget());
     }
 
+    /** The fill's blocks of a chunk from vanilla's own functions and aquifer, in {@link FillHarness#index} order. */
+    private static BlockState[] vanillaBlocks(GpuProbe.Setup s, int cx, int cz, Structures st) {
+        BlockState[][] out = new BlockState[1][];
+        DfcHooks.runVanilla(() -> {
+            RandomState state = RandomState.create(s.world.settings, HarnessWorld.registries().lookup.lookupOrThrow(Registries.NOISE), 1234567L);
+            NoiseChunk chunk = FillHarness.chunk(state, s.world.settings, cx, cz, st.beardifierFor(cx, cz), s.world.fluidPicker);
+            out[0] = FillHarness.fill(chunk, s.world.settings, cx, cz, false).states;
+        });
+        return out[0];
+    }
+
+    /** How many of the chunk's blocks are others than {@code blocks}, and the first of them. */
+    private static String differences(BlockState[] blocks, ProtoChunk chunk) {
+        int n = 0;
+        StringBuilder first = new StringBuilder();
+        for (int i = 0; i < blocks.length; i++) {
+            int x = i & 15, z = i >> 4 & 15, y = chunk.getMinY() + (i >> 8);
+            BlockState b = chunk.getSection(chunk.getSectionIndex(y)).getBlockState(x, y & 15, z);
+            if (b != blocks[i] && n++ < 12) {
+                first.append(String.format(Locale.ROOT, " %d,%d,%d %s/%s", x, y, z, blocks[i], b));
+            }
+        }
+        return n + first.toString();
+    }
+
     /** 4x4 chunks at each origin (across region borders and far out), with synthetic structures, against GA2's CPU path. */
     private static long exactness(GpuWorldgen wg, String what) throws Exception {
         return exactness(setup(), wg, what);
@@ -261,7 +314,8 @@ public class GpuRuntimeTest {
             origins = Arrays.stream(extra.split(";")).map(p -> Arrays.stream(p.trim().split(",")).mapToInt(Integer::parseInt).toArray())
                 .toArray(int[][]::new);
         }
-        long chunks = 0, ties = 0;
+        long chunks = 0, ties = 0, own = 0;
+        GpuTerrain.Spec terrain = wg.terrainSpec(() -> s.world.fluidPicker);
         long rc0 = GpuWorldgen.RECHECKED_CELLS.sum(), cc0 = GpuWorldgen.CERT_CELLS.sum();
         for (int[] o : origins) {
             Structures st = Structures.synthetic(99L + o[0], o[0], o[1], 4, 4, 128);
@@ -279,6 +333,13 @@ public class GpuRuntimeTest {
                     int cx = o[0] + i, cz = o[1] + j;
                     ProtoChunk gpu = s.world.emptyChunk(cx, cz);
                     GpuWorldgen.BiomeResult b = bf.get(i * 4 + j).get(120, TimeUnit.SECONDS);
+                    if (wg.ownGrid(new ChunkPos(cx, cz))) {
+                        if (b != null || nf.get(i * 4 + j).get(120, TimeUnit.SECONDS) != null) {
+                            throw new AssertionError("chunk " + cx + "," + cz + " has values of its own, but was not handed to the CPU");
+                        }
+                        own++;
+                        continue;
+                    }
                     if (b != null) {
                         ties += b.ties();
                         if (!Apply.biomes(wg, gpu, b, tieSampler(s, gpu, st.beardifierFor(cx, cz)))) {
@@ -300,31 +361,36 @@ public class GpuRuntimeTest {
                     if (diff == null && b != null) {
                         diff = ChunkCompare.biomes(cpu, gpu, b::tie);
                     }
+                    if (diff == null && terrain != null && n.terrain() != null) {
+                        diff = new GpuTerrain(terrain, n.terrain(), cx, cz).compare(((ChunkAccessAccessor) cpu).ga2$noiseChunk(), s.world.randomState.aquiferRandom());
+                    }
                     if (diff != null) {
                         // which side gives another answer when asked again (the GPU request alone, the CPU reference again)
                         ProtoChunk gpu2 = s.world.emptyChunk(cx, cz);
                         GpuWorldgen.NoiseResult n2 = wg.noise(new ChunkPos(cx, cz), beard(wg, st, cx, cz)).get(120, TimeUnit.SECONDS);
                         String g2 = n2 == null || !Apply.noise(wg, gpu2, n2) ? "not applicable" : String.valueOf(ChunkCompare.blocks(gpu, gpu2));
                         String c2 = String.valueOf(ChunkCompare.blocks(cpu, GpuProbe.refChunk(s, cx, cz, st)));
-                        GpuProbe.Setup fresh = GpuDatapack.setup(Long.getLong("ga2.gpu.seed", 1234567L));
-                        String c3 = String.valueOf(ChunkCompare.blocks(cpu, GpuProbe.refChunk(fresh, cx, cz, st)));
-                        String g3 = String.valueOf(ChunkCompare.blocks(GpuProbe.refChunk(fresh, cx, cz, st), gpu));
+                        BlockState[] vanilla = vanillaBlocks(s, cx, cz, st);
                         throw new AssertionError(what + ": chunk " + cx + "," + cz + ": " + diff + " (CPU vs GPU); the GPU again: " + g2 + "; the CPU again: " + c2
-                            + "; the CPU in a new world: " + c3 + "; that against the GPU: " + g3);
+                            + "; vanilla vs CPU: " + differences(vanilla, cpu) + "; vanilla vs GPU: " + differences(vanilla, gpu));
                     }
                     chunks++;
                 }
             }
         }
         long rc = GpuWorldgen.RECHECKED_CELLS.sum() - rc0, cc = GpuWorldgen.CERT_CELLS.sum() - cc0;
-        log("EXACT (%s): %d chunks with structures identical to GA2's CPU path (sections as stored, counters, heightmaps, marks%s; %d tie quarts asked on the CPU)%s",
-            what, chunks, wg.decidesBiomes() ? ", biomes" : "", ties,
+        log("EXACT (%s): %d chunks with structures identical to GA2's CPU path (sections as stored, counters, heightmaps, marks%s%s; %d tie quarts asked on the CPU)%s%s",
+            what, chunks, wg.decidesBiomes() ? ", biomes" : "", terrain != null ? ", surface levels, aquifer cells" : "", ties,
+            own > 0 ? "; " + own + " chunks with values of their own left to the CPU" : "",
             cc > 0 ? String.format(Locale.ROOT, "; certified fp32: %,d of %,d cells rechecked in fp64 (%.4f%%)", rc, cc, 100.0 * rc / cc) : "");
         return chunks;
     }
 
     private static void throughput(GpuWorldgen wg, int originBase) throws Exception {
-        GpuProbe.Setup s = setup();
+        throughput(setup(), wg, originBase);
+    }
+
+    private static void throughput(GpuProbe.Setup s, GpuWorldgen wg, int originBase) throws Exception {
         int side = Integer.getInteger("ga2.gpu.square", 32);
         for (int round = 0; round < 3; round++) {
             int ox = originBase + round * 100;
@@ -353,7 +419,7 @@ public class GpuRuntimeTest {
                         if (br == null) {
                             throw new AssertionError("chunk " + (ox + i) + "," + (ox + j) + ": biomes handed to the CPU");
                         }
-                        Apply.biomes(wg, c, br, tieSampler(c, Structures.none(ox + i, ox + j, 1, 1).beardifierFor(ox + i, ox + j)));
+                        Apply.biomes(wg, c, br, tieSampler(s, c, Structures.none(ox + i, ox + j, 1, 1).beardifierFor(ox + i, ox + j)));
                     }
                     GpuWorldgen.NoiseResult n = nf.get(k).get();
                     if (n != null) {
@@ -469,6 +535,181 @@ public class GpuRuntimeTest {
             throw new AssertionError("the GPU program did not build: " + wg.status());
         }
         exactness(s, wg, "lithostitched");
+    }
+
+    private static DensityFunction fastNoise(FastNoiseConfig config, double xzScale, double yScale, double shiftX, double shiftZ) {
+        return new FastNoiseDensityFunction(Holder.direct(config.bind(1234567L)), xzScale, yScale, DensityFunctions.constant(shiftX), DensityFunctions.zero(),
+            DensityFunctions.constant(shiftZ));
+    }
+
+    private static DensityFunction cached(DensityFunction f) {
+        return DensityFunctions.flatCache(DensityFunctions.cache2d(f));
+    }
+
+    /** The router's surface level function with {@code more} added to the density it walks. */
+    private static DensityFunction levels(NoiseRouter r, DensityFunction more) {
+        SurfaceLevels.Top top = SurfaceLevels.Top.of(r.preliminarySurfaceLevel());
+        return DensityFunctions.findTopSurface(DensityFunctions.add(top.density(), more), top.upperBound(), top.lowerBound(), top.cellHeight());
+    }
+
+    /** The overworld with another router, the same biome parameters and the same settings otherwise. */
+    private static GpuProbe.Setup overworld(UnaryOperator<NoiseRouter> change) throws Exception {
+        LithostitchedFunctions.register();
+        LithostitchedDensity.register();
+        LithostitchedInternalHooks.WORLD_SEED = 1234567L;
+        var reg = HarnessWorld.registries();
+        var base = reg.lookup.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(NoiseGeneratorSettings.OVERWORLD).value();
+        var settings = new NoiseGeneratorSettings(base.noiseSettings(), base.defaultBlock(), base.defaultFluid(), change.apply(base.noiseRouter()), base.surfaceRule(),
+            base.spawnTarget(), base.seaLevel(), base.disableMobGeneration(), base.aquifersEnabled(), base.oreVeinsEnabled(), base.useLegacyRandomSource());
+        var dim = reg.lookup.lookupOrThrow(Registries.DIMENSION_TYPE).getOrThrow(BuiltinDimensionTypes.OVERWORLD).value();
+        var source = MultiNoiseBiomeSource.createFromPreset(Holder.direct(
+            new MultiNoiseBiomeSourceParameterList(MultiNoiseBiomeSourceParameterList.Preset.OVERWORLD, reg.biomes)));
+        return new GpuProbe.Setup(new TerrainHarness.World(reg, Holder.direct(settings), source, reg.lookup.lookupOrThrow(Registries.NOISE), dim, 1234567L));
+    }
+
+    private static long exactOverworld(String what, UnaryOperator<NoiseRouter> change) throws Exception {
+        return exactOverworld(what, wg -> {}, "", change);
+    }
+
+    /** The test chunks of that overworld on the GPU against the CPU path. {@code status} is a part of the status line it must have. */
+    private static long exactOverworld(String what, Consumer<GpuWorldgen> options, String status, UnaryOperator<NoiseRouter> change) throws Exception {
+        GpuProbe.Setup s = overworld(change);
+        String precision = System.getProperty("generatoraccelerator2.gpu.precision", "auto");
+        GpuWorldgen wg = open(s, "test-" + what.replace(' ', '-') + "-" + precision, precision, "", options);
+        if (!wg.ready()) {
+            throw new AssertionError("the GPU program did not build: " + wg.status());
+        }
+        assertTrue(wg.status().contains(status), wg.status());
+        if (Boolean.getBoolean("ga2.gpu.time")) {
+            // timing only: the GPU's stages, then GA2's CPU path on one thread
+            throughput(s, wg, 20000);
+            Structures none = Structures.none(20000, 20000, 16, 16);
+            for (int round = 0; round < 3; round++) {
+                long t0 = System.nanoTime();
+                for (int i = 0; i < 64; i++) {
+                    GpuProbe.refChunk(s, 20000 + i % 8, 20000 + i / 8, none);
+                }
+                log("%s: GA2's CPU path %.0f us/chunk on one thread", wg.name, (System.nanoTime() - t0) / 64e3);
+            }
+            return 80;
+        }
+        return exactness(s, wg, what + ", " + precision);
+    }
+
+    /**
+     * Functions shaped as Lithosphere 1.9's. Volcanoes are cells 1900 blocks wide, with a condition over nested flat caches. Its erosion
+     * noises are ridged FastNoiseLite simplex noises, and its rain shadow reads a flat cache one block away and the sine of z. All of them
+     * are below flat caches, in the terrain, the surface levels and the climate.
+     */
+    @Test
+    void lithosphereFunctions() throws Exception {
+        var noises = HarnessWorld.registries().lookup.lookupOrThrow(Registries.NOISE);
+        DoubleFunction<DensityFunction> k = DensityFunctions::constant;
+        var continents = cached(DensityFunctions.noise(noises.getOrThrow(Noises.CONTINENTALNESS), 0.25, 0.0));
+        var orogeny = cached(DensityFunctions.add(DensityFunctions.noise(noises.getOrThrow(Noises.EROSION), 0.3, 0.0), DensityFunctions.mul(k.apply(0.3), continents)));
+        var placement = DensityFunctions.rangeChoice(orogeny, -0.4, 0.7,
+            DensityFunctions.rangeChoice(continents, -0.5, 1.0, DensityFunctions.add(k.apply(0.6), DensityFunctions.noise(noises.getOrThrow(Noises.TEMPERATURE), 0.5, 0.0)), k.apply(0.0)),
+            k.apply(0.0));
+        var volcanoes = cached(new CellularDensityFunction(Optional.of(new CellularDensityFunction.CellCondition(placement, new InclusiveRange<>(0.5, 2.0), 4000.0)),
+            new CellularDensityFunction.GridDimensions(1900, 0), 0.7f, CellularDensityFunction.ReturnType.DISTANCE_1, 23784927));
+        var cone = cached(DensityFunctions.mul(k.apply(-0.0004), DensityFunctions.add(volcanoes, k.apply(-400.0)).clamp(-400.0, 600.0)));
+        var ridges1 = new FastNoiseConfig("ridges_1a", 0.0014f, 64209406, FNL.NoiseType.OpenSimplex2S, FNL.FractalType.Ridged, 6, 1.2f, 0.8f);
+        var ridges2 = new FastNoiseConfig("ridges_2a", 0.00325f, 2663424, FNL.NoiseType.OpenSimplex2S, FNL.FractalType.Ridged, 9, 1.6f, 0.6f);
+        var erosion = new FastNoiseConfig("volcanoes_erosion", 0.0035f, 356849252, FNL.NoiseType.OpenSimplex2S, FNL.FractalType.Ridged, 6, 1.75f, 0.6f);
+        var mountains = cached(DensityFunctions.add(DensityFunctions.mul(fastNoise(ridges1, 1.0, 0.0, 0.0, 0.0), fastNoise(ridges2, 1.0, 0.0, 5000.0, -3000.0)),
+            fastNoise(erosion, 1.0, 0.0, 0.0, 0.0)));
+        var slope = DensityFunctions.add(DensityFunctions.mul(k.apply(-1.0), orogeny.abs()),
+            new ShiftDensityFunction(orogeny.abs(), k.apply(1.0), DensityFunctions.zero(), DensityFunctions.zero()));
+        var rain = cached(DensityFunctions.add(DensityFunctions.mul(k.apply(4400.0), slope), DensityFunctions.mul(k.apply(0.7),
+            new SinDensityFunction(DensityFunctions.mul(k.apply(0.00012), new AxisDensityFunction(Direction.Axis.Z))))));
+        var relief = cached(DensityFunctions.add(cone, DensityFunctions.mul(k.apply(0.06), mountains)));
+        long chunks = exactOverworld("lithosphere", r -> new NoiseRouter(r.barrierNoise(), r.fluidLevelFloodednessNoise(), r.fluidLevelSpreadNoise(), r.lavaNoise(), r.temperature(),
+            rain, DensityFunctions.add(r.continents(), cached(DensityFunctions.mul(k.apply(0.1), mountains))), r.erosion(), DensityFunctions.add(r.depth(), relief), r.ridges(),
+            levels(r, relief), DensityFunctions.add(r.finalDensity(), DensityFunctions.interpolated(DensityFunctions.add(relief, rain))),
+            r.veinToggle(), r.veinRidged(), r.veinGap()));
+        // no cell's point is near enough to a chunk to be in its grid
+        assertEquals(80, chunks);
+    }
+
+    /**
+     * The same kinds of function where the chunk matters: cells so small that most chunks hold a cell's point (a chunk whose stored corner
+     * changes the condition there is the CPU's), shifts that leave the quart, and sines and FastNoiseLite noises per corner and per block.
+     */
+    @Test
+    void functionsThatReadAChunksFlatCaches() throws Exception {
+        var noises = HarnessWorld.registries().lookup.lookupOrThrow(Registries.NOISE);
+        DoubleFunction<DensityFunction> k = DensityFunctions::constant;
+        var e = DensityFunctions.noise(noises.getOrThrow(Noises.EROSION), 40.0, 0.0);
+        var t = DensityFunctions.noise(noises.getOrThrow(Noises.TEMPERATURE), 30.0, 5.0);
+        var flat = DensityFunctions.flatCache(e);
+        var flat3 = DensityFunctions.flatCache(t);
+        var near = new ShiftDensityFunction(flat3, k.apply(1.0), k.apply(6.0), k.apply(2.0));
+        var far = new ShiftDensityFunction(flat3, k.apply(5.0), k.apply(0.0), k.apply(-9.0));
+        var condition = new CellularDensityFunction.CellCondition(DensityFunctions.flatCache(DensityFunctions.add(flat, flat3)), new InclusiveRange<>(-0.2, 0.3), 90.0);
+        var cells = new CellularDensityFunction(Optional.of(condition), new CellularDensityFunction.GridDimensions(24, 0), 0.8f, CellularDensityFunction.ReturnType.DISTANCE_2_SUB, 3);
+        var wave = new SinDensityFunction(DensityFunctions.add(DensityFunctions.mul(k.apply(0.07), new AxisDensityFunction(Direction.Axis.Y)), DensityFunctions.mul(k.apply(5.0), t)));
+        var stripes = new CosDensityFunction(DensityFunctions.mul(k.apply(0.31), new AxisDensityFunction(Direction.Axis.X)));
+        var perlin = fastNoise(new FastNoiseConfig("perlin", 0.02f, 11, FNL.NoiseType.Perlin, FNL.FractalType.FBm, 4, 2.1f, 0.45f).strengths(0.4f, 2.0f), 1.0, 1.0, 0.0, 0.0);
+        var simplex = fastNoise(new FastNoiseConfig("simplex", 0.05f, 12, FNL.NoiseType.OpenSimplex2S, FNL.FractalType.None, 3, 2.0f, 0.5f), 0.5, 1.5, 3.0, 0.0);
+        var pingPong = fastNoise(new FastNoiseConfig("ping pong", 0.01f, 13, FNL.NoiseType.OpenSimplex2S, FNL.FractalType.PingPong, 3, 2.0f, 0.5f).strengths(0.7f, 2.5f), 1.0, 0.5, 0.0,
+            0.0);
+        var corner = DensityFunctions.interpolated(Stream.of(DensityFunctions.mul(k.apply(0.002), cells), DensityFunctions.mul(k.apply(0.1), near), DensityFunctions.mul(k.apply(0.05), wave),
+            DensityFunctions.mul(k.apply(0.2), perlin), DensityFunctions.mul(k.apply(0.04), stripes)).reduce(DensityFunctions::add).orElseThrow());
+        var block = Stream.of(DensityFunctions.mul(k.apply(0.05), far), DensityFunctions.mul(k.apply(0.02), wave), DensityFunctions.mul(k.apply(0.04), simplex),
+            DensityFunctions.mul(k.apply(0.02), stripes), DensityFunctions.mul(k.apply(0.0005), cells)).reduce(DensityFunctions::add).orElseThrow();
+        UnaryOperator<NoiseRouter> change = r -> new NoiseRouter(DensityFunctions.add(r.barrierNoise(), DensityFunctions.mul(k.apply(0.3), far)),
+            DensityFunctions.add(r.fluidLevelFloodednessNoise(), DensityFunctions.mul(k.apply(0.2), far)), r.fluidLevelSpreadNoise(),
+            DensityFunctions.add(r.lavaNoise(), DensityFunctions.mul(k.apply(0.2), pingPong)), DensityFunctions.add(r.temperature(), DensityFunctions.mul(k.apply(0.2), far)),
+            DensityFunctions.add(r.vegetation(), DensityFunctions.mul(k.apply(0.1), stripes)), r.continents(), r.erosion(), r.depth(), r.ridges(),
+            levels(r, DensityFunctions.add(DensityFunctions.mul(k.apply(0.1), near), DensityFunctions.mul(k.apply(0.003), cells))),
+            DensityFunctions.add(r.finalDensity(), DensityFunctions.add(corner, block)),
+            DensityFunctions.add(r.veinToggle(), DensityFunctions.mul(k.apply(0.05), wave)), r.veinRidged(), r.veinGap());
+        long cpu = GpuWorldgen.GRID_CPU.sum();
+        long chunks = exactOverworld("cells left to the CPU", wg -> wg.gridCpuShare = 1.0, "shared corners", change);
+        assertTrue(GpuWorldgen.GRID_CPU.sum() > cpu, "no chunk's stored values changed a cell's condition");
+        assertTrue(chunks >= 40, chunks + " of 80 chunks on the GPU");
+        // by itself the GPU asks such dense cells per chunk
+        cpu = GpuWorldgen.GRID_CPU.sum();
+        assertEquals(80, exactOverworld("cells asked per chunk", wg -> {}, "corners per chunk, surface levels per chunk", change));
+        assertEquals(cpu, GpuWorldgen.GRID_CPU.sum());
+    }
+
+    /**
+     * Flat caches read at other quart columns, by shifts that are constant and shifts that vary. Neighbouring chunks then disagree about
+     * the corners on their border, the flat caches' values there and the surface levels around them. Every chunk must get its own.
+     */
+    @Test
+    void flatCachesReadAtOtherColumns() throws Exception {
+        var noises = HarnessWorld.registries().lookup.lookupOrThrow(Registries.NOISE);
+        DoubleFunction<DensityFunction> k = DensityFunctions::constant;
+        var c = DensityFunctions.noise(noises.getOrThrow(Noises.CONTINENTALNESS), 30.0, 0.0);
+        var t = DensityFunctions.noise(noises.getOrThrow(Noises.TEMPERATURE), 30.0, 5.0);
+        var flat = DensityFunctions.flatCache(DensityFunctions.noise(noises.getOrThrow(Noises.EROSION), 40.0, 0.0));
+        var flat3 = DensityFunctions.flatCache(t);
+        var aside = new ShiftDensityFunction(flat, k.apply(5.0), k.apply(0.0), k.apply(-3.0));
+        var aside3 = new ShiftDensityFunction(flat3, k.apply(-6.0), k.apply(4.0), k.apply(9.0));
+        var drift = new ShiftDensityFunction(flat3, DensityFunctions.mul(k.apply(15.0), c), k.apply(0.0), DensityFunctions.mul(k.apply(-12.0), t));
+        var nested = DensityFunctions.flatCache(DensityFunctions.add(c, new ShiftDensityFunction(DensityFunctions.flatCache(DensityFunctions.add(aside, c)), k.apply(7.5), k.apply(0.0),
+            k.apply(-13.0))));
+        var terrain = DensityFunctions.mul(k.apply(0.12), Stream.of(aside, aside3, drift, nested).map(f -> (DensityFunction) f).reduce(DensityFunctions::add).orElseThrow());
+        var surface = DensityFunctions.mul(k.apply(0.15), DensityFunctions.add(aside3, drift));
+        assertEquals(80, exactOverworld("everything reads other columns", wg -> {}, "corners per chunk, flat caches per chunk, surface levels per chunk", r -> new NoiseRouter(
+            DensityFunctions.add(r.barrierNoise(), DensityFunctions.mul(k.apply(0.3), nested)), DensityFunctions.add(r.fluidLevelFloodednessNoise(), DensityFunctions.mul(k.apply(0.2), drift)),
+            r.fluidLevelSpreadNoise(), r.lavaNoise(), DensityFunctions.add(r.temperature(), DensityFunctions.mul(k.apply(0.2), nested)), r.vegetation(), r.continents(), r.erosion(),
+            r.depth(), r.ridges(), levels(r, DensityFunctions.add(surface, DensityFunctions.mul(k.apply(0.1), nested))),
+            DensityFunctions.add(r.finalDensity(), DensityFunctions.add(DensityFunctions.interpolated(terrain), DensityFunctions.mul(k.apply(0.05), drift))),
+            DensityFunctions.add(r.veinToggle(), DensityFunctions.mul(k.apply(0.1), DensityFunctions.interpolated(aside3))), r.veinRidged(), r.veinGap())));
+        // each kind of value by itself, with everything else shared
+        assertEquals(80, exactOverworld("corners read other columns", wg -> {}, "corners per chunk, biomes", r -> new NoiseRouter(r.barrierNoise(), r.fluidLevelFloodednessNoise(),
+            r.fluidLevelSpreadNoise(), r.lavaNoise(), r.temperature(), r.vegetation(), r.continents(), r.erosion(), r.depth(), r.ridges(), r.preliminarySurfaceLevel(),
+            DensityFunctions.add(r.finalDensity(), DensityFunctions.interpolated(DensityFunctions.mul(k.apply(0.2), DensityFunctions.add(aside, drift)))), r.veinToggle(), r.veinRidged(),
+            r.veinGap())));
+        assertEquals(80, exactOverworld("levels read other columns", wg -> {}, "shared corners, surface levels per chunk", r -> new NoiseRouter(r.barrierNoise(),
+            r.fluidLevelFloodednessNoise(), r.fluidLevelSpreadNoise(), r.lavaNoise(), r.temperature(), r.vegetation(), r.continents(), r.erosion(), r.depth(), r.ridges(),
+            levels(r, surface), r.finalDensity(), r.veinToggle(), r.veinRidged(), r.veinGap())));
+        assertEquals(80, exactOverworld("the climate reads other columns", wg -> {}, "shared corners, flat caches per chunk, biomes", r -> new NoiseRouter(r.barrierNoise(),
+            r.fluidLevelFloodednessNoise(), r.fluidLevelSpreadNoise(), r.lavaNoise(), r.temperature(), DensityFunctions.add(r.vegetation(), DensityFunctions.mul(k.apply(0.3), nested)),
+            r.continents(), r.erosion(), r.depth(), r.ridges(), r.preliminarySurfaceLevel(), r.finalDensity(), r.veinToggle(), r.veinRidged(), r.veinGap())));
     }
 
     /**

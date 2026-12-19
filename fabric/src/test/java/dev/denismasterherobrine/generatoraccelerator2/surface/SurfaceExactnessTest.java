@@ -2,9 +2,12 @@ package dev.denismasterherobrine.generatoraccelerator2.surface;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.blackgear.vanillabackport.common.level.worldgen.surface.SpatialNoiseThresholdConditionSource;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
+import dev.denismasterherobrine.generatoraccelerator2.compat.vanillabackport.VanillaBackportRules;
 import dev.denismasterherobrine.generatoraccelerator2.features.verify.FeatureCompare;
 import dev.denismasterherobrine.generatoraccelerator2.surface.compile.SurfaceProgram;
 import dev.denismasterherobrine.generatoraccelerator2.testutil.TerrainHarness;
@@ -25,7 +28,9 @@ import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.levelgen.Noises;
 import net.minecraft.world.level.levelgen.SurfaceRules;
+import net.minecraft.world.level.levelgen.VerticalAnchor;
 import terrablender.worldgen.surface.NamespacedSurfaceRuleSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -174,6 +179,39 @@ class SurfaceExactnessTest {
         SurfaceConfig.compileOverride = false;
         checkRule(w, lowered, at.subList(0, 4));
         checkRule(w, mixed, at.subList(0, 2));
+    }
+
+    /**
+     * Vanilla Backport merges its rules into the overworld's for every chunk, each time as new objects. Its spatial noise condition (test
+     * copy in {@code com.blackgear.vanillabackport}) is lowered, and all chunks share one program.
+     */
+    @Test
+    void rulesBuiltAnewForEveryChunkMatch() {
+        TerrainHarness.World w = TerrainHarness.world(TerrainHarness.Preset.OVERWORLD, SEEDS[0]);
+        // GA2 registers it when the mod is loaded
+        VanillaBackportRules.register();
+        SurfaceProgram program = SurfaceBuilder.program(backport(w));
+        assertFalse(program.hasOpaque, "the spatial noise condition was not lowered");
+        for (int[] at : sites(TerrainHarness.Preset.OVERWORLD, SEEDS[0]).subList(0, 8)) {
+            SurfaceRules.RuleSource rule = backport(w);
+            assertSame(program, SurfaceBuilder.program(rule));
+            checkRule(w, rule, List.of(at));
+        }
+    }
+
+    /** The shape of Vanilla Backport 1.2.2's {@code ModSurfaceRuleData.makeRules}, merged in front of the overworld's rule. */
+    private static SurfaceRules.RuleSource backport(TerrainHarness.World w) {
+        return SurfaceRules.sequence(
+            SurfaceRules.sequence(
+                SurfaceRules.ifTrue(SurfaceRules.isBiome(Biomes.FOREST, Biomes.PLAINS),
+                    SurfaceRules.ifTrue(SurfaceRules.noiseCondition(Noises.SURFACE, 0.1), SurfaceRules.state(Blocks.COARSE_DIRT.defaultBlockState()))),
+                SurfaceRules.ifTrue(SurfaceRules.not(SurfaceRules.isBiome(Biomes.DESERT)), SurfaceRules.sequence(
+                    SurfaceRules.ifTrue(SurfaceRules.verticalGradient("bedrock", VerticalAnchor.bottom(), VerticalAnchor.aboveBottom(5)),
+                        SurfaceRules.state(Blocks.BEDROCK.defaultBlockState())),
+                    SurfaceRules.ifTrue(new SpatialNoiseThresholdConditionSource(Noises.GRAVEL, -0.4, -0.1), SurfaceRules.state(Blocks.GOLD_BLOCK.defaultBlockState())),
+                    SurfaceRules.ifTrue(new SpatialNoiseThresholdConditionSource(Noises.GRAVEL, 0.3, Double.MAX_VALUE),
+                        SurfaceRules.state(Blocks.DIAMOND_BLOCK.defaultBlockState()))))),
+            w.settings.surfaceRule());
     }
 
     /** A condition from a mod GA2 does not know (it only wraps a vanilla one). */

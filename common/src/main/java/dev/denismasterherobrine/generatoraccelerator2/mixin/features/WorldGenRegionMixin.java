@@ -273,6 +273,8 @@ public abstract class WorldGenRegionMixin implements Ga2Region {
         // POI bookkeeping, which does nothing when neither state has a POI type (PoiStates)
         if (!PoiStates.skip(this.level, oldState, newState)) {
             this.level.updatePOIOnBlockStateChange(pos, oldState, newState);
+        } else {
+            PoiStates.skipped(this.level, pos, oldState, newState);
         }
     }
 }

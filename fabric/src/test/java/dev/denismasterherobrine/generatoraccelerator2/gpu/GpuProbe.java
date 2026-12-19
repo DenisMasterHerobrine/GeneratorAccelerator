@@ -1,5 +1,6 @@
 package dev.denismasterherobrine.generatoraccelerator2.gpu;
 
+import dev.denismasterherobrine.generatoraccelerator2.chunkio.SectionCounts;
 import dev.denismasterherobrine.generatoraccelerator2.chunkio.SectionWriter;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lithostitched.LithostitchedGpuBiomes;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.Node;
@@ -1030,25 +1031,15 @@ public class GpuProbe {
                 .ga2$createOrReuseData(null, Mth.ceillog2(psize));
             var palette = data.palette();
             palette.idFor(air, container);
-            int nonEmpty = 0, ticking = 0, fluids = 0;
             for (int a = 1; a < psize; a++) {
                 BlockState state = s.states[p.meta()[m + a]];
                 palette.idFor(state, container);
             }
+            SectionCounts counts = new SectionCounts();
             for (int id = 1; id < s.states.length; id++) {
                 int c = p.meta()[m + 16 + id];
-                if (c == 0) {
-                    continue;
-                }
-                BlockState state = s.states[id];
-                if (!state.isAir()) {
-                    nonEmpty += c;
-                    if (state.isRandomlyTicking()) {
-                        ticking += c;
-                    }
-                }
-                if (!state.getFluidState().isEmpty()) {
-                    fluids += c;
+                if (c != 0) {
+                    counts.add(s.states[id], c);
                 }
             }
             long[] raw = data.storage().getRaw();
@@ -1057,9 +1048,7 @@ public class GpuProbe {
             }
             System.arraycopy(p.storage(), grp * 256, raw, 0, 256);
             container.data = data;
-            secs[sec].nonEmptyBlockCount = (short) nonEmpty;
-            secs[sec].tickingBlockCount = (short) ticking;
-            secs[sec].tickingFluidCount = (short) fluids;
+            counts.setOn(secs[sec]);
             int mk = grp * 64;
             boolean anyMark = false;
             for (int k = 0; k < 64 && !anyMark; k++) {

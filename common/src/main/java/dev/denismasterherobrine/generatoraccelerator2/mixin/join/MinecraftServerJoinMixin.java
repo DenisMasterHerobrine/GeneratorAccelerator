@@ -15,9 +15,16 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** A new world's spawn search starts generating the area around its first candidate ({@link JoinWait#spawnCandidate}). */
+/** The areas that start loading before a player joins ({@link JoinWait}). */
 @Mixin(value = MinecraftServer.class, priority = 5000)
 public abstract class MinecraftServerJoinMixin {
+    /** After the chunks the server waits for are counted, so the player's area is not one of them. */
+    @Inject(method = "prepareLevels", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/server/level/progress/LevelLoadListener;start(Lnet/minecraft/server/level/progress/LevelLoadListener$Stage;I)V"))
+    private void ga2$preparing(CallbackInfo ci) {
+        JoinWait.preparing((MinecraftServer) (Object) this);
+    }
+
     @WrapOperation(method = "setInitialSpawn", at = @At(value = "INVOKE",
         target = "Lnet/minecraft/world/level/biome/Climate$Sampler;findSpawnPosition()Lnet/minecraft/core/BlockPos;"))
     private static BlockPos ga2$spawnCandidate(Climate.Sampler sampler, Operation<BlockPos> original, @Local(argsOnly = true) ServerLevel level) {

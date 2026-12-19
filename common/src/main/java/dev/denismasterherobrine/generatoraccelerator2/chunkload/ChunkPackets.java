@@ -2,6 +2,7 @@ package dev.denismasterherobrine.generatoraccelerator2.chunkload;
 
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
+import dev.denismasterherobrine.generatoraccelerator2.scheduling.ThreadPriorities;
 import io.netty.buffer.Unpooled;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -169,9 +170,10 @@ public final class ChunkPackets {
     }
 
     /**
-     * Daemon threads that exit after 30 s without work. They run at least at Java priority 6, above the worker pool and the
-     * client's threads, and never below the thread that starts them. The server thread waits for the chunk each of them is
-     * encoding, so they must not wait for a time slice. Each runs for a few milliseconds per batch.
+     * Daemon threads that exit after 30 s without work. By default they run at the priority of the thread that
+     * starts them, at most 7 ({@link ThreadPriorities}). That is usually the server thread, above the worker pool. The server
+     * thread waits for the chunk each of them is encoding, so they must not wait for a time slice. Each runs for a few
+     * milliseconds per batch.
      */
     private static ExecutorService pool() {
         ExecutorService p = pool;
@@ -180,7 +182,7 @@ public final class ChunkPackets {
                 p = pool;
                 if (p == null) {
                     int threads = ChunkLoadConfig.packetThreads();
-                    int priority = Math.max(Thread.currentThread().getPriority(), Thread.NORM_PRIORITY + 1);
+                    int priority = ThreadPriorities.packets();
                     AtomicInteger ids = new AtomicInteger();
                     ThreadPoolExecutor executor = new ThreadPoolExecutor(threads, threads, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), task -> {
                         Thread thread = new Thread(task, "GA2 Chunk Packets #" + ids.incrementAndGet());

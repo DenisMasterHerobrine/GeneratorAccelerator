@@ -5,7 +5,6 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.LongAdder;
-import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import net.minecraft.core.Holder;
@@ -56,8 +55,7 @@ public final class BiomeAnswers {
     public static final LongAdder UNSURE = new LongAdder();
 
     private static final List<Predicate<BiomeSource>> WRAPPERS = new CopyOnWriteArrayList<>();
-    private static final List<BooleanSupplier> READY = new CopyOnWriteArrayList<>();
-    private static volatile boolean ready;
+    private static final List<Predicate<BiomeSource>> READY = new CopyOnWriteArrayList<>();
 
     /** Slots of the table. A slot holds one answer. A later answer for another point in the same slot takes its place. */
     private static final int SLOTS = 1 << 16;
@@ -93,24 +91,20 @@ public final class BiomeAnswers {
         WRAPPERS.add(source);
     }
 
-    /** A check that compat code's mod has set its biome lookup up. Nothing is kept until every such check holds. */
-    public static void requireReady(BooleanSupplier check) {
+    /** A check that compat code's mod has set the biome lookup of a level's source up. A level's answers are kept once every such check holds for its source. */
+    public static void requireReady(Predicate<BiomeSource> check) {
         READY.add(check);
     }
 
-    private static boolean ready(ServerLevel level) {
-        if (ready) {
-            return true;
-        }
+    private static boolean ready(ServerLevel level, BiomeSource source) {
         if (level.getServer().getTickCount() <= 0) {
             return false;
         }
-        for (BooleanSupplier check : READY) {
-            if (!check.getAsBoolean()) {
+        for (Predicate<BiomeSource> check : READY) {
+            if (!check.test(source)) {
                 return false;
             }
         }
-        ready = true;
         return true;
     }
 
@@ -120,10 +114,11 @@ public final class BiomeAnswers {
         Kept holder = (Kept) level;
         BiomeAnswers answers = holder.ga2$biomeAnswers();
         if (answers == null || answers.madeIn != epoch) {
-            if (!HOOK.allowed() || !ready(level)) {
+            BiomeSource source = level.getChunkSource().getGenerator().getBiomeSource();
+            if (!HOOK.allowed() || !ready(level, source)) {
                 return null;
             }
-            answers = new BiomeAnswers(known(level.getChunkSource().getGenerator().getBiomeSource()) ? level::getUncachedNoiseBiome : null);
+            answers = new BiomeAnswers(known(source) ? level::getUncachedNoiseBiome : null);
             holder.ga2$setBiomeAnswers(answers);
         }
         return answers.table == null ? null : answers;

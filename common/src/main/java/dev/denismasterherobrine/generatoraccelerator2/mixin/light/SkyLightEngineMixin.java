@@ -44,7 +44,7 @@ public abstract class SkyLightEngineMixin implements Ga2Propagator {
 
     @Inject(method = "propagateIncrease", at = @At("HEAD"), cancellable = true)
     private void ga2$propagateIncreaseHook(long pos, long entry, int level, CallbackInfo ci) {
-        if (FastLight.on) {
+        if (((Ga2LightEngine) (Object) this).ga2$fast()) {
             this.ga2$propagateIncrease(pos, entry, level);
             ci.cancel();
         }

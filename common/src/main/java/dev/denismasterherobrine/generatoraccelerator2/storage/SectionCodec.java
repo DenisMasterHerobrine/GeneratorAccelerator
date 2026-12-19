@@ -29,10 +29,11 @@ import net.minecraft.world.level.chunk.Strategy;
 /**
  * Builds directly the two section tags that {@code SerializableChunkData.write} encodes through codecs: {@code block_states}
  * and {@code biomes}. The codec packs the container and writes {@code {palette: [entries], data: [longs]}}. This class
- * packs the container the same way ({@code pack}, so with {@link FastPack}) and builds the same compound with the same
- * keys. Each block state entry is a copy of what vanilla's state codec encodes for that state. That encoding is computed once
- * per state through the codec itself. Each biome entry is the biome's registry name. Anything the shortcut does not handle goes
- * back to the codec, e.g. a holder without a key or a codec error. The tag is therefore identical either way.
+ * packs the container the same way ({@code pack}, so with {@link FastPack}) and builds the same compound, with the same
+ * keys in the same insertion order. Each block state entry is a copy of what vanilla's state codec encodes for that state.
+ * That encoding is computed once per state through the codec itself and copied in its own key order. Each biome entry is
+ * the biome's registry name. Anything the shortcut does not handle goes back to the codec, e.g. a holder without a key or
+ * a codec error. The tag is therefore identical either way.
  *
  * <p>The codecs of {@code PalettedContainerFactory} are wrapped once, when the factory is made ({@link #states}, {@link #biomes}).
  * A wrapped codec encodes with this class and decodes with {@link FastPalettes}. Every other use goes to vanilla's codec.
@@ -45,7 +46,7 @@ public final class SectionCodec {
     /** Not final so the exactness test can compare both ways. */
     public static boolean ENABLED = !"false".equals(System.getProperty("generatoraccelerator2.sectionCodec"));
 
-    private static final Map<BlockState, CompoundTag> STATE_TAGS = new ConcurrentHashMap<>();
+    private static final Map<BlockState, TagRecipe> STATE_TAGS = new ConcurrentHashMap<>();
     /**
      * The name tag of each biome, made once per key. A {@code StringTag} is immutable, and its {@code copy} returns itself. One
      * tag therefore serves every palette that names the biome, as the codec's freshly built tag would.
@@ -146,16 +147,16 @@ public final class SectionCodec {
     private static ListTag statePalette(List<BlockState> entries) {
         ListTag palette = new ListTag();
         for (BlockState state : entries) {
-            CompoundTag tag = STATE_TAGS.get(state);
+            TagRecipe tag = STATE_TAGS.get(state);
             if (tag == null) {
                 Optional<Tag> encoded = BlockState.CODEC.encodeStart(NbtOps.INSTANCE, state).result();
                 if (encoded.isEmpty() || !(encoded.get() instanceof CompoundTag compound)) {
                     return null;
                 }
-                tag = compound;
+                tag = TagRecipe.of(compound);
                 STATE_TAGS.put(state, tag);
             }
-            palette.add(tag.copy());
+            palette.add(tag.make());
         }
         return palette;
     }
@@ -193,5 +194,30 @@ public final class SectionCodec {
             out.put("data", new LongArrayTag(storage));
         }
         return out;
+    }
+
+    /**
+     * A compound's keys and values in its iteration order. {@link #make} builds a copy that inserts the keys in that order, so the copy
+     * iterates the same way. Unlike copying the compound itself, it walks no hash map and looks up no key.
+     */
+    private record TagRecipe(String[] keys, Object[] values) {
+        static TagRecipe of(CompoundTag source) {
+            String[] keys = source.keySet().toArray(new String[0]);
+            Object[] values = new Object[keys.length];
+            for (int i = 0; i < keys.length; i++) {
+                Tag value = source.get(keys[i]);
+                values[i] = value instanceof CompoundTag compound ? of(compound) : value;
+            }
+            return new TagRecipe(keys, values);
+        }
+
+        CompoundTag make() {
+            CompoundTag out = new CompoundTag();
+            for (int i = 0; i < keys.length; i++) {
+                Object value = values[i];
+                out.put(keys[i], value instanceof TagRecipe recipe ? recipe.make() : ((Tag) value).copy());
+            }
+            return out;
+        }
     }
 }

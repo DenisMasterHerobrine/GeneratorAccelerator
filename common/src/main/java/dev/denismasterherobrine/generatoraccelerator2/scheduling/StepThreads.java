@@ -9,8 +9,8 @@ import net.minecraft.world.level.levelgen.blending.Blender;
 /**
  * Thread markers for the chunk step hooks.
  *
- * <p>The mailbox marker is set on the thread running vanilla's chunk generation task loop
- * ({@code ChunkGenerationTask.runUntilWait}, always on the single worldgen mailbox). Steps only move to the
+ * <p>The "vanilla mailbox" marker is set on the thread running vanilla's chunk generation task loop
+ * ({@code ChunkGenerationTask.runUntilWait}, always on the single worldgen executor, a mailbox before 1.21.2). Steps only move to the
  * worker pool from there. Under another chunk system (Moonrise, a C2ME scheduler), the step is already on
  * that system's own thread, so it runs inline.
  *
@@ -99,10 +99,6 @@ public final class StepThreads {
         }
     }
 
-    /**
-     * {@code body} with the thread named {@code name} while it runs, in development runs only, as vanilla named its step threads
-     * before 1.21.2.
-     */
     /** {@link #named(String, Supplier)} for a task without a result. */
     public static Runnable named(String name, Runnable body) {
         Supplier<Void> named = named(name, () -> {
@@ -112,6 +108,10 @@ public final class StepThreads {
         return SharedConstants.IS_RUNNING_IN_IDE ? named::get : body;
     }
 
+    /**
+     * {@code body} with the thread named {@code name} while it runs, in development runs only, as vanilla named its step threads
+     * before 1.21.2.
+     */
     public static <T> Supplier<T> named(String name, Supplier<T> body) {
         if (!SharedConstants.IS_RUNNING_IN_IDE) {
             return body;

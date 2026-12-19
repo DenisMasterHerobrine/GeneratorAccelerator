@@ -2,6 +2,7 @@ package dev.denismasterherobrine.generatoraccelerator2.testutil;
 
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.SkyBounds;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.BoundSampler;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.ChunkBinding;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.FastFill;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.FillHeights;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.LazyInterpolation;
@@ -30,7 +31,17 @@ public class PipelineBench {
     void biomesAndNoise() {
         TerrainHarness.World world = TerrainHarness.world(TerrainHarness.Preset.OVERWORLD, 1234567L);
         int rounds = Integer.getInteger("ga2.bench.rounds", 12);
-        String[] setups = { "all on", "memo off", "lazy interpolation off", "column heightmaps off", "fast fill off", "sampler columns off", "sky corners off" };
+        String[] setups = { "all on", "memo off", "lazy interpolation off", "column heightmaps off", "fast fill off", "sampler columns off", "sky corners off",
+            "sparse corners off", "shorter cell program off", "deferred density off", "those three off", "8 octaves cut" };
+        // the same world with the old blended noise's 8 weakest limit octaves left out
+        String was = System.getProperty("generatoraccelerator2.approx.terrainOctaves");
+        System.setProperty("generatoraccelerator2.approx.terrainOctaves", "8");
+        TerrainHarness.World cut = new TerrainHarness.World(TerrainHarness.Preset.OVERWORLD, 1234567L);
+        if (was == null) {
+            System.clearProperty("generatoraccelerator2.approx.terrainOctaves");
+        } else {
+            System.setProperty("generatoraccelerator2.approx.terrainOctaves", was);
+        }
         List<List<long[]>> times = new ArrayList<>();
         for (int s = 0; s < setups.length; s++) {
             times.add(new ArrayList<>());
@@ -43,15 +54,20 @@ public class PipelineBench {
                 only.add(Integer.parseInt(part.trim()));
             }
         }
+        TerrainHarness.World[] worlds = new TerrainHarness.World[setups.length];
         for (int r = -3; r < rounds; r++) {
+            origin += SIDE + 2;
             for (int s = 0; s < setups.length; s++) {
                 if (!only.isEmpty() && !only.contains(s)) {
                     continue;
                 }
                 set(s);
                 try {
-                    long[] t = run(world, origin);
-                    origin += SIDE + 2;
+                    // every setup fills the same chunks, in a world of its own, so a round's times compare like with like
+                    if (worlds[s] == null) {
+                        worlds[s] = s == 0 ? world : s == 11 ? cut : new TerrainHarness.World(TerrainHarness.Preset.OVERWORLD, 1234567L);
+                    }
+                    long[] t = run(worlds[s], origin);
                     if (r >= 0) {
                         times.get(s).add(t);
                     }
@@ -68,8 +84,19 @@ public class PipelineBench {
             }
             long[] biomes = times.get(s).stream().mapToLong(t -> t[0]).sorted().toArray();
             long[] noise = times.get(s).stream().mapToLong(t -> t[1]).sorted().toArray();
-            System.out.printf(Locale.ROOT, "[PipelineBench] %-24s biomes %7.1f us/chunk, noise %7.1f us/chunk (median of %d rounds)%n", setups[s],
-                biomes[biomes.length / 2] / 1000.0 / chunks, noise[noise.length / 2] / 1000.0 / chunks, biomes.length);
+            // the noise step against "all on" on the same chunks, round by round
+            String paired = "";
+            if (s != 0 && times.get(0).size() == times.get(s).size()) {
+                double[] delta = new double[noise.length];
+                for (int i = 0; i < delta.length; i++) {
+                    delta[i] = (times.get(s).get(i)[1] - times.get(0).get(i)[1]) / 1000.0 / chunks;
+                }
+                java.util.Arrays.sort(delta);
+                paired = String.format(Locale.ROOT, ", noise against all on %+.1f us/chunk (quartiles %+.1f, %+.1f)", delta[delta.length / 2],
+                    delta[delta.length / 4], delta[3 * delta.length / 4]);
+            }
+            System.out.printf(Locale.ROOT, "[PipelineBench] %-24s biomes %7.1f us/chunk, noise %7.1f us/chunk (median of %d rounds)%s%n", setups[s],
+                biomes[biomes.length / 2] / 1000.0 / chunks, noise[noise.length / 2] / 1000.0 / chunks, biomes.length, paired);
         }
     }
 
@@ -80,6 +107,9 @@ public class PipelineBench {
         FastFill.ENABLED = setup != 4;
         BoundSampler.COLUMNS = setup != 5;
         SkyBounds.ENABLED = setup != 6;
+        ChunkBinding.SPARSE = setup != 7 && setup != 10;
+        ChunkBinding.CELL_VARIANTS = setup != 8 && setup != 10;
+        FastFill.DEFER_DENSITY = setup != 9 && setup != 10;
     }
 
     /** @return nanoseconds spent in BIOMES and NOISE over a SIDE x SIDE grid of fresh chunks */

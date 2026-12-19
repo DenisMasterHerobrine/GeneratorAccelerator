@@ -400,7 +400,12 @@ final class Propagator {
         int y = BlockPos.getY(position);
         int z = BlockPos.getZ(position);
         long section = SectionPos.blockToSection(position);
-        int stored = this.layer(section).get(x & 15, y & 15, z & 15);
+        DataLayer own = this.layer(section);
+        if (own == null) {
+            // a section without light data: vanilla's read would fail here. Skipped, as FTB Evolution Companion's guard skips it
+            return;
+        }
+        int stored = own.get(x & 15, y & 15, z & 15);
         if ((entry & FROM_EMISSION) != 0 && stored < level) {
             this.set(x, y, z, section, level);
             stored = level;

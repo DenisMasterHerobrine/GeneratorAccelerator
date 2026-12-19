@@ -3,12 +3,16 @@ package dev.denismasterherobrine.generatoraccelerator2.mixin.dfc;
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
 import dev.denismasterherobrine.generatoraccelerator2.chunkload.ChunkLoadConfig;
 import dev.denismasterherobrine.generatoraccelerator2.compat.FeatureTargets;
+import dev.denismasterherobrine.generatoraccelerator2.compat.CallbackReplay;
 import dev.denismasterherobrine.generatoraccelerator2.compat.Coremods;
 import dev.denismasterherobrine.generatoraccelerator2.compat.BeardifierChain;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
+import dev.denismasterherobrine.generatoraccelerator2.compat.InspectionJournal;
 import dev.denismasterherobrine.generatoraccelerator2.compat.KnownMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.LateInspection;
 import dev.denismasterherobrine.generatoraccelerator2.compat.LateOverwrites;
+import dev.denismasterherobrine.generatoraccelerator2.compat.lithium.LithiumMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.structurify.StructurifyMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.MergedMethods;
 import dev.denismasterherobrine.generatoraccelerator2.compat.MixinTargets;
 import dev.denismasterherobrine.generatoraccelerator2.compat.Takeover;
@@ -85,6 +89,11 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
     private static final String CHUNK_STATUS = "Lnet/minecraft/world/level/chunk/status/ChunkStatus;";
     private static final String FEATURE_CTX = "Lnet/minecraft/world/level/levelgen/feature/FeaturePlaceContext;";
     private static final String FACTORY_CREATE = "create(Lnet/minecraft/core/RegistryAccess;)Lnet/minecraft/world/level/chunk/PalettedContainerFactory;";
+    /** {@code SerializableChunkData.read} and {@code parse}, which clean loads hook ({@code storage.CleanLoads}). */
+    private static final String CHUNK_DATA_READ = "read(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/ai/village/poi/PoiManager;"
+        + "Lnet/minecraft/world/level/chunk/storage/RegionStorageInfo;Lnet/minecraft/world/level/ChunkPos;)Lnet/minecraft/world/level/chunk/ProtoChunk;";
+    private static final String CHUNK_DATA_PARSE = "parse(Lnet/minecraft/world/level/LevelHeightAccessor;Lnet/minecraft/world/level/chunk/PalettedContainerFactory;"
+        + "Lnet/minecraft/nbt/CompoundTag;)Lnet/minecraft/world/level/chunk/storage/SerializableChunkData;";
     /** The methods whose work SculkFast does, by name, across the sculk classes. Each class has some of them. */
     private static final List<String> SCULK_METHODS = List.of("updateCursors", "addCursors", "addCursor", "clear", "update", "shouldUpdate", "mergeWith",
         "getBlockBehaviour", "getRandomizedNonCornerNeighbourOffsets", "getValidMovementPos", "isMovementUnobstructed", "isUnobstructed",
@@ -96,6 +105,9 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
         "updateDecayDelay", "getSculkSpreadDelay", "isValidStateForPlacement", "availableFaces", "hasAnyFace", "isFaceSupported", "isWaterloggable",
         "getFaceProperty", "levelEvent", "playSound", "getEntities",
         "getStateForPlacement(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/Direction;)Lnet/minecraft/world/level/block/state/BlockState;");
+    /** What the jigsaw assembly's free space passes through: the shapes, the boxes they are made of and the space's holder. */
+    private static final List<String> JIGSAW_SPACE_TYPES = List.of("Lnet/minecraft/world/phys/shapes/", "Lnet/minecraft/world/phys/AABB;",
+        "Lorg/apache/commons/lang3/mutable/MutableObject;");
     /** Keyed by mixin simple name. */
     private static final Map<String, FeatureHook> FEATURE_HOOKS = Map.ofEntries(
         Map.entry("WorldGenRegionMixin", new FeatureHook(FeatureTargets.REGION, List.of(
@@ -149,6 +161,15 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
         Map.entry("DecorationStepSetMixin", new FeatureHook("decorationSteps", List.of(
             "applyBiomeDecoration(Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/StructureManager;)V"),
             List.of(), MergedMethods.Mode.WRAP, List.of("IntArraySet"))),
+        // the structure starts of a structure the decorated chunk has no reference to: the empty list without the manager
+        Map.entry("StructureStartsLookupMixin", new FeatureHook("structureStarts", List.of(
+            "applyBiomeDecoration(Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/StructureManager;)V"),
+            List.of(), MergedMethods.Mode.WRAP, List.of("Lnet/minecraft/world/level/StructureManager;"))),
+        // the world seed's hash kept per seed. Any other change to the method keeps it per call
+        Map.entry("BiomeManagerSeedMixin", new FeatureHook("biomeSeed", List.of("obfuscateSeed(J)J"), MergedMethods.Mode.BYPASS)),
+        Map.entry("StructureStartsInspectMixin", new FeatureHook("structureStarts", List.of(
+            "startsForStructure(Lnet/minecraft/core/SectionPos;Lnet/minecraft/world/level/levelgen/structure/Structure;)Ljava/util/List;"),
+            MergedMethods.Mode.BYPASS)),
         // the beehive decorator the tree transcription places itself, with the leaves packed (features.tree.TreeBees)
         Map.entry("TreeBeesInspectMixin", new FeatureHook("treeBees", List.of("place"), MergedMethods.Mode.BYPASS)),
         // the entry the commonest features skip their context at (features.fast.RawPlace)
@@ -170,16 +191,13 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
             "isVine", "isAirOrLeaves", "setBlockKnownShape", "validTreePos", "setBlock"))),
         // the Feature helpers whose work the fast paths do. Every fast path stands down for a change to them (FeaturesCompat).
         Map.entry("FeatureHelpersInspectMixin", new FeatureHook(FeatureTargets.FEATURE_HELPERS, List.of("safeSetBlock", "markAboveForPostProcessing",
-            "isAdjacentToAir", "checkNeighbors"), MergedMethods.Mode.BYPASS)),
-        Map.entry("ChunkGeneratorDecorationMixin", new FeatureHook(FeatureTargets.DECORATION, List.of(
-            "applyBiomeDecoration(Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/StructureManager;)V"))));
+            "isAdjacentToAir", "checkNeighbors"), MergedMethods.Mode.BYPASS)));
 
     /** The block search {@code findBlockLightSources} runs. NeoForge's search, with its dynamic light emission test, or vanilla's on Fabric. */
     private static final String LIGHT_SOURCE_SEARCH = Platform.isNeoForge()
         ? "findBlocks(Ljava/util/function/Predicate;Ljava/util/function/BiPredicate;Ljava/util/function/BiConsumer;)V"
         : "findBlocks(Ljava/util/function/Predicate;Ljava/util/function/BiConsumer;)V";
 
-    /** Scheduling, surface and carver hooks, keyed by mixin simple name. Recorded in {@link HookTargets}. */
     private static final String TEMPLATE_PLACE = "placeInWorld(Lnet/minecraft/world/level/ServerLevelAccessor;Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/BlockPos;"
         + "Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructurePlaceSettings;Lnet/minecraft/util/RandomSource;I)Z";
     private static final String TEMPLATE_PROCESS = "processBlockInfos(Lnet/minecraft/world/level/ServerLevelAccessor;Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/BlockPos;"
@@ -195,6 +213,7 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
             "calculateRelativePosition(Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructurePlaceSettings;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/BlockPos;",
             "transform(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Mirror;Lnet/minecraft/world/level/block/Rotation;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/BlockPos;"),
             MergedMethods.Mode.BYPASS));
+    /** Scheduling, surface and carver hooks, keyed by mixin simple name. Recorded in {@link HookTargets}. */
     private static final Map<String, List<FeatureHook>> STEP_HOOKS = Map.ofEntries(
         // Zeta's cluster walk (compat/zeta). GA2's callback takes the loop over. What the loop does in place or relies on
         // counts wherever changed.
@@ -212,6 +231,28 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
             new FeatureHook(HookTargets.SUPPLEMENTARIES_BARNACLES, List.of("place")))),
         Map.entry("BarnaclesBlockInspectMixin", List.of(
             new FeatureHook(HookTargets.SUPPLEMENTARIES_BARNACLES, List.of("isValidStateForPlacement", "canBeAttachTo"), MergedMethods.Mode.BYPASS))),
+        // Oh The Biomes We've Gone's arches (compat/biomeswevegone). GA2's callback takes generate over. Chunks place one arch at
+        // the same time while nobody changes how a start or an arch piece is placed (structure.PlacementLocks).
+        Map.entry("ArchStructureMixin", List.of(
+            new FeatureHook(HookTargets.BWG_ARCHES, List.of("generate"), MergedMethods.Mode.BYPASS))),
+        Map.entry("ArchPieceInspectMixin", List.of(
+            new FeatureHook(HookTargets.BWG_ARCH_PLACEMENT, List.of("postProcess"), MergedMethods.Mode.BYPASS))),
+        Map.entry("StructureStartMixin", List.of(
+            new FeatureHook(HookTargets.BWG_ARCH_PLACEMENT, List.of("placeInChunk"), MergedMethods.Mode.BYPASS),
+            new FeatureHook(HookTargets.STRUCTURE_JIGSAW_PLACEMENT, List.of("placeInChunk"), MergedMethods.Mode.BYPASS),
+            new FeatureHook(HookTargets.STRUCTURE_SMALL_PIECES, List.of("placeInChunk"), MergedMethods.Mode.BYPASS))),
+        // jigsaw starts placed by several chunks at the same time (structure.PlacementLocks): what a piece's placement runs
+        Map.entry("JigsawPlacementInspectMixin", List.of(
+            new FeatureHook(HookTargets.STRUCTURE_JIGSAW_PLACEMENT, List.of("postProcess", "place", "afterPlace"), MergedMethods.Mode.BYPASS),
+            new FeatureHook(HookTargets.STRUCTURE_SMALL_PIECES, List.of("afterPlace"), MergedMethods.Mode.BYPASS))),
+        // mineshafts placed without their start's lock under the area locks: the pieces' placement and what it calls on the piece
+        Map.entry("MineshaftPiecesInspectMixin", List.of(
+            new FeatureHook(HookTargets.STRUCTURE_SMALL_PIECES, List.of("postProcess", "afterPlace", "createChest", "isInInvalidLocation", "canBeReplaced",
+                "placeSupport", "maybePlaceCobWeb", "placeSupportPillar", "fillPillarDownOrChainUp", "setPlanksBlock"), MergedMethods.Mode.BYPASS))),
+        // a parallel decoration's region reports the far chunks it hands out (scheduling.FarReads)
+        Map.entry("WorldGenRegionFarReadsMixin", List.of(
+            new FeatureHook(HookTargets.FAR_READS, List.of("getChunk(IILnet/minecraft/world/level/chunk/status/ChunkStatus;Z)Lnet/minecraft/world/level/chunk/ChunkAccess;"),
+                MergedMethods.Mode.BYPASS))),
         // the template loads (structure.TemplateLoads). GA2 wraps the repository's computeIfAbsent in get. Any other change there counts.
         Map.entry("StructureTemplateLoadsMixin", List.of(
             new FeatureHook(HookTargets.STRUCTURE_TEMPLATE_LOADS, List.of("get(Lnet/minecraft/resources/Identifier;)Ljava/util/Optional;"),
@@ -226,6 +267,9 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
                 List.of("getJigsaws(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Rotation;)Ljava/util/List;"), MergedMethods.Mode.BYPASS))),
         // the POI skip (state.PoiStates). GA2 wraps the call in setBlock. The call and the lookup it relies on count wherever
         // changed.
+        // GA2's placement check reads the spacing through the accessors where Structurify changes its reads (compat.structurify)
+        Map.entry("RandomSpreadPlacementMixin", List.of(
+            new FeatureHook(HookTargets.STRUCTURE_PLACEMENT_CHUNK, List.of("getPotentialStructureChunk(JII)Lnet/minecraft/world/level/ChunkPos;"), MergedMethods.Mode.BYPASS))),
         Map.entry("PoiSkipMixin", List.of(
             new FeatureHook(HookTargets.STATE_POI_SKIP, List.of("setBlock(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;II)Z"),
                 List.of(), MergedMethods.Mode.WRAP, List.of("Lnet/minecraft/server/level/ServerLevel;")))),
@@ -240,6 +284,14 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
             new FeatureHook(HookTargets.FLUID_POST_PROCESS, List.of("tick", "spread", "spreadTo", "spreadToSides", "getSpread", "getNewLiquid",
                 "canPassThrough", "canMaybePassThrough", "canPassThroughWall", "canHoldFluid", "canHoldAnyFluid", "canHoldSpecificFluid",
                 "isSourceBlockOfThisType", "canBeReplacedWith", "sourceNeighborCount", "canConvertToSource", "getSpreadDelay", "getDropOff", "isSame"),
+                MergedMethods.Mode.BYPASS))),
+        // the shape update of the other post-processed blocks (fluid.PostProcessShapes). GA2 wraps the call in postProcessGeneration
+        // and skips it for blocks whose update changes nothing. Vanilla leaves out the write of an unchanged state itself.
+        Map.entry("PostProcessShapesMixin", List.of(
+            new FeatureHook(HookTargets.POST_PROCESS_SHAPES, List.of("postProcessGeneration(Lnet/minecraft/server/level/ServerLevel;)V"),
+                List.of(), MergedMethods.Mode.WRAP, List.of("Lnet/minecraft/world/level/block/Block;", "Lnet/minecraft/world/level/LevelAccessor;")))),
+        Map.entry("ShapeUpdateInspectMixin", List.of(
+            new FeatureHook(HookTargets.POST_PROCESS_SHAPES, List.of("updateFromNeighbourShapes", "updateShape"),
                 MergedMethods.Mode.BYPASS))),
         Map.entry("CarvingContextAccessor", List.of(
             new FeatureHook(HookTargets.CARVER_TOP_MATERIAL, List.of(
@@ -262,6 +314,15 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
                     + "Lnet/minecraft/world/level/levelgen/WorldGenerationContext;Lnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/levelgen/NoiseChunk;"
                     + "Lnet/minecraft/world/level/levelgen/SurfaceRules$RuleSource;)V",
                 "getSurfaceDepth(II)I", "getSurfaceSecondary(II)D", "getBand(III)Lnet/minecraft/world/level/block/state/BlockState;"), MergedMethods.Mode.BYPASS),
+            // the compiled rules in vanilla's loop read vanilla's context, so other mods' code elsewhere in the loop stays as it is.
+            // Only a change to the rule's apply call counts
+            new FeatureHook(HookTargets.SURFACE_LOOP_RULES, List.of(
+                "buildSurface(Lnet/minecraft/world/level/levelgen/RandomState;Lnet/minecraft/world/level/biome/BiomeManager;Lnet/minecraft/core/Registry;Z"
+                    + "Lnet/minecraft/world/level/levelgen/WorldGenerationContext;Lnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/levelgen/NoiseChunk;"
+                    + "Lnet/minecraft/world/level/levelgen/SurfaceRules$RuleSource;)V"), List.of(), MergedMethods.Mode.WRAP,
+                // the call returns Object, so a modifier of the rule it gives names only Object
+                List.of("Lnet/minecraft/world/level/levelgen/SurfaceRules$RuleSource;", "Lnet/minecraft/world/level/levelgen/SurfaceRules$SurfaceRule;",
+                    "Ljava/lang/Object;")),
             new FeatureHook(HookTargets.SURFACE_TOP_MATERIAL, List.of(
                 "topMaterial(Lnet/minecraft/world/level/levelgen/SurfaceRules$RuleSource;Lnet/minecraft/world/level/levelgen/carver/CarvingContext;"
                     + "Ljava/util/function/Function;Lnet/minecraft/world/level/chunk/ChunkAccess;Lnet/minecraft/world/level/levelgen/NoiseChunk;"
@@ -364,7 +425,14 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
             new FeatureHook(HookTargets.NOISE_FILL_STATE, List.of(
                 "getInterpolatedState()Lnet/minecraft/world/level/block/state/BlockState;",
                 "lambda$new$0(Lnet/minecraft/world/level/levelgen/DensityFunction;Lnet/minecraft/world/level/levelgen/DensityFunction$FunctionContext;)Lnet/minecraft/world/level/block/state/BlockState;"),
-                MergedMethods.Mode.BYPASS))),
+                MergedMethods.Mode.BYPASS),
+            // the constructor builds the final-density cell cache from the router's final density. The compiled final density and
+            // the GPU's terrain compute the router's. Another mod's redirect, wrapper or modifier there that gives back a router or a
+            // density function counts
+            new FeatureHook(HookTargets.NOISE_FINAL_DENSITY, List.of("<init>"), List.of(), MergedMethods.Mode.WRAP,
+                List.of(")Lnet/minecraft/world/level/levelgen/NoiseRouter;", ")Lnet/minecraft/world/level/levelgen/DensityFunction;")),
+            new FeatureHook(HookTargets.GPU_NOISE, List.of("<init>"), List.of(), MergedMethods.Mode.WRAP,
+                List.of(")Lnet/minecraft/world/level/levelgen/NoiseRouter;", ")Lnet/minecraft/world/level/levelgen/DensityFunction;")))),
         Map.entry("MaterialRuleListMixin", List.of(
             new FeatureHook(HookTargets.NOISE_FILL_STATE, List.of("calculate(Lnet/minecraft/world/level/levelgen/DensityFunction$FunctionContext;)Lnet/minecraft/world/level/block/state/BlockState;"),
                 MergedMethods.Mode.BYPASS),
@@ -374,6 +442,23 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
             new FeatureHook(HookTargets.NOISE_SECTION_WRITES, List.of(
                 "setBlockState(IIILnet/minecraft/world/level/block/state/BlockState;Z)Lnet/minecraft/world/level/block/state/BlockState;"),
                 MergedMethods.Mode.BYPASS))),
+        // a repeat of a pool element that failed at the same jigsaw block only makes its draws (structure.JigsawRepeats). GA2 wraps the
+        // rotation shuffle. Another mod's wrapper of that call or of an element's call counts, its box checks and callbacks do not.
+        Map.entry("JigsawPlacerMixin", List.of(
+            new FeatureHook(HookTargets.STRUCTURE_JIGSAW_REPEATS, List.of("tryPlacingChildren"), List.of(), MergedMethods.Mode.WRAP,
+                List.of("Lnet/minecraft/world/level/block/Rotation;", "StructurePoolElement;", "StructureTemplate$JigsawBlockInfo;")),
+            // the free space kept as boxes (structure.JigsawSpace). Callbacks that take the space count as well (see inspect)
+            new FeatureHook(HookTargets.STRUCTURE_JIGSAW_SPACE, List.of("tryPlacingChildren"), List.of(), MergedMethods.Mode.WRAP, JIGSAW_SPACE_TYPES))),
+        Map.entry("JigsawElementsInspectMixin", List.of(
+            new FeatureHook(HookTargets.STRUCTURE_JIGSAW_REPEATS, List.of("getShuffledJigsawBlocks", "getBoundingBox", "getTemplate"),
+                MergedMethods.Mode.BYPASS),
+            new FeatureHook(HookTargets.STRUCTURE_JIGSAW_PLACEMENT, List.of("place", "getSettings", "getDataMarkers", "handleDataMarker"),
+                MergedMethods.Mode.BYPASS))),
+        // the chunk's carving mask dropped once the chunk is carved (carver.CarvingMaskRelease): its storage and the lookup for placements
+        Map.entry("ProtoChunkCarvingMasksMixin", List.of(
+            new FeatureHook(HookTargets.CARVER_MASK_RELEASE, List.of("getCarvingMask", "getOrCreateCarvingMask", "setCarvingMask"), MergedMethods.Mode.BYPASS))),
+        Map.entry("CarvingMaskReadersInspectMixin", List.of(
+            new FeatureHook(HookTargets.CARVER_MASK_RELEASE, List.of("getCarvingMask"), MergedMethods.Mode.BYPASS))),
         // placeInWorld's processBlockInfos call, clipped to the bounding box (structure.TemplatePlacement). One mixin per loader:
         // NeoForge's call has a sixth argument. A listed method the running loader does not have is never matched.
         Map.entry("StructureTemplatePlaceMixin", TEMPLATE_CLIP_HOOKS),
@@ -442,10 +527,11 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
         // make to generateSurface itself. Otherwise, the other handler hands the generator call to the pool.
         // The SURFACE and CARVERS steps hand only their generator call to the pool. Other mods' code before the call runs as
         // in vanilla (before GA2's wrapper). Code after the call would run before the call finishes, so the call stays inline.
+        // A carver step with any change GA2 does not know stays inline. Such code may leave a note for a carver on its thread.
         Map.entry("ChunkStatusTasksMixin", List.of(
             new FeatureHook(HookTargets.SURFACE_STEP, List.of("generateSurface"), "!ga2$surfaceStep"),
             new FeatureHook(HookTargets.SURFACE_STEP_BODY, List.of("generateSurface"), "ga2$surfaceStep"),
-            new FeatureHook(HookTargets.CARVER_STEP, List.of("generateCarvers")))),
+            new FeatureHook(HookTargets.CARVER_STEP, List.of("generateCarvers"), MergedMethods.Mode.BYPASS))),
         // the join wait decides through the check of vanilla's load. Another mod that changes the preparation (callbacks aside)
         // keeps its own wait.
         Map.entry("PrepareSpawnJoinMixin", List.of(
@@ -546,6 +632,12 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
         Map.entry("ServerChunkCachePresentMixin", List.of(
             new FeatureHook(HookTargets.CHUNK_PRESENT_OFF_THREAD,
                 List.of("getChunk(IILnet/minecraft/world/level/chunk/status/ChunkStatus;Z)Lnet/minecraft/world/level/chunk/ChunkAccess;"), MergedMethods.Mode.BYPASS))),
+        // containers without their own lock objects: acquire and release are taken over, the detector's construction is wrapped.
+        // A mixin that uses the detector field counts too (see inspect)
+        Map.entry("PalettedContainerLockMixin", List.of(
+            new FeatureHook(HookTargets.MEMORY_CONTAINER_LOCKS, List.of("acquire()V", "release()V"), MergedMethods.Mode.BYPASS),
+            new FeatureHook(HookTargets.MEMORY_CONTAINER_LOCKS, List.of("<init>"), List.of(), MergedMethods.Mode.WRAP,
+                List.of("Lnet/minecraft/util/ThreadingDetector;")))),
         // a loaded section's palettes are decoded entry by entry, then built by unpack, as the codecs would
         Map.entry("PaletteCodecInspectMixin", List.of(
             new FeatureHook(HookTargets.STORAGE_FAST_PALETTES, List.of(
@@ -567,6 +659,50 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
         Map.entry("RegionFileSyncMixin", List.of(
             new FeatureHook(HookTargets.STORAGE_REGION_SYNC, List.of("write(Lnet/minecraft/world/level/ChunkPos;Ljava/nio/ByteBuffer;)V",
                 "clear(Lnet/minecraft/world/level/ChunkPos;)V", "flush()V", "close()V", "writeHeader()V", "padToFullSector()V")))),
+        // a generation task's layer answers a chunk that has the status already (scheduling.LayerSkips). The call left out only
+        // reads then, unless another mod changed it or a holder method it calls
+        Map.entry("ChunkGenerationTaskLayerMixin", List.of(
+            new FeatureHook(HookTargets.LAYER_SKIPS, List.of("scheduleChunkInLayer(Lnet/minecraft/world/level/chunk/status/ChunkStatus;Z"
+                + "Lnet/minecraft/server/level/GenerationChunkHolder;)Z"), MergedMethods.Mode.BYPASS))),
+        Map.entry("GenerationChunkHolderLayerInspectMixin", List.of(
+            new FeatureHook(HookTargets.LAYER_SKIPS, List.of("applyStep", "getPersistedStatus", "acquireStatusBump", "getOrCreateFuture",
+                "isStatusDisallowed", "getChunkIfPresent", "getChunkIfPresentUnchecked"), MergedMethods.Mode.BYPASS))),
+        // a section's block count through a table (storage.FastCount), in place of count's map
+        Map.entry("PalettedContainerCountMixin", List.of(
+            new FeatureHook(HookTargets.STORAGE_FAST_COUNT, List.of("count(Lnet/minecraft/world/level/chunk/PalettedContainer$CountConsumer;)V")))),
+        // saves written in groups (storage.WriteBatches): write runs as vanilla's with its byte write, header write and sector
+        // release held back, so any other change to how the file is written keeps vanilla's single writes
+        Map.entry("RegionFileBatchMixin", List.of(
+            new FeatureHook(HookTargets.STORAGE_WRITE_BATCHES, List.of("write(Lnet/minecraft/world/level/ChunkPos;Ljava/nio/ByteBuffer;)V",
+                "close()V", "writeHeader()V", "padToFullSector()V", "writeToExternalFile", "createExternalStub")))),
+        // an IO queue's run takes its queued tasks back to back (storage.IoDrain)
+        Map.entry("ConsecutiveExecutorDrainMixin", List.of(
+            new FeatureHook(HookTargets.STORAGE_IO_DRAIN, List.of("run()V", "registerForExecution()V", "pollTask()Z")))),
+        // deletes of external chunk files the folder does not hold left out (storage.ExternalChunks). GA2 wraps the commit and the
+        // external write in write, and the delete in clear. The file's name and the external write must stay vanilla's.
+        Map.entry("RegionFileExternalMixin", List.of(
+            new FeatureHook(HookTargets.STORAGE_EXTERNAL_FILES, List.of("write(Lnet/minecraft/world/level/ChunkPos;Ljava/nio/ByteBuffer;)V",
+                "clear(Lnet/minecraft/world/level/ChunkPos;)V"), List.of(), MergedMethods.Mode.WRAP, List.of("RegionFile$CommitOp", "Ljava/nio/file/Path;")),
+            new FeatureHook(HookTargets.STORAGE_EXTERNAL_FILES, List.of("getExternalChunkPath", "writeToExternalFile"), MergedMethods.Mode.BYPASS))),
+        // clean loads: read's three marks and its heightmap priming are wrapped, parse and read get callbacks, save gets a callback at
+        // its head, the fixer's call is wrapped. Any change to the fixer itself counts, since an unchanged tag instance stands for a tag
+        // the fixer left alone
+        Map.entry("SerializableChunkDataCleanLoadMixin", List.of(
+            new FeatureHook(HookTargets.STORAGE_CLEAN_LOADS, List.of(CHUNK_DATA_READ, CHUNK_DATA_PARSE), List.of(), MergedMethods.Mode.WRAP,
+                List.of("Lnet/minecraft/world/level/chunk/ChunkAccess;", "Lnet/minecraft/world/level/levelgen/Heightmap;")))),
+        Map.entry("ChunkMapCleanLoadMixin", List.of(
+            new FeatureHook(HookTargets.STORAGE_CLEAN_LOADS, List.of("save(Lnet/minecraft/world/level/chunk/ChunkAccess;)Z",
+                "upgradeChunkTag(Lnet/minecraft/nbt/CompoundTag;)Lnet/minecraft/nbt/CompoundTag;"), List.of(), MergedMethods.Mode.WRAP,
+                List.of("Lnet/minecraft/world/level/chunk/ChunkAccess;", "Lnet/minecraft/server/level/ChunkMap;")))),
+        Map.entry("ChunkStorageUpgradeInspectMixin", List.of(
+            new FeatureHook(HookTargets.STORAGE_CLEAN_LOADS, List.of("upgradeChunkTag(Lnet/minecraft/nbt/CompoundTag;ILnet/minecraft/nbt/CompoundTag;I)"
+                + "Lnet/minecraft/nbt/CompoundTag;"), MergedMethods.Mode.BYPASS))),
+        Map.entry("ChunkAccessCleanLoadMixin", List.of(
+            new FeatureHook(HookTargets.STORAGE_CLEAN_LOADS, List.of("setLightCorrect(Z)V")))),
+        // a chunk read from disk stays unwritten while its tick list is as read: the pending list is there and the queue is empty
+        Map.entry("LevelChunkTicksLoadMixin", List.of(
+            new FeatureHook(HookTargets.STORAGE_CLEAN_LOAD_TICKS, List.of("<init>(Ljava/util/List;)V", "schedule", "scheduleUnchecked", "unpack(J)V",
+                "count()I", "pack(J)Ljava/util/List;", "removeIf", "poll"), MergedMethods.Mode.BYPASS))),
         Map.entry("IOWorkerMixin", List.of(
             // loadAsync's task is vanilla's up to the parse. submitTask and the pending writes are used as vanilla uses them.
             new FeatureHook(HookTargets.STORAGE_PARALLEL_READ, List.of("loadAsync(Lnet/minecraft/world/level/ChunkPos;)Ljava/util/concurrent/CompletableFuture;"),
@@ -575,6 +711,13 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
             new FeatureHook(HookTargets.STORAGE_PRECOMPRESS, List.of("<init>(Lnet/minecraft/world/level/chunk/storage/RegionStorageInfo;Ljava/nio/file/Path;Z)V",
                 "store(Lnet/minecraft/world/level/ChunkPos;Ljava/util/function/Supplier;)Ljava/util/concurrent/CompletableFuture;",
                 "runStore(Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/world/level/chunk/storage/IOWorker$PendingStore;)V")),
+            // a save written after a request takes the oldest one and writes it the way storePendingChunk does
+            new FeatureHook(HookTargets.STORAGE_WRITE_ALONG, List.of("tellStorePending()V", "storePendingChunk()V"),
+                List.of("runStore(Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/world/level/chunk/storage/IOWorker$PendingStore;)V")),
+            // a group takes the waiting saves and writes and answers them itself, in place of storePendingChunk and runStore
+            new FeatureHook(HookTargets.STORAGE_WRITE_BATCHES, List.of("storePendingChunk()V",
+                "runStore(Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/world/level/chunk/storage/IOWorker$PendingStore;)V"),
+                List.of("tellStorePending()V")),
             // the scan asks the worker's own isOldChunk (Tectonic's version check there keeps working)
             new FeatureHook(HookTargets.STORAGE_OLD_CHUNK_SCAN, List.of("<init>(Lnet/minecraft/world/level/chunk/storage/RegionStorageInfo;Ljava/nio/file/Path;Z)V", "createOldDataForRegion(II)Ljava/util/concurrent/CompletableFuture;",
                 "scanChunk(Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/nbt/StreamTagVisitor;)Ljava/util/concurrent/CompletableFuture;"),
@@ -701,12 +844,20 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
             unhandled(MergedMethods.foreignCalls(targetClass, methods, List.of(), MergedMethods.Mode.BYPASS, List.of(), OWN_MIXIN_PACKAGE), hooks));
         boolean forced = !hooks.isEmpty() && Boolean.getBoolean(HookTargets.forceProperty(hooks.get(0).name()));
         if (!late) {
-            LOGGER.warn("{}: fast {} off (late mixin inspection unavailable)",
+            InspectionJournal.warn(LOGGER, "{}: fast {} off (late mixin inspection unavailable)",
+                Names.mojangClass(targetClass.name), methods);
+        } else if (!LithiumMixins.overwriteCallsFit(targetClass)) {
+            InspectionJournal.info(LOGGER, "{}: {} with a Lithium block callback GA2 does not know -> GA2 versions not applied",
                 Names.mojangClass(targetClass.name), methods);
         } else if (changedBy.isEmpty() || forced) {
+            if (simpleName.equals("RandomSpreadPlacementMixin")) {
+                StructurifyMixins.spreadAccessors = MergedMethods.foreignCalls(targetClass, methods, List.of(), MergedMethods.Mode.BYPASS, List.of(), OWN_MIXIN_PACKAGE)
+                    .stream().anyMatch(c -> c.mixin().equals(StructurifyMixins.SPREAD));
+                InspectionJournal.structurifySpread(StructurifyMixins.spreadAccessors);
+            }
             LateOverwrites.install(targetClass, methods);
         } else {
-            LOGGER.info("{}: {} shared with {} -> GA2 versions not applied",
+            InspectionJournal.info(LOGGER, "{}: {} shared with {} -> GA2 versions not applied",
                 Names.mojangClass(targetClass.name), methods, changedBy);
         }
     }
@@ -738,6 +889,23 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
     }
 
     private static void inspect(ClassNode targetClass, String mixinClassName, boolean late) {
+        InspectionJournal.begin(targetClass.name);
+        try {
+            inspectClass(targetClass, mixinClassName, late);
+        } finally {
+            InspectionJournal.end();
+        }
+    }
+
+    /**
+     * For Argentum's class cache: what {@link #inspect} finds is written down per class ({@link InspectionJournal}), so the
+     * cache can keep the classes GA2's mixins target and repeat the findings instead of transforming them again.
+     */
+    public Object argentumClassRecorder() {
+        return InspectionJournal.instance();
+    }
+
+    private static void inspectClass(ClassNode targetClass, String mixinClassName, boolean late) {
         installOverwrites(targetClass, mixinClassName, late);
         if (mixinClassName.endsWith(".mixin.aquifer.NoiseBasedAquiferMixin")) {
             // changes known to keep every status vanilla's when statuses are computed in vanilla's order. With them, the fast path only searches.
@@ -790,7 +958,7 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
             }
             MixinTargets.recordBeardCulling(culling);
             if (!chain.steps().isEmpty() || !chain.outer().isEmpty()) {
-                LOGGER.info("Beardifier.compute wrapped by {}, post-sum steps {}{}", chain.outer(), chain.steps(),
+                InspectionJournal.info(LOGGER, "Beardifier.compute wrapped by {}, post-sum steps {}{}", chain.outer(), chain.steps(),
                     chain.understood() ? " -> run by piece index" : " -> partially unsupported by piece index: " + chain.unknown());
             }
             return;
@@ -798,7 +966,18 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
         List<FeatureHook> stepHooks = STEP_HOOKS.get(mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1));
         if (stepHooks != null && mixinClassName.startsWith(OWN_MIXIN_PACKAGE)) {
             for (FeatureHook hook : stepHooks) {
-                HookTargets.recordChanges(hook.name(), Coremods.with(targetClass.name, hook.methods(), hook.inspectCalls(targetClass)));
+                HookTargets.recordChanges(hook.name(), CallbackReplay.take(hook.name(), targetClass,
+                    Coremods.with(targetClass.name, hook.methods(), hook.inspectCalls(targetClass))));
+            }
+            if (mixinClassName.endsWith(".JigsawPlacerMixin")) {
+                // a callback that reads the space would miss the pieces kept as boxes
+                HookTargets.recordChanges(HookTargets.STRUCTURE_JIGSAW_SPACE,
+                    MergedMethods.foreignCalls(targetClass, List.of("tryPlacingChildren"), List.of(), MergedMethods.Mode.BYPASS, List.of(), OWN_MIXIN_PACKAGE)
+                        .stream().filter(c -> JIGSAW_SPACE_TYPES.stream().anyMatch(c.method()::contains)).toList());
+            }
+            if (mixinClassName.endsWith(".PalettedContainerLockMixin")) {
+                // the detector is left null. A mixin that reads the field would find no detector
+                HookTargets.recordChanges(HookTargets.MEMORY_CONTAINER_LOCKS, MergedMethods.fieldUsers(targetClass, "threadingDetector", OWN_MIXIN_PACKAGE));
             }
             return;
         }
@@ -817,7 +996,8 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
         }
         FeatureHook featureHook = FEATURE_HOOKS.get(mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1));
         if (featureHook != null && mixinClassName.contains(".mixin.features.")) {
-            FeatureTargets.recordChanges(featureHook.name(), Coremods.with(targetClass.name, featureHook.methods(), featureHook.inspectCalls(targetClass)));
+            FeatureTargets.recordChanges(featureHook.name(), CallbackReplay.take(featureHook.name(), targetClass,
+                Coremods.with(targetClass.name, featureHook.methods(), featureHook.inspectCalls(targetClass))));
             return;
         }
         if (mixinClassName.endsWith(".mixin.aquifer.NoiseChunkSurfaceMixin")) {
@@ -826,10 +1006,10 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
             MixinTargets.recordSurfaceLevel(foreign);
             if (!foreign.isEmpty()) {
                 if (Boolean.getBoolean(MixinTargets.SURFACE_LEVEL_FORCE)) {
-                    LOGGER.warn("NoiseChunk surface levels conflict with {} -> surface level cache kept (forced: -D{}=true)",
+                    InspectionJournal.warn(LOGGER, "NoiseChunk surface levels conflict with {} -> surface level cache kept (forced: -D{}=true)",
                         foreign, MixinTargets.SURFACE_LEVEL_FORCE);
                 } else {
-                    LOGGER.warn("NoiseChunk surface levels conflict with {} -> surface level cache disabled (force: -D{}=true)",
+                    InspectionJournal.warn(LOGGER, "NoiseChunk surface levels conflict with {} -> surface level cache disabled (force: -D{}=true)",
                         foreign, MixinTargets.SURFACE_LEVEL_FORCE);
                 }
             }

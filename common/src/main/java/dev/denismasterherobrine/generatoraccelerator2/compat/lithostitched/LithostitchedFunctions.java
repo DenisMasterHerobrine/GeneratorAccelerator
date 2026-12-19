@@ -154,10 +154,14 @@ public final class LithostitchedFunctions {
         // the first selection whose range holds the value, else the fallback
         Node result = ctx.lower(fallbackFn);
         for (int i = parts.length - 1; i >= 0; i--) {
-            Pred inRange = new And(atLeast(ctx, value, (Double) parts[i][0]), atMost(ctx, value, (Double) parts[i][1]));
-            result = choose(ctx, inRange, ctx.lower((DensityFunction) parts[i][2]), result);
+            result = inRange(ctx, value, (Double) parts[i][0], (Double) parts[i][1], ctx.lower((DensityFunction) parts[i][2]), result);
         }
         return bounded(result, fn, ctx);
+    }
+
+    /** {@code whenTrue} where {@code InclusiveRange.isValueInRange} holds for {@code value} in {@code [lo, hi]}, else {@code whenFalse}. */
+    static Node inRange(DensityFunctionLowering.Context ctx, Node value, double lo, double hi, Node whenTrue, Node whenFalse) {
+        return choose(ctx, new And(atLeast(ctx, value, lo), atMost(ctx, value, hi)), whenTrue, whenFalse);
     }
 
     /** A condition on doubles, built from JVM comparisons. Evaluated left to right, the right side only when it decides. */

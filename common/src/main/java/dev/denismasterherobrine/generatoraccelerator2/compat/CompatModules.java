@@ -5,6 +5,8 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.alexscaves.AlexsCav
 import dev.denismasterherobrine.generatoraccelerator2.compat.alexscaves.AlexsCavesMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.alexscaves.AlexsCavesRules;
 import dev.denismasterherobrine.generatoraccelerator2.compat.betterchunkloading.BetterChunkLoadingMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.bettercaves.BetterCavesMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.bettercaves.LevelNote;
 import dev.denismasterherobrine.generatoraccelerator2.compat.biolith.BiolithMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.biolith.BiolithParameters;
 import dev.denismasterherobrine.generatoraccelerator2.compat.biolith.BiolithSurface;
@@ -26,7 +28,12 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.eclipticseasons.Ecl
 import dev.denismasterherobrine.generatoraccelerator2.compat.eternalstarlight.EternalStarlightFeatures;
 import dev.denismasterherobrine.generatoraccelerator2.compat.eternalstarlight.EternalStarlightMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.fabricapi.FabricApiMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.formations.FormationsMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.ftbevolutioncompanion.FtbEvolutionCompanionMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.ftbevolutioncompanion.FtbPyramid;
+import dev.denismasterherobrine.generatoraccelerator2.compat.mininghelmet.MiningHelmetMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.cablefacades.CableFacadesLight;
+import dev.denismasterherobrine.generatoraccelerator2.compat.cablefacades.CableFacadesMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lithium.LithiumMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lithostitched.LithostitchedDensity;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lithostitched.LithostitchedFunctions;
@@ -41,10 +48,14 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.magnumtorch.MagnumT
 import dev.denismasterherobrine.generatoraccelerator2.compat.magnumtorch.MagnumTorchPoi;
 import dev.denismasterherobrine.generatoraccelerator2.compat.malisisswitches.MalisisSwitchesMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.malisisswitches.MalisisTemplates;
+import dev.denismasterherobrine.generatoraccelerator2.compat.moogs.MoogsCarvers;
+import dev.denismasterherobrine.generatoraccelerator2.compat.moogs.MoogsMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.moogs.MoogsProcessors;
 import dev.denismasterherobrine.generatoraccelerator2.compat.modernfix.ModernFixMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.naturespirit.NaturesSpiritMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.naturespirit.NaturesSpiritIce;
 import dev.denismasterherobrine.generatoraccelerator2.compat.naturespirit.NaturesSpiritSurface;
+import dev.denismasterherobrine.generatoraccelerator2.compat.openpac.OpenPacMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.owo.OwoMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.owo.OwoOres;
 import dev.denismasterherobrine.generatoraccelerator2.compat.pastel.PastelGeodes;
@@ -60,6 +71,8 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.repurposedstructure
 import dev.denismasterherobrine.generatoraccelerator2.compat.spawn.SpawnBiomes;
 import dev.denismasterherobrine.generatoraccelerator2.compat.spawn.SpawnMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.spectrum.SpectrumMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.structuregel.StructureGelMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.structuregel.StructureGelTemplates;
 import dev.denismasterherobrine.generatoraccelerator2.compat.tectonic.TectonicMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.tectonic.TectonicSnow;
 import dev.denismasterherobrine.generatoraccelerator2.compat.terrablender.TerraBlenderBiomes;
@@ -75,7 +88,9 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.witchery.WitcheryPr
 import dev.denismasterherobrine.generatoraccelerator2.compat.xycraft.XyCraftMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.yungscavebiomes.FrostedCaves;
 import dev.denismasterherobrine.generatoraccelerator2.compat.yungscavebiomes.YungsCaveBiomesMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.structurify.StructurifyMixins;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.Compat;
+import dev.denismasterherobrine.generatoraccelerator2.structure.PlacementLocks;
 
 /**
  * Sets up the runtime side of GA2's compat with other worldgen mods, one {@code compat/<modid>} package each, at mod
@@ -87,6 +102,7 @@ public final class CompatModules {
     private CompatModules() {}
 
     public static void init() {
+        PlacementNotes.register();
         if (Compat.isLoaded(SodiumExtraMixins.MOD_ID)) {
             // the layers check Sodium Extra's light updates option on every update
             CompatAdapters.register(HookTargets.LIGHT_LAYERS, SodiumExtraMixins.LIGHT_ENGINE, SodiumExtraLight::register);
@@ -99,14 +115,23 @@ public final class CompatModules {
         }
         if (Compat.isLoaded(NaturesSpiritMixins.MOD_ID)) {
             NaturesSpiritSurface.register();
+            NaturesSpiritIce.register();
         }
         if (Compat.isLoaded(EclipticSeasonsMixins.MOD_ID)) {
             EclipticSeasonsSurface.register();
+            // nothing to set up: the snow test GA2 skips is false with or without the mod's change
+            CompatAdapters.register(FeatureTargets.compatKey(FeatureTargets.CLIMATE), EclipticSeasonsMixins.BIOME, () -> true);
+        }
+        if (Compat.isLoaded(BetterCavesMixins.MOD_ID)) {
+            LevelNote.register();
         }
         if (Compat.isLoaded(BiomesWeveGoneMixins.MOD_ID)) {
             BiomesWeveGoneSurface.register();
             BiomesWeveGoneRules.register();
             BiomesWeveGoneTerrain.register();
+            if (BiomesWeveGoneMixins.archPlacementKnown()) {
+                PlacementLocks.register(BiomesWeveGoneMixins.ARCH_STRUCTURE, BiomesWeveGoneMixins.ARCH_PIECE, HookTargets.BWG_ARCH_PLACEMENT);
+            }
         }
         if (Compat.isLoaded(VanillaBackportRules.MOD_ID)) {
             VanillaBackportRules.register();
@@ -122,6 +147,8 @@ public final class CompatModules {
         }
         if (Compat.isLoaded(RegionsUnexploredMixins.MOD_ID)) {
             RegionsUnexploredCarvers.register();
+            // nothing to set up: the snow test GA2 skips is false with or without the mod's change
+            CompatAdapters.register(FeatureTargets.compatKey(FeatureTargets.CLIMATE), RegionsUnexploredMixins.BIOME, () -> true);
         }
         if (Compat.isLoaded(RepurposedStructuresMixins.MOD_ID)) {
             RepurposedStructuresFeatures.register();
@@ -220,9 +247,9 @@ public final class CompatModules {
             CompatAdapters.register(HookTargets.BIOME_ANSWERS, TerraBlenderMixins.BIOME_SOURCE, () -> true);
         }
         if (Compat.isLoaded(FtbEvolutionCompanionMixins.MOD_ID)) {
-            // nothing to set up: the pyramid biome is decided by the position, in a box set when the level loads
             for (KnownMixins.Entry e : FtbEvolutionCompanionMixins.ENTRIES) {
-                CompatAdapters.register(e.hook(), e.mixin(), () -> true);
+                // the pyramid biome is decided by the position, in a box set when the level loads. The GPU leaves the chunks in it to the CPU
+                CompatAdapters.register(e.hook(), e.mixin(), e.hook().equals(HookTargets.GPU_BIOMES) ? FtbPyramid::register : () -> true);
             }
         }
         if (Compat.isLoaded(LootrMixins.MOD_ID)) {
@@ -238,8 +265,9 @@ public final class CompatModules {
         if (Compat.isLoaded(MalisisSwitchesMixins.MOD_ID)) {
             MalisisTemplates.register();
         }
-        if (Compat.isLoaded(MoogsProcessors.MOD_ID)) {
+        if (Compat.isLoaded(MoogsMixins.MOD_ID)) {
             MoogsProcessors.register();
+            MoogsCarvers.register();
         }
         if (Compat.isLoaded(WitcheryProcessors.MOD_ID)) {
             WitcheryProcessors.register();
@@ -251,8 +279,37 @@ public final class CompatModules {
         if (Compat.isLoaded(XyCraftMixins.MOD_ID)) {
             CompatAdapters.register(FeatureTargets.compatKey(FeatureTargets.CLIMATE), XyCraftMixins.SHOULD_FREEZE, XyCraftMixins::codeKnown);
         }
+        if (Compat.isLoaded(XyCraftMixins.CORE_ID)) {
+            // nothing to set up: XyCraft's fluid test only refuses passes
+            CompatAdapters.register(HookTargets.FLUID_POST_PROCESS, XyCraftMixins.FLUID_PASS, () -> true);
+        }
         if (Compat.isLoaded(TwilightForestCoremods.MOD_ID)) {
             TwilightForestSurface.register();
         }
+        if (Compat.isLoaded(CableFacadesMixins.MOD_ID)) {
+            CableFacadesLight.register();
+        }
+        if (Compat.isLoaded(MiningHelmetMixins.MOD_ID)) {
+            MiningHelmetMixins.register();
+        }
+        if (Compat.isLoaded(FormationsMixins.MOD_ID)) {
+            // nothing to set up: a placement with one of Formations' processors is never clipped (structure.TemplatePlacement)
+            CompatAdapters.register(HookTargets.STRUCTURE_TEMPLATE_CLIP, FormationsMixins.TEMPLATE, () -> true);
+        }
+        if (Compat.isLoaded(OpenPacMixins.MOD_ID)) {
+            // nothing to set up: Open Parties and Claims only stops fluids that vanilla lets pass
+            CompatAdapters.register(HookTargets.FLUID_POST_PROCESS, OpenPacMixins.FLUID_PASS, () -> true);
+        }
+        if (Compat.isLoaded(StructureGelMixins.MOD_ID)) {
+            StructureGelTemplates.register();
+        }
+        if (Compat.isLoaded(StructurifyMixins.MOD_ID)) {
+            // nothing to set up: GA2's placement check reads the accessors Structurify changes
+            for (KnownMixins.Entry e : StructurifyMixins.ENTRIES) {
+                CompatAdapters.register(e.hook(), e.mixin(), () -> true);
+            }
+        }
+        ModNotices.post();
+        CompatAdapters.markRegistered();
     }
 }

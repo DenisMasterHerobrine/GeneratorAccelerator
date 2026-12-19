@@ -245,6 +245,8 @@ public final class SmallFeatures {
             FeatureStats.fast(SnowAndFreezeFeature.class);
             return true;
         }
+        // another mod's freeze test reads the biome below the top, which the top's biome does not tell
+        boolean warmColumns = warmSkip && FeatureWraps.freezes == null;
         for (int i = 0; i < 16; i++) {
             for (int j = 0; j < 16; j++) {
                 int x = origin.getX() + i;
@@ -253,7 +255,7 @@ public final class SmallFeatures {
                 top.set(x, y, z);
                 below.set(top).move(Direction.DOWN, 1);
                 Biome biome = level.getBiome(top).value();
-                if (warmSkip && WarmBiomes.alwaysWarm(biome, maxY, level.getSeaLevel())) {
+                if (warmColumns && WarmBiomes.alwaysWarm(biome, maxY, level.getSeaLevel())) {
                     // both of vanilla's tests are false for such a biome
                     continue;
                 }

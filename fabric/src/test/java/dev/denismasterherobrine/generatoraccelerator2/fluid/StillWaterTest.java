@@ -13,12 +13,16 @@ import java.util.Random;
 import java.util.concurrent.Executor;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.attribute.EnvironmentAttributeSystem;
+import net.minecraft.world.attribute.EnvironmentAttributes;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.level.ChunkPos;
@@ -88,55 +92,93 @@ class StillWaterTest {
         VanillaTags.bind();
         List<BlockState> palette = palette();
         BlockState water = Blocks.WATER.defaultBlockState();
+        BlockState lava = Blocks.LAVA.defaultBlockState();
         Random random = new Random(42);
         StubLevel level = StubLevel.create();
-        int stillCount = 0;
+        int stillWater = 0;
+        int stillLava = 0;
+        int stillByWalls = 0;
         int changedCount = 0;
         for (int trial = 0; trial < TRIALS; trial++) {
             level.blocks.clear();
             level.changes.clear();
-            // mostly water near the ticked block, so both answers come up often
-            double waterShare = random.nextDouble();
+            // the nether's lava flows farther and faster
+            level.dimension = random.nextInt(4) == 0 ? StubLevel.NETHER : StubLevel.OVERWORLD;
+            BlockState source = random.nextBoolean() ? water : lava;
+            // mostly the ticked fluid near the ticked block, so both answers come up often. Walls fill part of the rest.
+            double fluidShare = random.nextDouble();
+            double wallShare = random.nextDouble() * 0.6;
             for (int dx = -5; dx <= 5; dx++) {
                 for (int dy = -3; dy <= 2; dy++) {
                     for (int dz = -5; dz <= 5; dz++) {
-                        BlockState s = random.nextDouble() < waterShare ? water : palette.get(random.nextInt(palette.size()));
+                        double r = random.nextDouble();
+                        BlockState s = r < fluidShare ? source : r < fluidShare + wallShare ? WALLS.get(random.nextInt(WALLS.size()))
+                            : palette.get(random.nextInt(palette.size()));
                         level.blocks.put(CENTRE.offset(dx, dy, dz), s);
                     }
                 }
             }
             if (random.nextInt(8) != 0) {
-                level.blocks.put(CENTRE, water);
+                level.blocks.put(CENTRE, source);
             }
             BlockState state = level.getBlockState(CENTRE);
             FluidState fluid = state.getFluidState();
-            // water only. The tick of lava reads the dimension, which the stub lacks.
-            if (!fluid.getType().isSame(Fluids.WATER)) {
+            if (!fluid.getType().isSame(Fluids.WATER) && !fluid.getType().isSame(Fluids.LAVA)) {
                 continue;
             }
             // the chunk boundary passes next to the ticked block in some trials
             ChunkPos chunk = random.nextBoolean() ? ChunkPos.containing(CENTRE) : ChunkPos.containing(CENTRE.offset(1, 0, 0));
-            boolean still = StillWater.stillWater(level, chunk, level, CENTRE, fluid);
+            boolean still = StillWater.stillSource(level, chunk, level, CENTRE, fluid);
             fluid.tick(level, CENTRE, state);
             if (still) {
-                stillCount++;
+                if (fluid.getType().isSame(Fluids.LAVA)) {
+                    stillLava++;
+                } else {
+                    stillWater++;
+                }
+                for (Direction d : Direction.values()) {
+                    if (d != Direction.UP && StillWater.wall(level.getBlockState(CENTRE.relative(d)))) {
+                        stillByWalls++;
+                        break;
+                    }
+                }
                 assertEquals(List.of(), level.changes, "a left-out tick changed the world (trial " + trial + ")");
             } else if (!level.changes.isEmpty()) {
                 changedCount++;
             }
         }
-        assertTrue(stillCount > TRIALS / 20, "still water came up " + stillCount + " times");
+        assertTrue(stillWater > TRIALS / 40, "still water came up " + stillWater + " times");
+        assertTrue(stillLava > TRIALS / 40, "still lava came up " + stillLava + " times");
+        assertTrue(stillByWalls > TRIALS / 40, "sources held by a wall came up " + stillByWalls + " times");
         assertTrue(changedCount > TRIALS / 20, "the stub records changes (" + changedCount + " ticks changed something)");
     }
+
+    /**
+     * Blocks that block motion and hold no fluid, and some that look like walls but are not: a fence, a door. None that a fluid breaks
+     * ({@link #palette}).
+     */
+    private static final List<BlockState> WALLS = List.of(Blocks.STONE.defaultBlockState(), Blocks.DEEPSLATE.defaultBlockState(),
+        Blocks.OBSIDIAN.defaultBlockState(), Blocks.GLASS.defaultBlockState(), Blocks.MAGMA_BLOCK.defaultBlockState(), Blocks.SOUL_SAND.defaultBlockState(),
+        Blocks.ICE.defaultBlockState(), Blocks.NETHERRACK.defaultBlockState(), Blocks.OAK_FENCE.defaultBlockState(), Blocks.OAK_DOOR.defaultBlockState(),
+        Blocks.CHEST.defaultBlockState(), Blocks.OAK_LEAVES.defaultBlockState(), Blocks.SCAFFOLDING.defaultBlockState(), Blocks.BEDROCK.defaultBlockState());
 
     /**
      * A server level over a map of blocks, made without its constructor. Blocks outside the map are air. Writes, scheduled ticks,
      * neighbour updates and events are recorded in {@link #changes}. A write also changes the map, as in a real level.
      */
     static final class StubLevel extends ServerLevel {
+        /** Dimensions for the lava's flow: the overworld's, and the nether's ({@code fast_lava}). */
+        static final EnvironmentAttributeSystem OVERWORLD = dimension(false);
+        static final EnvironmentAttributeSystem NETHER = dimension(true);
         Map<BlockPos, BlockState> blocks;
         List<String> changes;
+        EnvironmentAttributeSystem dimension;
         private GameRules rules;
+        private RandomSource random;
+
+        private static EnvironmentAttributeSystem dimension(boolean fastLava) {
+            return EnvironmentAttributeSystem.builder().addConstantLayer(EnvironmentAttributes.FAST_LAVA, value -> fastLava).build();
+        }
 
         @SuppressWarnings("unused")
         private StubLevel(MinecraftServer server, Executor executor, LevelStorageSource.LevelStorageAccess storage, ServerLevelData data,
@@ -152,8 +194,13 @@ class StillWaterTest {
             level.blocks = new HashMap<>();
             level.changes = new ArrayList<>();
             level.rules = new GameRules(FeatureFlags.DEFAULT_FLAGS);
+            level.dimension = OVERWORLD;
+            level.random = RandomSource.create(1L);
             return level;
         }
+
+        @Override public EnvironmentAttributeSystem environmentAttributes() { return dimension; }
+        @Override public RandomSource getRandom() { return random; }
 
         @Override public BlockState getBlockState(BlockPos pos) { return blocks.getOrDefault(pos, Blocks.AIR.defaultBlockState()); }
         @Override public FluidState getFluidState(BlockPos pos) { return getBlockState(pos).getFluidState(); }

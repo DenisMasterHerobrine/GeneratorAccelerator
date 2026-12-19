@@ -1,10 +1,12 @@
 package dev.denismasterherobrine.generatoraccelerator2.compat;
 
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
+import dev.denismasterherobrine.generatoraccelerator2.platform.Names;
 import dev.denismasterherobrine.generatoraccelerator2.structure.TemplatePlacement;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import javax.annotation.Nullable;
 import org.objectweb.asm.tree.ClassNode;
 
@@ -21,13 +23,19 @@ public final class ProcessorCode {
     /** What processBlockInfos calls on a processor: the block call, NeoForge's block call with the template, and the finalize pass. */
     private static final List<String> BLOCK_METHODS = List.of("processBlock", "process", "finalizeProcessing");
 
-    /** A processor class, its kind, and the fingerprints of its methods its block call runs (by method name). */
-    public record Entry(String className, TemplatePlacement.Kind kind, Map<String, String> fingerprints) {}
+    /** A processor class, its kind, and the reviewed fingerprints of its methods its block call runs (by method name). */
+    public record Entry(String className, TemplatePlacement.Kind kind, Map<String, Set<String>> fingerprints) {}
 
-    /** Registers a classifier for the entries whose code is as known. The others keep their placements whole. */
+    /**
+     * Registers a classifier for the entries whose code is as known. The others keep their placements whole. A class this version of
+     * the mod does not have is left out.
+     */
     public static void register(List<Entry> entries) {
         Map<String, TemplatePlacement.Kind> kinds = new HashMap<>();
         for (Entry e : entries) {
+            if (CodeShape.classNode(e.className()) == null) {
+                continue;
+            }
             String why = mismatch(e);
             if (why == null) {
                 kinds.put(e.className(), e.kind());
@@ -43,14 +51,14 @@ public final class ProcessorCode {
     @Nullable
     private static String mismatch(Entry e) {
         ClassNode own = CodeShape.classNode(e.className());
-        for (Map.Entry<String, String> f : e.fingerprints().entrySet()) {
+        for (Map.Entry<String, Set<String>> f : e.fingerprints().entrySet()) {
             String got = CodeShape.fingerprint(CodeShape.method(own, f.getKey(), null));
-            if (!got.equals(f.getValue())) {
+            if (!f.getValue().contains(got)) {
                 return f.getKey() + ": unknown code (" + got + ")";
             }
         }
         String name = e.className();
-        while (!STRUCTURE_PROCESSOR.equals(name)) {
+        while (!STRUCTURE_PROCESSOR.equals(Names.mojangBinaryClass(name))) {
             ClassNode node = CodeShape.classNode(name);
             if (node == null || node.superName == null) {
                 return "not a structure processor (" + name + ")";

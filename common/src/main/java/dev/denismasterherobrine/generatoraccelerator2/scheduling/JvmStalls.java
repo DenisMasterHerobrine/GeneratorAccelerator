@@ -53,8 +53,9 @@ public final class JvmStalls {
             lastWake = System.nanoTime();
             Thread t = new Thread(JvmStalls::watch, "GA2 stall watch");
             t.setDaemon(true);
-            // a late wake-up should mean a stall, not other threads busy on every core
-            t.setPriority(Thread.MAX_PRIORITY);
+            // a late wake-up should mean a stall, not other threads busy on every core. At normal priority a busy processor can
+            // count as a stall too, and waits for the GPU then last longer
+            t.setPriority(ThreadPriorities.stallWatch());
             t.start();
             started = true;
         }

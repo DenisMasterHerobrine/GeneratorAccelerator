@@ -1,6 +1,7 @@
 package dev.denismasterherobrine.generatoraccelerator2.parallellight;
 
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
+import dev.denismasterherobrine.generatoraccelerator2.scheduling.ThreadPriorities;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -36,9 +37,9 @@ final class LightWorkerPool {
                 if (existing > 0) {
                     System.arraycopy(pool.helpers, 0, helpers, 0, existing);
                 }
-                // Same priority as the light thread, above the worker pool, because a split batch waits for its slowest
-                // helper. Never above the thread that starts the helpers.
-                int priority = Math.min(Thread.NORM_PRIORITY + 2, Thread.currentThread().getPriority());
+                // Same priority as the light thread, above the worker pool unless threadPriorities is off, because a split batch waits
+                // for its slowest helper. Never above the thread that starts the helpers.
+                int priority = ThreadPriorities.pipeline();
                 for (int i = existing; i < size; i++) {
                     helpers[i] = new Helper(i + 1, priority);
                 }

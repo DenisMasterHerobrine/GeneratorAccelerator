@@ -3,6 +3,7 @@ package dev.denismasterherobrine.generatoraccelerator2.mixin.dfc;
 import dev.denismasterherobrine.generatoraccelerator2.compat.gtceu.GtceuVeins;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.DfcConfig;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.CellBounds;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.FlatGrid;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.pipeline.Compiler;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.BoundSampler;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.ChunkBinding;
@@ -218,12 +219,20 @@ public abstract class NoiseChunkMixin implements Ga2NoiseChunk, FastFill.Rules {
     @WrapOperation(method = "<init>", at = @At(value = "INVOKE",
         target = "Lnet/minecraft/world/level/levelgen/NoiseRouter;mapAll(Lnet/minecraft/world/level/levelgen/DensityFunction$Visitor;)Lnet/minecraft/world/level/levelgen/NoiseRouter;"))
     private NoiseRouter ga2$mapRouter(NoiseRouter router, DensityFunction.Visitor visitor, Operation<NoiseRouter> original) {
-        IdentityHashMap<Object, DensityFunction> memo = new IdentityHashMap<>();
+        // sized for as many pieces as the last router mapped, so the memo does not grow by doubling in every NoiseChunk
+        IdentityHashMap<Object, DensityFunction> memo = new IdentityHashMap<>(Math.max(64, ga2$memoSize));
         this.ga2$mapMemo = memo;
         NoiseRouter wrapped = MapAllMemo.with(memo, () -> original.call(router, visitor));
         this.ga2$wrappedRouter = wrapped;
         return wrapped;
     }
+
+    /**
+     * The most pieces a router's mapping kept so far (racy, a sizing hint). No initialiser: javac 25 can move a mixin's instance
+     * initialisers out of the copied constructor when a static initialiser sits below them.
+     */
+    @Unique
+    private static int ga2$memoSize;
 
     @WrapOperation(method = "<init>", at = @At(value = "INVOKE",
         target = "Lnet/minecraft/world/level/levelgen/DensityFunction;mapAll(Lnet/minecraft/world/level/levelgen/DensityFunction$Visitor;)Lnet/minecraft/world/level/levelgen/DensityFunction;"))
@@ -231,6 +240,9 @@ public abstract class NoiseChunkMixin implements Ga2NoiseChunk, FastFill.Rules {
         IdentityHashMap<Object, DensityFunction> memo = this.ga2$mapMemo;
         DensityFunction mapped = memo == null ? original.call(function, visitor) : MapAllMemo.with(memo, () -> original.call(function, visitor));
         this.ga2$finalDensity = mapped;
+        if (memo != null && memo.size() > ga2$memoSize) {
+            ga2$memoSize = memo.size();
+        }
         return mapped;
     }
 
@@ -353,7 +365,7 @@ public abstract class NoiseChunkMixin implements Ga2NoiseChunk, FastFill.Rules {
     @Unique
     private void ga2$bindLevelProgram(ProgramSet set, MarkerPairing pairing) {
         try {
-            this.ga2$levelProgram = SurfaceLevels.bind(set.surfaceLevels(), pairing);
+            this.ga2$levelProgram = SurfaceLevels.bind(set.surfaceLevels(), pairing, FlatGrid.of((NoiseChunk) (Object) this));
         } catch (RuntimeException e) {
             if (DfcConfig.failOnCodegenError()) {
                 throw e;
@@ -470,7 +482,7 @@ public abstract class NoiseChunkMixin implements Ga2NoiseChunk, FastFill.Rules {
             return;
         }
         try {
-            BoundSampler bound = BoundSampler.bind(cir.getReturnValue(), set.chunkSampler(), this.ga2$randomState.router());
+            BoundSampler bound = BoundSampler.bind(cir.getReturnValue(), set.chunkSampler(), this.ga2$randomState.router(), FlatGrid.of((NoiseChunk) (Object) this));
             BoundSampler[] held = this.ga2$samplers;
             if (held == null) {
                 this.ga2$samplers = new BoundSampler[] { bound };
@@ -487,6 +499,24 @@ public abstract class NoiseChunkMixin implements Ga2NoiseChunk, FastFill.Rules {
                 Compiler.LOGGER.error("climate sampler bind failed -> vanilla biome sampling for chunk", e);
             }
         }
+    }
+
+    @Override
+    public long ga2$enterColumn(int x, int z) {
+        long before = (long) this.inCellX << 32 | this.inCellZ & 0xFFFFFFFFL;
+        this.cellStartBlockX = x;
+        this.inCellX = 0;
+        this.cellStartBlockZ = z;
+        this.inCellZ = 0;
+        return before;
+    }
+
+    @Override
+    public void ga2$leaveColumn(long before, int startX, int startZ) {
+        this.cellStartBlockX = startX;
+        this.inCellX = (int) (before >> 32);
+        this.cellStartBlockZ = startZ;
+        this.inCellZ = (int) before;
     }
 
     @Override
@@ -538,6 +568,17 @@ public abstract class NoiseChunkMixin implements Ga2NoiseChunk, FastFill.Rules {
             b.fillCurrentCell();
         }
         this.ga2$cellClass = CellBounds.MIXED;
+    }
+
+    @Override
+    public void ga2$fillCurrentCellInPlace() {
+        // the cell program walks the cell's blocks through the chunk's position
+        int x = this.inCellX, y = this.inCellY, z = this.inCellZ, index = this.arrayIndex;
+        this.ga2$fillCurrentCell();
+        this.inCellX = x;
+        this.inCellY = y;
+        this.inCellZ = z;
+        this.arrayIndex = index;
     }
 
     @Override

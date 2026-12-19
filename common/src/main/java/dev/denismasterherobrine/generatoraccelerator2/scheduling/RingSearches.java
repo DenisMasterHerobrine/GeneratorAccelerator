@@ -16,12 +16,12 @@ import net.minecraft.util.Util;
  * <p>Started all at once, the searches filled the worker pool's first-in-first-out queue ahead of everything a new world
  * does next. Loading the world's first chunks continues on the pool ({@code ChunkMap.readChunk}). So the spawn search
  * waited for every ring search before its first chunk existed, and a dimension built meanwhile waited on the pool in its
- * distance manager. Chunks near the origin never need the positions ({@code structure.RingBounds}). Until something
- * waits for the positions (a structure start farther out, {@code /locate}, an eye of ender), the searches run one at a
- * time on a thread of their own at low priority, outside the worker pool. A pregeneration near the spawn thus keeps
- * every worker. From then on the searches run on the pool, as many at once as the pool has workers. The searches are
- * the same, and each runs exactly once. Each search draws from its own forked random, so neither the order nor the
- * thread matters.
+ * distance manager. Chunks near the origin never need the positions ({@code structure.RingBounds}). Until something waits
+ * for the positions (a structure start farther out, {@code /locate}, an eye of ender), the searches run one at a time on
+ * a thread of their own, outside the worker pool (at low priority unless {@code threadPriorities} is off). A pregeneration near
+ * the spawn thus keeps every worker. From then on the searches run on the pool, as many at once as the pool has workers.
+ * The searches are the same, and each runs exactly once. Each search draws from its own forked random, so neither the
+ * order nor the thread matters.
  *
  * <p>{@code -Dgeneratoraccelerator2.ringSearches=false} hands them to the pool all at once, as vanilla does.
  */
@@ -34,7 +34,7 @@ public final class RingSearches {
     private static final AtomicInteger RUNNING = new AtomicInteger();
     private static volatile int limit = BACKGROUND;
 
-    /** The searches nothing waits for yet: one thread, below the workers' priority. */
+    /** The searches nothing waits for yet: one thread, below the workers' priority unless {@code threadPriorities} is off. */
     private static volatile Thread backgroundThread;
     private static volatile ExecutorService background;
 
@@ -47,7 +47,7 @@ public final class RingSearches {
                     b = Executors.newSingleThreadExecutor(r -> {
                         Thread t = new Thread(r, "GA2 ring searches");
                         t.setDaemon(true);
-                        t.setPriority(Thread.MIN_PRIORITY);
+                        t.setPriority(ThreadPriorities.background());
                         backgroundThread = t;
                         return t;
                     });
@@ -72,7 +72,7 @@ public final class RingSearches {
     public static void hurry() {
         // something now waits for the search the background thread may be running. Raise it to the workers' priority
         Thread t = backgroundThread;
-        if (t != null && RUNNING.get() > 0 && t.getPriority() != Thread.NORM_PRIORITY) {
+        if (t != null && RUNNING.get() > 0 && t.getPriority() == Thread.MIN_PRIORITY) {
             t.setPriority(Thread.NORM_PRIORITY);
         }
         int full = full();
@@ -105,7 +105,7 @@ public final class RingSearches {
             Runnable run = () -> {
                 try {
                     if (inBackground && limit == BACKGROUND) {
-                        Thread.currentThread().setPriority(Thread.MIN_PRIORITY);
+                        Thread.currentThread().setPriority(ThreadPriorities.background());
                     }
                     search.run();
                 } finally {

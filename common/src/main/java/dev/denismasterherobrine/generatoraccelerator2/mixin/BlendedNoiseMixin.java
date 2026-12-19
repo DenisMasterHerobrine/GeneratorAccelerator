@@ -1,5 +1,6 @@
 package dev.denismasterherobrine.generatoraccelerator2.mixin;
 
+import dev.denismasterherobrine.generatoraccelerator2.noise.Ga2BlendedNoise;
 import dev.denismasterherobrine.generatoraccelerator2.noise.Ga2ImprovedNoise;
 import dev.denismasterherobrine.generatoraccelerator2.noise.FusedNoise;
 import net.minecraft.world.level.levelgen.DensityFunction;
@@ -15,7 +16,9 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(BlendedNoise.class)
-public abstract class BlendedNoiseMixin {
+public abstract class BlendedNoiseMixin implements Ga2BlendedNoise {
+    @Shadow @Final private PerlinNoise minLimitNoise;
+    @Shadow @Final private PerlinNoise maxLimitNoise;
     @Shadow @Final private double xzMultiplier;
     @Shadow @Final private double yMultiplier;
     @Shadow @Final private double xzFactor;
@@ -49,6 +52,44 @@ public abstract class BlendedNoiseMixin {
         this.ga2$maxPerm = p; this.ga2$maxXo = xo; this.ga2$maxYo = yo; this.ga2$maxZo = zo;
     }
 
+    /** Limit octaves GA2's copy of {@code compute} leaves out ({@link Ga2BlendedNoise}). */
+    @Unique private int ga2$limitSkipped;
+    /** Set while the count is still to be measured. {@code compute} runs it first. */
+    @Unique private volatile Runnable ga2$pending;
+
+    @Override
+    public void ga2$setLimitSkip(int count) {
+        this.ga2$limitSkipped = Math.max(0, Math.min(16, count));
+    }
+
+    @Override
+    public void ga2$fixLimitSkip() {
+        for (int j = 0; j < this.ga2$limitSkipped; j++) {
+            ga2$dropOctave(this.minLimitNoise, j);
+            ga2$dropOctave(this.maxLimitNoise, j);
+        }
+    }
+
+    @Override
+    public int ga2$limitOctavesSkipped() {
+        return this.ga2$limitSkipped;
+    }
+
+    @Override
+    public void ga2$setPending(Runnable pending) {
+        this.ga2$pending = pending;
+    }
+
+    /** Removes the level {@code getOctaveNoise(octave)} returns. Vanilla reads a missing level as no contribution. */
+    @Unique
+    private static void ga2$dropOctave(PerlinNoise noise, int octave) {
+        ImprovedNoise[] levels = ((PerlinNoiseAccessor) noise).ga2$noiseLevels();
+        int index = levels.length - 1 - octave;
+        if (index >= 0 && index < levels.length) {
+            levels[index] = null;
+        }
+    }
+
     @Unique
     private static void ga2$fill(PerlinNoise noise, int count, int[][] perm, double[] xo, double[] yo, double[] zo) {
         for (int i = 0; i < count; i++) {
@@ -65,6 +106,10 @@ public abstract class BlendedNoiseMixin {
     /** The body of {@code compute(ctx)}. Same arithmetic as the original compute(), with the octave kernels fused in. Bit-exact. */
     @Unique
     private double ga2$compute(DensityFunction.FunctionContext ctx) {
+        Runnable pending = this.ga2$pending;
+        if (pending != null) {
+            pending.run();
+        }
         double d0 = (double) ctx.blockX() * this.xzMultiplier;
         double d1 = (double) ctx.blockY() * this.yMultiplier;
         double d2 = (double) ctx.blockZ() * this.xzMultiplier;
@@ -97,21 +142,25 @@ public abstract class BlendedNoiseMixin {
         int[][] minPerm = this.ga2$minPerm, maxPerm = this.ga2$maxPerm;
         double[] minXo = this.ga2$minXo, minYo = this.ga2$minYo, minZo = this.ga2$minZo;
         double[] maxXo = this.ga2$maxXo, maxYo = this.ga2$maxYo, maxZo = this.ga2$maxZo;
+        // a left-out octave adds nothing, as a level vanilla never made
+        int skip = this.ga2$limitSkipped;
         for (int j = 0; j < 16; j++) {
-            double d12 = FusedNoise.wrap(d0 * d11);
-            double d13 = FusedNoise.wrap(d1 * d11);
-            double d14 = FusedNoise.wrap(d2 * d11);
-            double d15 = d6 * d11;
-            if (!flag1) {
-                int[] perm = minPerm[j];
-                if (perm != null) {
-                    d8 += FusedNoise.noiseY(perm, minXo[j], minYo[j], minZo[j], d12, d13, d14, d15, d1 * d11) / d11;
+            if (j >= skip) {
+                double d12 = FusedNoise.wrap(d0 * d11);
+                double d13 = FusedNoise.wrap(d1 * d11);
+                double d14 = FusedNoise.wrap(d2 * d11);
+                double d15 = d6 * d11;
+                if (!flag1) {
+                    int[] perm = minPerm[j];
+                    if (perm != null) {
+                        d8 += FusedNoise.noiseY(perm, minXo[j], minYo[j], minZo[j], d12, d13, d14, d15, d1 * d11) / d11;
+                    }
                 }
-            }
-            if (!flag2) {
-                int[] perm = maxPerm[j];
-                if (perm != null) {
-                    d9 += FusedNoise.noiseY(perm, maxXo[j], maxYo[j], maxZo[j], d12, d13, d14, d15, d1 * d11) / d11;
+                if (!flag2) {
+                    int[] perm = maxPerm[j];
+                    if (perm != null) {
+                        d9 += FusedNoise.noiseY(perm, maxXo[j], maxYo[j], maxZo[j], d12, d13, d14, d15, d1 * d11) / d11;
+                    }
                 }
             }
             d11 /= 2.0;

@@ -64,7 +64,7 @@ public class CarverBench {
                             TerrainHarness.vanillaCarvers(w, chunk, lookup);
                         } else {
                             CarverRunner.apply(w.generator, lookup::get, w.registries.access, w.seed, w.randomState, new BiomeManager((x, y, z) -> null, w.zoomSeed),
-                                chunk);
+                                chunk, null);
                         }
                     }
                     long dt = (System.nanoTime() - t0) / sites.size();

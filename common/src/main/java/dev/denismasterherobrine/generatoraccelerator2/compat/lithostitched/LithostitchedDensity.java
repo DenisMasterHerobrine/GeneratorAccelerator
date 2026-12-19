@@ -25,6 +25,8 @@ import net.minecraft.world.level.levelgen.DensityFunction;
  * called live, so compiled code reads the same per-world seed that Lithostitched binds into it
  * ({@code FastNoiseConfig.bind}) as vanilla's code does. Recognised by class name and record shape, with no dependency
  * on the mod. The compiler checks the lowering against the original.
+ *
+ * <p>The GPU computes the noise itself where {@link FastNoiseGpu} describes it bit for bit.
  */
 public final class LithostitchedDensity {
     private LithostitchedDensity() {}

@@ -74,6 +74,7 @@ public final class MixinTargets {
      * the GPU on.
      */
     public static void recordAquifer(List<String> foreignMixins, List<String> orderKept, List<String> liquidRegions) {
+        InspectionJournal.aquifer(foreignMixins, orderKept, liquidRegions);
         aquiferForeign = List.copyOf(foreignMixins);
         aquiferOrderKept = List.copyOf(orderKept);
         aquiferLiquidRegions = List.copyOf(liquidRegions);
@@ -117,6 +118,7 @@ public final class MixinTargets {
      * wrappers around the method.
      */
     public static void recordBeardifier(List<String> foreignMixins) {
+        InspectionJournal.beardifier(foreignMixins);
         beardifierForeign = List.copyOf(foreignMixins);
         beardifierInspected = true;
         warnForeign("beardifier piece index", foreignMixins, BEARDIFIER_FORCE);
@@ -131,6 +133,7 @@ public final class MixinTargets {
      * cells that no vanilla piece reaches.
      */
     public static void recordBeardCulling(List<String> foreignMixins) {
+        InspectionJournal.beardCulling(foreignMixins);
         beardCullingForeign = List.copyOf(foreignMixins);
         beardCullingInspected = true;
         if (!foreignMixins.isEmpty()) {
@@ -178,6 +181,7 @@ public final class MixinTargets {
 
     /** Foreign mixins found in NoiseChunk's surface level methods just before this mod's hook was applied. */
     public static void recordSurfaceLevel(List<String> foreignMixins) {
+        InspectionJournal.surfaceLevel(foreignMixins);
         surfaceLevelChanged |= !foreignMixins.isEmpty();
         surfaceLevelInspected = true;
     }

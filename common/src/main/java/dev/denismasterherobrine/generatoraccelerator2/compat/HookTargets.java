@@ -89,6 +89,17 @@ public final class HookTargets {
     }
 
     public static final String SURFACE_ENTRY = "scheduling.surfaceEntry";
+    /**
+     * {@code ChunkGenerationTask.scheduleChunkInLayer} and the holder methods it calls ({@code getPersistedStatus}, {@code applyStep},
+     * {@code acquireStatusBump}, {@code getOrCreateFuture}, {@code isStatusDisallowed}, {@code getChunkIfPresent}): a layer leaves the
+     * call out for a chunk that has the status already ({@code scheduling.LayerSkips}). Any change keeps every call.
+     */
+    public static final String LAYER_SKIPS = "scheduling.layerSkips";
+    /**
+     * {@code WorldGenRegion.getChunk(x, z, status, required)}: a parallel decoration takes the chunks 2 or more away when its region
+     * hands them out ({@code scheduling.FarReads}). Any change to the lookup keeps the guard radius up front.
+     */
+    public static final String FAR_READS = "scheduling.farReads";
     /** {@code ChunkStatusTasks.generateSurface}: other mods' code after the generator call keeps the call inline. */
     public static final String SURFACE_STEP = "scheduling.surfaceStep";
     /**
@@ -97,7 +108,11 @@ public final class HookTargets {
      * handled.
      */
     public static final String SURFACE_STEP_BODY = "scheduling.surfaceStepBody";
-    /** {@code ChunkStatusTasks.generateCarvers}, likewise. */
+    /**
+     * {@code ChunkStatusTasks.generateCarvers}. GA2 runs the generator call on a worker and the rest of the step on the worldgen thread.
+     * A mod may leave a note for its carver in a thread local before the call ({@code scheduling.StepNotes}). Every change another mod
+     * makes to the method must be handled.
+     */
     public static final String CARVER_STEP = "scheduling.carverStep";
     public static final String CARVER_ENTRY = "carvers.applyCarvers";
     /** The vanilla carver classes whose work the carver runner replays. Any change to these classes keeps those carvers on vanilla's code. */
@@ -107,6 +122,11 @@ public final class HookTargets {
      * for the top materials below carved grass, instead of once per block. Any change to either method keeps vanilla's call.
      */
     public static final String CARVER_TOP_MATERIAL = "carvers.topMaterial";
+    /**
+     * {@code ProtoChunk}'s carving mask methods and {@code PlacementContext.getCarvingMask}. The mask is dropped once the chunk is
+     * carved, because nothing reads it after that ({@code carver.CarvingMaskRelease}). Any change keeps every mask.
+     */
+    public static final String CARVER_MASK_RELEASE = "carvers.maskRelease";
     /**
      * Zeta's cluster walk ({@code ClusterBasedGenerator.generateChunkPart} and its lambda, {@code forEachChunkBlock}, {@code ClusterShape.isInside})
      * and Quark's big stone cluster test ({@code canPlaceBlock} and the test context's {@code canPlaceAt}). GA2 walks a cluster part only
@@ -119,6 +139,16 @@ public final class HookTargets {
      * ({@code compat.supplementaries.Barnacles}). Any change to these methods keeps the mod's own search.
      */
     public static final String SUPPLEMENTARIES_BARNACLES = "supplementaries.barnacles";
+    /**
+     * Oh The Biomes We've Gone's {@code ArchStructure.generate}. GA2 walks an arch's balls inside the piece's box only
+     * ({@code compat.biomeswevegone.ArchShape}). Any change to the method keeps the mod's own loop.
+     */
+    public static final String BWG_ARCHES = "biomeswevegone.arches";
+    /**
+     * Oh The Biomes We've Gone's {@code ArchPiece.postProcess} and vanilla's {@code StructureStart.placeInChunk}. Several chunks place
+     * one arch at the same time ({@code structure.PlacementLocks}). Any change to either method keeps one chunk at a time.
+     */
+    public static final String BWG_ARCH_PLACEMENT = "biomeswevegone.archPlacement";
     /**
      * {@code StructureTemplateManager.get}'s call of {@code computeIfAbsent}. A loaded template is answered by {@code get}, without the
      * map's lock, and a template loads under a lock of its own id ({@code structure.TemplateLoads}). Any change to the call keeps it.
@@ -139,6 +169,11 @@ public final class HookTargets {
     public static final String SURFACE_BUILD = "surface.buildSurface";
     public static final String SURFACE_TOP_MATERIAL = "surface.topMaterial";
     public static final String SURFACE_BIOME_ZOOM = "surface.biomeZoom";
+    /**
+     * {@code SurfaceSystem.buildSurface}'s call of {@code RuleSource.apply}. Where vanilla builds a chunk's surface, the call gives the
+     * compiled rules ({@code surface.LoopRules}). Another mod's redirect, wrapper or modifier of the call keeps vanilla's rule.
+     */
+    public static final String SURFACE_LOOP_RULES = "surface.loopRules";
     public static final String BIOME_CLIMATE_SEARCH = "biomes.climateSearch";
     /** {@code MultiNoiseBiomeSource.parameters()}: once the parameter list is known, it is returned without the method's own work (compat). */
     public static final String BIOME_PARAMETERS = "biomes.parameters";
@@ -201,18 +236,43 @@ public final class HookTargets {
      * {@code WaterFluid}). The tick of water that cannot flow is left out ({@code fluid.StillWater}). Any change keeps every tick.
      */
     public static final String FLUID_POST_PROCESS = "fluids.postProcess";
+    /**
+     * The shape update call in {@code LevelChunk.postProcessGeneration}, {@code Block.updateFromNeighbourShapes} and the shape
+     * methods behind it ({@code BlockBehaviour.updateShape}, {@code BlockStateBase.updateShape}). The update of a block whose class
+     * keeps vanilla's {@code updateShape} is left out ({@code fluid.PostProcessShapes}). Any change keeps every update.
+     */
+    public static final String POST_PROCESS_SHAPES = "fluids.postProcessShapes";
     /** {@code ChunkAccess.getMinY} and {@code getHeight} read from the height accessor once per chunk. */
     public static final String CHUNK_HEIGHTS = "state.chunkHeights";
     /** {@code Block.isShapeFullBlock} remembered on the shape. */
     public static final String FULL_BLOCK_SHAPE = "state.fullBlockShape";
     /** The per-block state FastFill computes in place ({@code getInterpolatedState} and what that runs). When changed, FastFill asks the real method. */
     public static final String NOISE_FILL_STATE = "noise.fillState";
+    /**
+     * The {@code NoiseChunk} constructor's final-density cell cache, built from the router's final density. The compiled final density
+     * is bound to that cache ({@code dfc.runtime.ChunkBinding}). When another mod changes how the cache is built (a redirect of the
+     * router's final density, a wrapper of its functions), the cache fills itself the vanilla way.
+     */
+    public static final String NOISE_FINAL_DENSITY = "noise.finalDensity";
     /** {@code MaterialRuleList.calculate}, which the GPU fill answers itself. When changed, the fill stays on the CPU. */
     public static final String NOISE_MATERIAL_RULES = "noise.materialRules";
     /** Vanilla's ore vein rule ({@code OreVeinifier}). When changed, FastFill runs the rule for every solid block instead of skipping whole cells. */
     public static final String NOISE_VEIN_RULE = "noise.veinRule";
     /** {@code LevelChunkSection.setBlockState}, whose work the noise fill's section writes do ({@code SectionWriter}). When changed, the fill writes block by block. */
     public static final String NOISE_SECTION_WRITES = "noise.sectionWrites";
+    /**
+     * {@code JigsawPlacement.Placer.tryPlacingChildren} and the jigsaw blocks and bounding boxes of the single, legacy and feature pool
+     * elements. A second try of an element that already failed at the same jigsaw block only makes its random draws
+     * ({@code structure.JigsawRepeats}). Another mod's overwrite, or its wrapper of the rotation shuffle or of an element call, keeps
+     * every try.
+     */
+    public static final String STRUCTURE_JIGSAW_REPEATS = "structures.jigsawRepeats";
+    /**
+     * The shapes of {@code JigsawPlacement.Placer.tryPlacingChildren}: placed pieces are kept as boxes instead of being cut out of the
+     * free space's shape ({@code structure.JigsawSpace}). Any handler of another mod that takes a shape or the space's holder keeps
+     * vanilla's shapes.
+     */
+    public static final String STRUCTURE_JIGSAW_SPACE = "structures.jigsawSpace";
     /**
      * {@code StructureTemplate.placeInWorld}'s call of {@code processBlockInfos}, that method and the position transform, whose work
      * {@code structure.TemplatePlacement} does for the blocks inside the bounding box only. When changed, every placement processes the whole template.
@@ -226,15 +286,60 @@ public final class HookTargets {
     public static final String STRUCTURE_RING_BOUND = "structures.ringBound";
     /** {@code NoiseBasedChunkGenerator.getBaseHeight} and {@code iterateNoiseColumn}, whose answers {@code structure.HeightProbes} remembers. */
     public static final String STRUCTURE_HEIGHT_PROBE = "structures.heightProbe";
+    /** {@code RandomSpreadStructurePlacement.getPotentialStructureChunk}, replaced by GA2's version on the thread's random. */
+    public static final String STRUCTURE_PLACEMENT_CHUNK = "structures.placementChunk";
+    /**
+     * How a jigsaw piece is placed: {@code StructureStart.placeInChunk}, {@code PoolElementStructurePiece.postProcess} and {@code place},
+     * the pool elements' {@code place}, {@code getSettings} and data markers, and {@code Structure.afterPlace}. While nobody changes
+     * them, several chunks place one jigsaw start at the same time ({@code structure.PlacementLocks}). Any change keeps one
+     * placement per start at a time.
+     */
+    public static final String STRUCTURE_JIGSAW_PLACEMENT = "structures.jigsawPlacement";
+    /**
+     * How a mineshaft piece is placed ({@code MineshaftPieces}' classes), {@code StructureStart.placeInChunk} and
+     * {@code Structure.afterPlace}. While nobody changes them, a mineshaft is placed without its start's lock by decorations under
+     * GA2's area locks: its pieces are too small for two such decorations to place the same one ({@code structure.PlacementLocks}).
+     */
+    public static final String STRUCTURE_SMALL_PIECES = "structures.smallPiecePlacement";
     /** {@code NoiseBasedChunkGenerator.createFluidPicker} and its lambda: the picker whose fluids depend on y alone. Whole-cell air relies on that. */
     public static final String NOISE_FLUID_PICKER = "noise.fluidPicker";
     public static final String STORAGE_PACK = "storage.pack";
     /** {@code RegionFile}'s writes, header, flush and close, and {@code RegionFileStorage.getRegionFile}: files synced in batches ({@code storage.RegionSync}). */
     public static final String STORAGE_REGION_SYNC = "storage.regionSync";
+    /**
+     * {@code RegionFile.write} and {@code clear}, the external file path and {@code writeToExternalFile}. The delete of a chunk's
+     * {@code .mcc} file is left out when the folder holds no such file ({@code storage.ExternalChunks}). Any change keeps every delete.
+     */
+    public static final String STORAGE_EXTERNAL_FILES = "storage.externalFiles";
     public static final String STORAGE_REGION_WRITE = "storage.regionWrite";
     public static final String STORAGE_OLD_CHUNK_SCAN = "storage.oldChunkScan";
     public static final String STORAGE_PRECOMPRESS = "storage.precompress";
+    /** {@code IOWorker.tellStorePending} and {@code storePendingChunk}: the oldest waiting save written after each request while many wait ({@code memory.WriteBacklog}). */
+    public static final String STORAGE_WRITE_ALONG = "storage.writeAlong";
+    /**
+     * {@code IOWorker.storePendingChunk} and {@code runStore}, and {@code RegionFile}'s {@code write}, {@code writeHeader} and
+     * {@code close}: the saves that wait are written as a group, each region file's header once ({@code storage.WriteBatches}).
+     * Any change keeps vanilla's single writes.
+     */
+    public static final String STORAGE_WRITE_BATCHES = "storage.writeBatches";
+    /**
+     * {@code AbstractConsecutiveExecutor.run}, {@code pollTask} and {@code registerForExecution}: an IO queue runs its tasks back to back
+     * ({@code storage.IoDrain}).
+     */
+    public static final String STORAGE_IO_DRAIN = "storage.ioDrain";
     public static final String STORAGE_SECTION_CODEC = "storage.sectionCodec";
+    /**
+     * {@code SerializableChunkData.read}'s marks, {@code ChunkMap.save}, {@code ChunkMap.upgradeChunkTag}, {@code SimpleRegionStorage.upgradeChunkTag} and
+     * {@code ChunkAccess.setLightCorrect}: a full chunk read from disk is written again only when something changed it
+     * ({@code storage.CleanLoads}).
+     */
+    public static final String STORAGE_CLEAN_LOADS = "storage.cleanLoads";
+    /**
+     * {@code LevelChunkTicks}: its constructor from saved ticks, {@code schedule}, {@code unpack}, {@code count}, {@code pack},
+     * {@code removeIf} and {@code poll}. A full chunk read from disk that still holds exactly the ticks it was read with is not
+     * written again ({@code storage.CleanLoads}). Any change keeps the earlier rule: only a chunk without ticks is left unwritten.
+     */
+    public static final String STORAGE_CLEAN_LOAD_TICKS = "storage.cleanLoadTicks";
     /** {@code IOWorker.loadAsync} and {@code RegionFileStorage.read}: a loaded chunk's bytes read by the IO thread, decompressed and parsed on the worker pool ({@code storage.ParallelRead}). */
     public static final String STORAGE_PARALLEL_READ = "storage.parallelRead";
     /**
@@ -242,6 +347,8 @@ public final class HookTargets {
      * palettes decoded without the codecs' records and lists, each entry by the element codec ({@code storage.FastPalettes}).
      */
     public static final String STORAGE_FAST_PALETTES = "storage.fastPalettes";
+    /** {@code PalettedContainer.count}: a container with its own palette counts its entries through a table ({@code storage.FastCount}). */
+    public static final String STORAGE_FAST_COUNT = "storage.fastCount";
     /** The chunk packet's block data ({@code ClientboundLevelChunkPacketData}, the section writes): written ahead in parallel ({@code chunkload.ChunkPackets}). */
     public static final String CHUNK_PACKET_PREP = "chunkLoad.packetPrep";
     /** {@code PersistentEntitySectionManager.processPendingLoads}: loaded chunks' entities added within a budget per tick. */
@@ -251,6 +358,11 @@ public final class HookTargets {
      * answered at once instead of through a task on the server thread ({@code chunkload.PresentChunks}).
      */
     public static final String CHUNK_PRESENT_OFF_THREAD = "chunkLoad.presentOffThread";
+    /**
+     * {@code PalettedContainer.acquire} and {@code release}, the detector made in its constructors and every use of the detector
+     * field: block and biome containers without their own lock objects ({@code memory.ContainerLocks}).
+     */
+    public static final String MEMORY_CONTAINER_LOCKS = "memory.containerLocks";
     public static final String LIGHT_ENGINE = "light.engine";
     public static final String LIGHT_SOURCES = "light.sources";
     /** The propagation methods the parallel light propagation runs itself ({@code parallellight}). When changed, every batch runs vanilla's. */
@@ -285,6 +397,7 @@ public final class HookTargets {
      * in its fast path (see {@link CompatAdapters}). Any other mixin makes the hook stand down.
      */
     public static void recordChanges(String key, List<MergedMethods.Change> changes) {
+        InspectionJournal.hookChanges(key, changes);
         Map<String, List<MergedMethods.Change>> byMixin = new LinkedHashMap<>();
         for (MergedMethods.Change c : changes) {
             byMixin.computeIfAbsent(c.mixin(), k -> new ArrayList<>()).add(c);
@@ -377,6 +490,10 @@ public final class HookTargets {
         }
         boolean forced = forced(key);
         if (!forced && !INSPECTED.containsKey(key)) {
+            return false;
+        }
+        if (!forced && !FOREIGN.containsKey(key) && !CompatAdapters.registered() && !handledMixins(key).isEmpty()) {
+            // asked before the compat modules registered their adapters (Fabric bootstraps blocks first). Not kept
             return false;
         }
         boolean allowed = forced || !FOREIGN.containsKey(key) && CompatAdapters.ready(key, handledMixins(key));

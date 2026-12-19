@@ -2,7 +2,9 @@ package dev.denismasterherobrine.generatoraccelerator2.compat.chunky;
 
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.Compat;
+import dev.denismasterherobrine.generatoraccelerator2.join.JoinWait;
 import dev.denismasterherobrine.generatoraccelerator2.memory.MemoryPressure;
+import dev.denismasterherobrine.generatoraccelerator2.scheduling.PregenBench;
 import dev.denismasterherobrine.generatoraccelerator2.scheduling.SchedulingConfig;
 import it.unimi.dsi.fastutil.longs.Long2IntLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -13,6 +15,8 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
 import javax.annotation.Nullable;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.TicketType;
 import net.minecraft.world.level.ChunkPos;
 
@@ -121,8 +125,35 @@ public final class ChunkyHolds {
     }
 
     /**
+     * Whether {@code type} is a pregenerator's ticket the holds follow: Chunky's, or since Nov 2026 any other mod's radius-0 ticket that
+     * keeps one chunk full ({@link #isOtherPregenerator}). Other pregenerators and Distant Horizons' server generation move over the
+     * world the way Chunky does, and leave the same partly generated edges behind.
+     */
+    public static boolean followed(TicketType type) {
+        return isChunky(type) || isOtherPregenerator(type);
+    }
+
+    /** {@code -Dgeneratoraccelerator2.pregenHolds=false}: only Chunky's tickets are followed. */
+    private static final boolean OTHERS = SWITCH && !"false".equals(System.getProperty("generatoraccelerator2.pregenHolds"));
+
+    /**
+     * A radius-0 ticket of a type that is neither vanilla's nor GA2's. Vanilla's own radius tickets (spawn, portals, the dragon fight,
+     * ender pearls) use larger radii. Ticket types are records, equal to any other type with the same timeout and flags, so they are
+     * told apart by identity: vanilla's are registered under its namespace, another mod's may be registered or not. Some chunk loaders
+     * of other mods use radius 0 for chunks they keep for long. Those are only held after their ticket goes, under the same cap and
+     * idle time.
+     */
+    static boolean isOtherPregenerator(TicketType type) {
+        if (!OTHERS || type == ChunkyHoldTickets.TICKET || type == JoinWait.JOIN || PregenBench.owns(type)) {
+            return false;
+        }
+        Identifier key = BuiltInRegistries.TICKET_TYPE.getKey(type);
+        return key == null || !key.getNamespace().equals("minecraft") && !key.getNamespace().equals("generatoraccelerator2");
+    }
+
+    /**
      * Whether {@code type} is Chunky's ticket. Chunky makes its ticket type without a name, so its own static field tells it
-     * apart. Tickets compare types by identity, as here.
+     * apart. Ticket types are records, so the set compares them by identity, as tickets do.
      */
     public static boolean isChunky(TicketType type) {
         Set<TicketType> known = chunkyTypes;

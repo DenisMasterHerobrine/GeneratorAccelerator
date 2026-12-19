@@ -3,6 +3,7 @@ package dev.denismasterherobrine.generatoraccelerator2.dfc.codegen;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.CellCacheOnce;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.CoordDeps;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.RefCount;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.SettledSums;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.BlendedSpec;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.INode;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.Node;
@@ -42,8 +43,12 @@ public final class Emitter {
     private static final int[] METHOD_BUDGETS = { 5500, 2500, 1200 };
     private static final int[] SPLIT_MINS = { 900, 300, 120 };
     public static final int MAX_COMPACT = METHOD_BUDGETS.length - 1;
+    /** More places that compute a shared value than any accepted program has. Emission stops there, and the next compaction level is tried. */
+    private static final int MAX_COMPUTED = 1 << 16;
     private final int methodBudget;
     private final int splitMin;
+    private final int compact;
+    private int computed;
 
     // Vanilla classes and members called by the generated code, under the running game's names ({@link Names}).
     // On Fabric these are intermediary names.
@@ -188,12 +193,20 @@ public final class Emitter {
     public Emitter(ClassWriter cw, String className, List<NoiseSpec> specs, List<BlendedSpec> blended, Mode mode, CoordDeps deps, int compact) {
         this.methodBudget = METHOD_BUDGETS[compact];
         this.splitMin = SPLIT_MINS[compact];
+        this.compact = compact;
         this.cw = cw;
         this.className = className;
         this.specs = specs;
         this.blended = blended;
         this.mode = mode;
         this.deps = deps;
+    }
+
+    /** Sums whose blended noise a corner may skip ({@link SettledSums}), column programs only. Set before {@link #plan}. */
+    private Map<Node, SettledSums.Guard> settled = Map.of();
+
+    public void setSettled(Map<Node, SettledSums.Guard> settled) {
+        this.settled = mode == Mode.COLUMN ? settled : Map.of();
     }
 
     public int slotCount() {
@@ -432,6 +445,7 @@ public final class Emitter {
             case Node.NoiseAt x -> childrenSafe(n);
             case Node.IntToDouble x -> childrenSafe(n);
             case Node.RoundFloat x -> childrenSafe(n);
+            case Node.InFlatGrid x -> childrenSafe(n);
             // anything else (externs, the beardifier, blending, y readers, node types added later) stays per block
             default -> false;
         };
@@ -538,6 +552,9 @@ public final class Emitter {
         if (h != null) {
             emitHelperCall(mv, l, h);
         } else {
+            if (++computed > MAX_COMPUTED) {
+                throw new DfcCompileException(className + " computes its shared values in more than " + MAX_COMPUTED + " places", null, true);
+            }
             emitInline(mv, l, n);
         }
     }
@@ -584,7 +601,9 @@ public final class Emitter {
             return 12;
         }
         if (slot.containsKey(c)) {
-            return 30;
+            // Every use that can be the first holds the code that computes the value. Small shared nodes that read each other add up
+            // that way. The first layout leaves it out, so programs that fit keep the methods they have.
+            return compact > 0 && !eager.containsKey(c) ? 45 + size.getOrDefault(c, 0) : 30;
         }
         return size.getOrDefault(c, 0);
     }
@@ -643,7 +662,7 @@ public final class Emitter {
     private int ownSize(Node n) {
         return switch (n) {
             case Node.Const c -> 3;
-            case Node.Ap2 a -> a.type() == Node.Ap2Type.ADD ? 1 : 20;
+            case Node.Ap2 a -> a.type() == Node.Ap2Type.ADD ? (settled.containsKey(a) ? 20 : 1) : 20;
             case Node.MulOrAdd m -> 4;
             case Node.Mapped m -> 4;
             case Node.Clamp c -> 10;
@@ -669,6 +688,7 @@ public final class Emitter {
             case Node.NoiseAt na -> 14;
             case Node.IntToDouble i -> 6;
             case Node.RoundFloat r -> 2;
+            case Node.InFlatGrid g -> 10;
         };
     }
 
@@ -1075,6 +1095,12 @@ public final class Emitter {
                 mv.visitInsn(Opcodes.D2F);
                 mv.visitInsn(Opcodes.F2D);
             }
+            case Node.InFlatGrid g -> {
+                mv.visitVarInsn(Opcodes.ALOAD, 0);
+                emitInt(mv, l, g.x());
+                emitInt(mv, l, g.z());
+                mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, CompiledProgram.INTERNAL, "inFlatGrid", "(II)D", false);
+            }
         }
     }
 
@@ -1423,6 +1449,11 @@ public final class Emitter {
                 return;
             }
         }
+        SettledSums.Guard guard = settled.get(a);
+        if (guard != null) {
+            emitSettled(mv, l, a, guard);
+            return;
+        }
         emit(mv, l, a.a());
         switch (a.type()) {
             case ADD -> {
@@ -1468,6 +1499,33 @@ public final class Emitter {
                 mv.visitLabel(keep);
             }
         }
+    }
+
+    /**
+     * A sum of a part and the old blended noise ({@link SettledSums}). When the part minus the noise's bound reaches the
+     * threshold, no root reads the sum's exact value, so the threshold stands in for it and the noise is not computed. Otherwise
+     * the noise is added as vanilla adds it (a sum's operands commute exactly). A NaN part takes the exact path.
+     */
+    private void emitSettled(MethodVisitor mv, Locals l, Node.Ap2 a, SettledSums.Guard g) {
+        boolean noiseFirst = a.a() instanceof Node.Blended;
+        Node part = noiseFirst ? a.b() : a.a();
+        Node noise = noiseFirst ? a.a() : a.b();
+        Label exact = new Label();
+        Label end = new Label();
+        emit(mv, l, part);
+        mv.visitInsn(Opcodes.DUP2);
+        mv.visitLdcInsn(g.bound());
+        mv.visitInsn(Opcodes.DSUB);
+        mv.visitLdcInsn(g.threshold());
+        mv.visitInsn(Opcodes.DCMPL);
+        mv.visitJumpInsn(Opcodes.IFLT, exact);
+        mv.visitInsn(Opcodes.POP2);
+        mv.visitLdcInsn(g.threshold());
+        mv.visitJumpInsn(Opcodes.GOTO, end);
+        mv.visitLabel(exact);
+        emit(mv, l, noise);
+        mv.visitInsn(Opcodes.DADD);
+        mv.visitLabel(end);
     }
 
     private void emitRangeChoice(MethodVisitor mv, Locals l, Node.RangeChoice r) {

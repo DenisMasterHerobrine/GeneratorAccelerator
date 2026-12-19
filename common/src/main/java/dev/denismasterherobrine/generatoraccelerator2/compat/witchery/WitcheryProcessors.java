@@ -4,6 +4,7 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.ProcessorCode;
 import dev.denismasterherobrine.generatoraccelerator2.structure.TemplatePlacement;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Witchery: Forbidden Magic's ancient tablet processor, taken by the template clip ({@link TemplatePlacement}, {@link ProcessorCode}).
@@ -17,6 +18,6 @@ public final class WitcheryProcessors {
 
     public static void register() {
         ProcessorCode.register(List.of(
-            new ProcessorCode.Entry("dev.sterner.witchery_forbidden_magic.AncientTabletProcessor", TemplatePlacement.PLAIN, Map.of("process", "9f69dce35e85ec54"))));
+            new ProcessorCode.Entry("dev.sterner.witchery_forbidden_magic.AncientTabletProcessor", TemplatePlacement.PLAIN, Map.of("process", Set.of("9f69dce35e85ec54")))));
     }
 }

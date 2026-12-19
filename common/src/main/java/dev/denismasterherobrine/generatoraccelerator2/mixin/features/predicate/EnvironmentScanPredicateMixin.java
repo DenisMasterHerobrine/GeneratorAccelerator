@@ -65,11 +65,6 @@ public abstract class EnvironmentScanPredicateMixin implements ScanPlacement {
         return this.ga2$test(this.targetCondition, level, pos);
     }
 
-    @Override
-    public boolean ga2$readsOnly() {
-        return PredicatePrograms.readsOnly(this.targetCondition) && PredicatePrograms.readsOnly(this.allowedSearchCondition);
-    }
-
     @Unique
     private boolean ga2$test(BlockPredicate predicate, WorldGenLevel level, BlockPos pos) {
         if (!GA2$CALLS.allowed()) {

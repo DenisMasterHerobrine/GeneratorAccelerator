@@ -6,12 +6,14 @@ import dev.denismasterherobrine.generatoraccelerator2.platform.Platform;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.Handle;
@@ -109,6 +111,15 @@ public final class Coremods {
      * class. Classes whose bytes cannot be read are skipped (logged once).
      */
     public static void inspect(String className, ClassNode current) {
+        InspectionJournal.begin(className);
+        try {
+            inspectClass(className, current);
+        } finally {
+            InspectionJournal.end();
+        }
+    }
+
+    private static void inspectClass(String className, ClassNode current) {
         String internal = className.replace('.', '/');
         if (CHANGES.containsKey(internal)) {
             return;
@@ -148,9 +159,16 @@ public final class Coremods {
         } catch (RuntimeException | IOException e) {
             LOGGER.warn("{}: jar bytes compare failed -> coremod check skipped", className, e);
         }
-        if (CHANGES.putIfAbsent(internal, Map.copyOf(changed)) == null && !changed.isEmpty()) {
-            for (Map.Entry<String, Change> e : changed.entrySet()) {
-                LOGGER.info("{}.{} modified outside Mixin by {} (calls {})", className, e.getKey(), e.getValue().mixin(),
+        InspectionJournal.coremods(internal, changed);
+        put(internal, changed);
+    }
+
+    /** Stores what {@link #inspect} found in a class (also when a class cache repeats it, see {@link InspectionJournal}). */
+    static void put(String internal, Map<String, Change> changed) {
+        // sorted: the hooks' lists of changes come out in the same order on every start
+        if (CHANGES.putIfAbsent(internal, Collections.unmodifiableMap(new TreeMap<>(changed))) == null && !changed.isEmpty()) {
+            for (Map.Entry<String, Change> e : new TreeMap<>(changed).entrySet()) {
+                LOGGER.info("{}.{} modified outside Mixin by {} (calls {})", internal.replace('/', '.'), e.getKey(), e.getValue().mixin(),
                     e.getValue().merged());
             }
         }

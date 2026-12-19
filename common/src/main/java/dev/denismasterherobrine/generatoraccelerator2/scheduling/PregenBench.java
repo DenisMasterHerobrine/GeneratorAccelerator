@@ -53,6 +53,11 @@ public final class PregenBench {
     private static Run current;
     private static boolean listening;
 
+    /** Whether {@code type} is one of the bench's own ticket types (by identity, as tickets compare them). */
+    public static boolean owns(TicketType type) {
+        return type == TICKET || type == PROBE_TICKET;
+    }
+
     /** A run or probe still going when its server stopped would keep that server's level and refuse the next world's runs. */
     public static void onServerStopped() {
         current = null;

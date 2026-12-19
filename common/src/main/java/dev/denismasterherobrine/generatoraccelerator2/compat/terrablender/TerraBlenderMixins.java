@@ -1,6 +1,7 @@
 package dev.denismasterherobrine.generatoraccelerator2.compat.terrablender;
 
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
+import dev.denismasterherobrine.generatoraccelerator2.compat.CodeShape;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
 import dev.denismasterherobrine.generatoraccelerator2.compat.KnownMixins;
 import dev.denismasterherobrine.generatoraccelerator2.platform.Names;
@@ -49,6 +50,27 @@ public final class TerraBlenderMixins {
         new KnownMixins.Entry(MOD_ID, HookTargets.BIOME_ANSWERS, BIOME_SOURCE, Set.of("getNoiseBiome"),
             "TerraBlender's biome regions still work. A biome that other mods ask for outside the chunks being decorated is looked "
                 + "up once with TerraBlender's code and kept."));
+    /** Keeps the set of possible biomes. Applied only with {@link #biomeListKnown}. */
+    public static final String BIOME_LIST_MIXIN = "dev.denismasterherobrine.generatoraccelerator2.compat.terrablender.mixin.BiomeSourceBiomesMixin";
+    private static final String BIOME_LIST = "terrablender.mixin.MixinBiomeSource";
+    /** Reviewed: the supplier makes its set from a list that nothing else holds, so every call gives the same set. */
+    static final List<CodeShape.Known> BIOME_LIST_CODE = List.of(
+        new CodeShape.Known(BIOME_LIST, "appendDeferredBiomesList", Set.of("d062c720dd29f893")),
+        new CodeShape.Known(BIOME_LIST, "lambda$appendDeferredBiomesList$0", Set.of("5d5b06c7ada0530d")));
+    private static volatile Boolean biomeList;
+
+    public static boolean biomeListKnown() {
+        Boolean k = biomeList;
+        if (k == null) {
+            String unknown = CodeShape.firstUnknown(BIOME_LIST_CODE);
+            if (unknown != null) {
+                Ga2Log.get("Compat").info("{}: unknown code -> possible biomes listed per call", unknown);
+            }
+            biomeList = k = unknown == null;
+        }
+        return k;
+    }
+
     private static final String RTREE = "net/minecraft/world/level/biome/Climate$RTree";
     private static final String NODE = "net/minecraft/world/level/biome/Climate$RTree$Node";
 
@@ -92,10 +114,16 @@ public final class TerraBlenderMixins {
             }
         }
         distanceSearch = searches > 0 && all;
+        dev.denismasterherobrine.generatoraccelerator2.compat.InspectionJournal.terraBlenderSearch(distanceSearch);
         if (!distanceSearch) {
-            Ga2Log.get("Compat").info(
+            dev.denismasterherobrine.generatoraccelerator2.compat.InspectionJournal.info(Ga2Log.get("Compat"),
                 "TerraBlender region climate search: unknown shape ({} searches) -> own tree walk", searches);
         }
+    }
+
+    /** What {@link #check} found on an earlier start, repeated by a class cache (InspectionJournal). */
+    public static void checked(boolean distanceSearch) {
+        TerraBlenderMixins.distanceSearch = distanceSearch;
     }
 
     /** The instruction before {@code insn}, skipping labels, line numbers and frames. */

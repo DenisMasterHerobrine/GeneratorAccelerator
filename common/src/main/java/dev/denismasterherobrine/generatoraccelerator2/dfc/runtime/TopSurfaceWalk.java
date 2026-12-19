@@ -5,6 +5,7 @@ import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.CoordDeps;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.analysis.RefCount;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.DfcCompileException;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.Emitter;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.FlatGrid;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.PointProgram;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.PointTemplate;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.codegen.ProgramCompiler;
@@ -30,7 +31,8 @@ import net.minecraft.world.level.levelgen.DensityFunctions;
  * compute their function at the step's position, so the copy gives the density's own values. That does not hold for a
  * {@code flat_cache} (the chunk's table answers for its own grid), a {@code cache_2d} over a function of y (its last value depends
  * on order), blending and the beardifier (they read the chunk), or a function the compiler keeps as its own code. A density with
- * any of them is left to vanilla.
+ * any of them is left to vanilla. {@code blend_density} is the exception: it blends through the context's blender, and a
+ * {@code SinglePointContext} has the empty one, so in the walk it is its input.
  */
 public final class TopSurfaceWalk implements ExternSamplers.Sampler {
     /** The lowering, which {@code IrBuilder} applies to every {@code find_top_surface} it meets. */
@@ -86,7 +88,8 @@ public final class TopSurfaceWalk implements ExternSamplers.Sampler {
     @Nullable
     private static Node lower(DensityFunctions.FindTopSurface fn, IrBuilder ctx) {
         Node upper = ctx.lower(fn.upperBound());
-        Node density = ctx.lower(fn.density());
+        // vanilla computes each step with a new SinglePointContext, whose blender is the empty one: there blend_density returns its input
+        Node density = ctx.lower(fn.density().mapAll(f -> f instanceof DensityFunctions.BlendDensity b ? b.input() : f));
         String why = chunkDependent(density, new CoordDeps(false), new IdentityHashMap<>());
         if (why != null) {
             ctx.decline("density has " + why);
@@ -99,7 +102,7 @@ public final class TopSurfaceWalk implements ExternSamplers.Sampler {
             ctx.decline("density not compiled: " + e.getMessage());
             return null;
         }
-        TopSurfaceWalk walk = new TopSurfaceWalk(template.instantiate(template.externTemplates), fn.lowerBound(), fn.cellHeight(),
+        TopSurfaceWalk walk = new TopSurfaceWalk(template.instantiate(template.externTemplates, FlatGrid.NONE), fn.lowerBound(), fn.cellHeight(),
             template.externTemplates.length == 0);
         int index = ExternSamplers.register(fn, walk);
         Node x = ctx.intern(new Node.IntToDouble(new INode.IntCoord(0)));
@@ -117,6 +120,7 @@ public final class TopSurfaceWalk implements ExternSamplers.Sampler {
         }
         String own = switch (n) {
             case Node.Marker m when m.type() == Node.MarkerType.FLAT_CACHE -> "a flat_cache (the chunk's table answers for its own grid)";
+            case Node.InFlatGrid g -> "a function that reads a flat_cache at another position (the chunk's table answers for its own grid)";
             case Node.Marker m when m.type() == Node.MarkerType.CACHE_2D && !deps.of(m.child()).isXzOrConst() ->
                 "a cache_2d over a function of y (its last value depends on order)";
             case Node.BlendDensity b -> "blend_density (reads the chunk's blending)";

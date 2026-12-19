@@ -3,11 +3,13 @@ package dev.denismasterherobrine.generatoraccelerator2.mixin.carver;
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
 import dev.denismasterherobrine.generatoraccelerator2.carver.AquiferDiag;
 import dev.denismasterherobrine.generatoraccelerator2.carver.CarverRunner;
+import dev.denismasterherobrine.generatoraccelerator2.carver.CarvingMaskRelease;
 import dev.denismasterherobrine.generatoraccelerator2.chunkio.ChunkCopy;
 import dev.denismasterherobrine.generatoraccelerator2.compat.yungscavebiomes.FrostedCaves;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.runtime.Ga2NoiseChunk;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.Ga2GpuChunk;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.gpu.NoiseChunkFactoryInvoker;
+import dev.denismasterherobrine.generatoraccelerator2.memory.NoiseChunkRelease;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.scheduling.ChunkAccessAccessor;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.WorldGenRegion;
@@ -38,10 +40,12 @@ public abstract class NoiseBasedChunkGeneratorMixin {
     @Inject(method = "applyCarvers", at = @At("HEAD"), cancellable = true)
     private void ga2$applyCarvers(WorldGenRegion region, long seed, RandomState randomState, BiomeManager biomeManager, StructureManager structureManager,
                                   ChunkAccess chunk, CallbackInfo ci) {
-        ProtoChunk expected = null;
+        ProtoChunk copy = null;
+        Runnable restore = () -> {};
+        CarverRunner.KeptBlocks kept = CarverRunner.kept();
         if (CarverRunner.enabled() && CarverRunner.VERIFY.sample(chunk)) {
-            // With -Dgeneratoraccelerator2.verify.carvers=N, vanilla carves a copy first, including every other mod's changes
-            ProtoChunk copy = ChunkCopy.copy((ProtoChunk) chunk, region.registryAccess().lookupOrThrow(Registries.BIOME));
+            // With -Dgeneratoraccelerator2.verify.carvers=N, vanilla carves a copy as well, including every other mod's changes
+            copy = ChunkCopy.copy((ProtoChunk) chunk, region.registryAccess().lookupOrThrow(Registries.BIOME));
             NoiseChunk noiseChunk = ((ChunkAccessAccessor) chunk).ga2$noiseChunk();
             if (FRESH_REFERENCE) {
                 // Vanilla carves the copy with its own NoiseChunk, made as for a chunk without one.
@@ -60,22 +64,37 @@ public abstract class NoiseBasedChunkGeneratorMixin {
                 }
                 noiseChunk = null;
             }
-            Runnable restore = noiseChunk == null ? () -> {} : ChunkCopy.snapshot(noiseChunk.aquifer());
-            CarverRunner.runVanilla(() -> ((NoiseBasedChunkGenerator) (Object) this).applyCarvers(region, seed, randomState, biomeManager, structureManager, copy));
-            restore.run();
-            expected = copy;
+            if (noiseChunk != null) {
+                restore = ChunkCopy.snapshot(noiseChunk.aquifer());
+            }
         }
-        if (CarverRunner.apply((NoiseBasedChunkGenerator) (Object) this, region::getChunk, region.registryAccess(), seed, randomState, biomeManager, chunk)) {
-            if (expected != null && CarverRunner.VERIFY.compare(expected, chunk) && AquiferDiag.ENABLED) {
-                NoiseChunk fill = ((ChunkAccessAccessor) chunk).ga2$noiseChunk();
-                NoiseChunk fresh = ((ChunkAccessAccessor) expected).ga2$noiseChunk();
-                if (fill != null && fresh != null && fill != fresh) {
-                    Ga2Log.get("Verify").warn("carvers: chunk {} aquifer, fill vs fresh: {}", chunk.getPos(),
-                        AquiferDiag.compare(fill, fresh, randomState, chunk.getPos(), chunk.getMinY(), chunk.getHeight()));
-                }
+        if (CarverRunner.apply((NoiseBasedChunkGenerator) (Object) this, region::getChunk, region.registryAccess(), seed, randomState, biomeManager, chunk, kept)) {
+            if (copy != null) {
+                ProtoChunk expected = copy;
+                restore.run();
+                // Vanilla's turn comes second. Mods leave the carvers a note for one call of applyCarvers: YUNG's Better Caves the level,
+                // Moog's Structure Lib the blocks to keep. The first carving on the thread uses it up, and this call leaves a new one.
+                CarverRunner.runVanilla(() -> ((NoiseBasedChunkGenerator) (Object) this).applyCarvers(region, seed, randomState, biomeManager, structureManager, expected));
+                ga2$compareCarving(expected, chunk, randomState, biomeManager);
             }
             ga2$releaseFill(chunk);
+            CarvingMaskRelease.carved(chunk);
             ci.cancel();
+        }
+    }
+
+    @Unique
+    private void ga2$compareCarving(ProtoChunk expected, ChunkAccess chunk, RandomState randomState, BiomeManager biomeManager) {
+        boolean differs = CarverRunner.VERIFY.compare(null, expected, chunk,
+            CarverRunner.openTop((NoiseBasedChunkGenerator) (Object) this, randomState, biomeManager));
+        if (!differs || !AquiferDiag.ENABLED) {
+            return;
+        }
+        NoiseChunk fill = ((ChunkAccessAccessor) chunk).ga2$noiseChunk();
+        NoiseChunk fresh = ((ChunkAccessAccessor) expected).ga2$noiseChunk();
+        if (fill != null && fresh != null && fill != fresh) {
+            Ga2Log.get("Verify").warn("carvers: chunk {} aquifer, fill vs fresh: {}", chunk.getPos(),
+                AquiferDiag.compare(fill, fresh, randomState, chunk.getPos(), chunk.getMinY(), chunk.getHeight()));
         }
     }
 
@@ -84,6 +103,10 @@ public abstract class NoiseBasedChunkGeneratorMixin {
     private void ga2$afterCarvers(WorldGenRegion region, long seed, RandomState randomState, BiomeManager biomeManager, StructureManager structureManager,
                                   ChunkAccess chunk, CallbackInfo ci) {
         ga2$releaseFill(chunk);
+        // a reference copy carved to check GA2's carving keeps its mask for the comparison
+        if (!CarverRunner.carvingReference()) {
+            CarvingMaskRelease.carved(chunk);
+        }
     }
 
     /**
@@ -102,5 +125,7 @@ public abstract class NoiseBasedChunkGeneratorMixin {
         if (gpu != null && gpu.ga2$gpuTerrain() != null) {
             gpu.ga2$setGpuTerrain(null);
         }
+        // no later step reads the NoiseChunk. Vanilla would keep it on the chunk until the chunk is full
+        NoiseChunkRelease.release(chunk);
     }
 }

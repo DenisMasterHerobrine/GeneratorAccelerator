@@ -5,6 +5,8 @@
   "compatibilityLevel": "JAVA_25",
   "plugin": "dev.denismasterherobrine.generatoraccelerator2.compat.CompatMixinPlugin",
   "mixins": [
+    "ArchPieceInspectMixin",
+    "ArchStructureMixin",
     "ChunkAccessHeightsMixin",
     "SurfaceSystemBandsMixin"
   ],

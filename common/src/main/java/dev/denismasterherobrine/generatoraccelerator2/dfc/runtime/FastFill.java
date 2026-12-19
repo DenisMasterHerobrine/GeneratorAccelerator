@@ -1,6 +1,7 @@
 package dev.denismasterherobrine.generatoraccelerator2.dfc.runtime;
 
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
+import dev.denismasterherobrine.generatoraccelerator2.aquifer.AquiferFastPath;
 import dev.denismasterherobrine.generatoraccelerator2.aquifer.CellAir;
 import dev.denismasterherobrine.generatoraccelerator2.aquifer.Ga2Aquifer;
 import dev.denismasterherobrine.generatoraccelerator2.chunkio.SectionWriter;
@@ -61,6 +62,13 @@ public final class FastFill {
     public static final LongAdder CELLS_SKY = new LongAdder();
     public static final LongAdder CELLS_SOLID = new LongAdder();
     public static final LongAdder CELLS_SOLID_VEINS = new LongAdder();
+    /**
+     * Cells without solid blocks asked from the aquifer without their densities, and those whose densities were filled after all.
+     * Not final so the exactness test can compare both ways.
+     */
+    public static boolean DEFER_DENSITY = !"false".equals(System.getProperty("generatoraccelerator2.dfc.deferDensity"));
+    public static final LongAdder CELLS_DEFERRED = new LongAdder();
+    public static final LongAdder CELLS_DEFERRED_FILLED = new LongAdder();
 
     /** What the NoiseChunk recorded about its own material rules. */
     public interface Rules {
@@ -126,7 +134,7 @@ public final class FastFill {
     public static ChunkAccess fill(ChunkAccess chunk, NoiseChunk noisechunk, BlockState defaultBlock, int minCellY, int cellCountY) {
         FILLS.increment();
         // cells by class, added to the counters once per chunk
-        int skyCells = 0, solidCells = 0, veinCells = 0;
+        int skyCells = 0, solidCells = 0, veinCells = 0, deferredCells = 0, deferredFilled = 0;
         Rules rules = (Rules) (Object) noisechunk;
         Ga2NoiseChunk duck = (Ga2NoiseChunk) (Object) noisechunk;
         Object vein = veinRule(noisechunk);
@@ -185,11 +193,18 @@ public final class FastFill {
         boolean defaultOpaque1 = opaque1.test(defaultBlock);
         int blocksPerCell = k * k * l;
         if (skipper != null) {
-            binding.classifyCells(cellValues, skipper);
+            // the aquifer's fast path can answer most blocks of a cell without solid blocks from the fluid levels alone
+            binding.classifyCells(cellValues, skipper, DEFER_DENSITY && DfcConfig.deferredDensity() && fastAquifer != null && VERIFY_EVERY == 0);
             if (VERIFY_EVERY == 0) {
                 // before the first slice: the plan decides which corners its columns compute
                 binding.planSky(i, j, CellAir.skyPicker(aquifer));
             }
+        }
+        boolean sparse = binding != null && inline && VERIFY_EVERY == 0;
+        if (sparse) {
+            // the fields read only behind a gate are computed where the gate can open. The vein gate is the rule's own threshold
+            binding.planSparse(i, j, veinRule == null ? ChunkBinding.VEINS_NEVER : veinRule instanceof VeinRule ? ChunkBinding.VEINS_BY_TOGGLE
+                : ChunkBinding.VEINS_ALWAYS);
         }
         noisechunk.initializeForFirstCellX();
         // block ids per section, packed once at the end (SectionWriter). The heightmaps then come from the column tops
@@ -211,8 +226,13 @@ public final class FastFill {
                         duck.ga2$setCellClass(CellBounds.MIXED);
                         noisechunk.selectCellYZ(j2, l1);
                         int cls = duck.ga2$cellClass();
+                        // no block is solid, and the densities are not filled: the aquifer is asked without them first
+                        boolean lazy = cls == CellBounds.NONPOSITIVE;
+                        if (lazy) {
+                            deferredCells++;
+                        }
 
-                        if (cls != CellBounds.MIXED) {
+                        if (cls == CellBounds.SKY || cls == CellBounds.SOLID) {
                             int y0 = (minCellY + j2) * l;
                             if (cls == CellBounds.SKY) {
                                 // every block is air: nothing to write, and air never changes a heightmap in a top-down fill
@@ -387,8 +407,21 @@ public final class FastFill {
                                     BlockState blockstate;
                                     if (inline) {
                                         // getInterpolatedState: the aquifer rule (final density from the cell cache), then the vein rule
-                                        blockstate = fastAquifer != null ? fastAquifer.ga2$substance(noisechunk, cellValues[cellBase + j4])
-                                            : aquifer.computeSubstance(noisechunk, cellValues[cellBase + j4]);
+                                        if (lazy) {
+                                            Object answer = fastAquifer.ga2$substanceBelowZero(noisechunk);
+                                            if (answer == AquiferFastPath.NEEDS_DENSITY) {
+                                                // a pressure term reads the density: the cell's values after all, for this block and the rest
+                                                duck.ga2$fillCurrentCellInPlace();
+                                                lazy = false;
+                                                deferredFilled++;
+                                                blockstate = fastAquifer.ga2$substance(noisechunk, cellValues[cellBase + j4]);
+                                            } else {
+                                                blockstate = (BlockState) answer;
+                                            }
+                                        } else {
+                                            blockstate = fastAquifer != null ? fastAquifer.ga2$substance(noisechunk, cellValues[cellBase + j4])
+                                                : aquifer.computeSubstance(noisechunk, cellValues[cellBase + j4]);
+                                        }
                                         if (blockstate == null && veinRule != null) {
                                             blockstate = veinRule.calculate(noisechunk);
                                         }
@@ -442,7 +475,7 @@ public final class FastFill {
                 writer.finish();
             }
         } finally {
-            if (skipper != null) {
+            if (skipper != null || sparse) {
                 binding.stopClassifying();
             }
             if (writer != null) {
@@ -458,6 +491,8 @@ public final class FastFill {
         CELLS_SKY.add(skyCells);
         CELLS_SOLID.add(solidCells);
         CELLS_SOLID_VEINS.add(veinCells);
+        CELLS_DEFERRED.add(deferredCells);
+        CELLS_DEFERRED_FILLED.add(deferredFilled);
         return chunk;
     }
 

@@ -14,7 +14,7 @@ import net.minecraft.world.level.levelgen.feature.SnowAndFreezeFeature;
 /**
  * Repurposed Structures' snow rule ({@code SmarterSnowPlacingInStructuresMixin}, a wrapper of the snow test in
  * {@code SnowAndFreezeFeature.place}) in GA2's snow and freeze fast path. The fast path asks Repurposed Structures' own
- * wrapper, with vanilla's {@code Biome.shouldSnow} as the wrapped call ({@link FeatureWraps}).
+ * wrapper. The wrapped call is vanilla's {@code Biome.shouldSnow}, or the mod's code that replaced it ({@link FeatureWraps#wrapSnow}).
  */
 public final class RepurposedStructuresFeatures {
     private RepurposedStructuresFeatures() {}
@@ -29,8 +29,8 @@ public final class RepurposedStructuresFeatures {
         if (handler == null) {
             return false;
         }
-        Operation<Boolean> original = args -> ((Biome) args[0]).shouldSnow((LevelReader) args[1], (BlockPos) args[2]);
-        return FeatureWraps.claimSnow((feature, biome, level, pos) -> {
+        return FeatureWraps.wrapSnow((feature, biome, level, pos, test) -> {
+            Operation<Boolean> original = args -> test.shouldSnow(feature, (Biome) args[0], (LevelReader) args[1], (BlockPos) args[2]);
             try {
                 return (boolean) handler.invoke(feature, biome, level, pos, original);
             } catch (Throwable t) {

@@ -68,6 +68,17 @@ public final class PlacementPipeline {
 
     public static volatile PositionWrap position;
 
+    /**
+     * Another mod's change of that consumer, asked once per placement before the first modifier runs, as vanilla's method makes the
+     * consumer there. Every position of the placement goes to the consumer it returns.
+     */
+    @FunctionalInterface
+    public interface ConsumerWrap {
+        Consumer<BlockPos> wrap(PlacedFeature placed, Consumer<BlockPos> place, PlacementContext ctx, RandomSource random, MutableBoolean success);
+    }
+
+    public static volatile ConsumerWrap consumer;
+
     /** {@code -Dgeneratoraccelerator2.biomeSet=false}: every biome check looks the biome up. */
     private static final boolean BIOME_SET = !"false".equals(System.getProperty("generatoraccelerator2.biomeSet"));
     /** {@code -Dgeneratoraccelerator2.verify.biomeSet=N}: every N-th check the biome set answers is looked up after all. */
@@ -130,21 +141,8 @@ public final class PlacementPipeline {
         void ga2$setKinds(KindsOf kinds);
     }
 
-    /**
-     * {@link #kind} of each modifier of {@code modifiers}. {@code readsOnly}: every modifier is a transcribed one that draws no
-     * random number and only reads (heightmaps, noise, vanilla's block predicates). Such modifiers give the same positions at the
-     * same position until a block changes.
-     */
-    public record KindsOf(List<PlacementModifier> modifiers, byte[] kinds, boolean readsOnly) {}
-
-    private static boolean readsOnly(byte kind, PlacementModifier m) {
-        return switch (kind) {
-            case HEIGHTMAP, WATER_DEPTH, SURFACE_RELATIVE, NOISE_THRESHOLD, NOISE_COUNT -> true;
-            case PREDICATE -> ((PredicatePrograms.FilterProgram) (Object) m).ga2$readsOnly();
-            case SCAN -> ((ScanPlacement) m).ga2$readsOnly();
-            default -> false;
-        };
-    }
+    /** {@link #kind} of each modifier of {@code modifiers}. */
+    public record KindsOf(List<PlacementModifier> modifiers, byte[] kinds) {}
 
     /**
      * {@link #kind} of each modifier, kept on the placed feature. A random patch places its inner feature thousands of times per
@@ -158,19 +156,12 @@ public final class PlacementPipeline {
             return kept;
         }
         byte[] kinds = new byte[modifiers.size()];
-        boolean readsOnly = true;
         for (int k = 0; k < kinds.length; k++) {
             kinds[k] = kind(modifiers.get(k));
-            readsOnly &= readsOnly(kinds[k], modifiers.get(k));
         }
-        kept = new KindsOf(modifiers, kinds, readsOnly);
+        kept = new KindsOf(modifiers, kinds);
         holder.ga2$setKinds(kept);
         return kept;
-    }
-
-    /** True when the placed feature's modifiers only read and draw nothing ({@link KindsOf#readsOnly}). */
-    static boolean readsOnly(PlacedFeature placed) {
-        return kinds(placed, placed.placement()).readsOnly();
     }
 
     public static boolean place(PlacedFeature placed, PlacementContext ctx, RandomSource random, BlockPos origin) {
@@ -217,6 +208,10 @@ public final class PlacementPipeline {
         Run run = runs.take();
         try {
             run.start(placed, placed.placement(), placed.feature().value(), ctx, random, position);
+            ConsumerWrap change = consumer;
+            if (change != null) {
+                run.changeConsumer(change);
+            }
             run.walk(0, origin);
             runs.placements++;
             return run.placed || run.success != null && run.success.isTrue();
@@ -232,14 +227,14 @@ public final class PlacementPipeline {
     private static final class Run {
         private PlacedFeature placedFeature;
         private PositionWrap wrap;
-        /** Vanilla's {@code MutableBoolean} of the placement, when a wrapper takes part ({@link PositionWrap}). */
+        /** Vanilla's {@code MutableBoolean} of the placement, when another mod's code takes part ({@link PositionWrap}, {@link ConsumerWrap}). */
         MutableBoolean success;
         private Consumer<BlockPos> consumer;
+        /** The consumer another mod made from vanilla's ({@link ConsumerWrap}), or null where it kept vanilla's. */
+        private Consumer<BlockPos> changed;
         private List<PlacementModifier> modifiers;
         /** {@link #kind} of each modifier ({@link #kinds}). Read only. */
         private byte[] kinds;
-        /** The modifiers only read and draw nothing ({@link KindsOf#readsOnly}). */
-        boolean readsOnly;
         /** The walk reached the end: the feature, or another mod's wrapper of it. */
         boolean fed;
         private int count;
@@ -287,15 +282,14 @@ public final class PlacementPipeline {
             this.wrap = wrap;
             this.modifiers = modifiers;
             this.count = modifiers.size();
-            KindsOf of = kinds(placed, modifiers);
-            this.kinds = of.kinds();
-            this.readsOnly = of.readsOnly();
+            this.kinds = kinds(placed, modifiers).kinds();
             this.fed = false;
             this.feature = feature;
             this.ctx = ctx;
             this.random = random;
             this.success = null;
             this.consumer = null;
+            this.changed = null;
             this.placed = false;
             this.memoBiome0 = null;
             this.memoBiome1 = null;
@@ -311,6 +305,7 @@ public final class PlacementPipeline {
             this.wrap = null;
             this.success = null;
             this.consumer = null;
+            this.changed = null;
             this.modifiers = null;
             this.feature = null;
             this.ctx = null;
@@ -320,8 +315,8 @@ public final class PlacementPipeline {
             this.zoom = null;
         }
 
-        /** The last step with another mod's wrapper: vanilla's consumer for this placement, handed to the wrapper at each position. */
-        private void placeWrapped(BlockPos pos) {
+        /** Vanilla's consumer for this placement. */
+        private Consumer<BlockPos> consumer() {
             if (consumer == null) {
                 success = new MutableBoolean();
                 consumer = p -> {
@@ -330,7 +325,19 @@ public final class PlacementPipeline {
                     }
                 };
             }
-            wrap.place(placedFeature, pos, consumer, ctx, random, success);
+            return consumer;
+        }
+
+        /** Hands vanilla's consumer to {@code change}. Where that returns it as it is, the features are placed directly. */
+        void changeConsumer(ConsumerWrap change) {
+            Consumer<BlockPos> place = consumer();
+            Consumer<BlockPos> made = change.wrap(placedFeature, place, ctx, random, success);
+            changed = made != place ? made : null;
+        }
+
+        /** The last step with another mod's wrapper: vanilla's consumer for this placement, handed to the wrapper at each position. */
+        private void placeWrapped(BlockPos pos) {
+            wrap.place(placedFeature, pos, consumer(), ctx, random, success);
         }
 
         void walk(int i, BlockPos pos) {
@@ -351,6 +358,8 @@ public final class PlacementPipeline {
                 }
                 if (wrap != null) {
                     placeWrapped(pos);
+                } else if (changed != null) {
+                    changed.accept(pos);
                 } else if (feature.place(ctx.getLevel(), ctx.generator(), random, pos)) {
                     placed = true;
                 }

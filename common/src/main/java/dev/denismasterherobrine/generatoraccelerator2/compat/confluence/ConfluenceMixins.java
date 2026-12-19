@@ -21,15 +21,22 @@ public final class ConfluenceMixins {
      */
     public static final String PLACED_FEATURE = "org.confluence.mod.mixin.level.PlacedFeatureMixin";
     /**
+     * The same replacement since Confluence 1.2.9: changes the consumer handed to that {@code forEach}, once per placement. Only the
+     * vanilla pine's placements get another consumer.
+     */
+    public static final String PLACED_FEATURE_CONSUMER = "org.confluence.mod.mixin.world.level.levelgen.feature.PlacedFeatureMixin";
+    /**
      * Confluence's library makes the block state and biome codecs in {@code ChunkSerializer} retry a failed decode with
      * renamed ids. Encoding passes through unchanged ({@code coApply} returns its input). GA2's section tags only replace
      * encoding.
      */
     public static final String CHUNK_SERIALIZER = "org.confluence.lib.mixin.fixer.ChunkSerializerFixer";
 
+    private static final String PLACEMENT = "Confluence's tree replacements still happen. GA2 offers every tree position to Confluence, as vanilla does.";
+
     public static final List<KnownMixins.Entry> ENTRIES = List.of(
-        new KnownMixins.Entry(MOD_ID, FeatureTargets.compatKey(FeatureTargets.PLACEMENT), PLACED_FEATURE, Set.of("wrap"),
-            "Confluence's tree replacements still happen. GA2 offers every tree position to Confluence, as vanilla does."),
+        new KnownMixins.Entry(MOD_ID, FeatureTargets.compatKey(FeatureTargets.PLACEMENT), PLACED_FEATURE, Set.of("wrap"), PLACEMENT),
+        new KnownMixins.Entry(MOD_ID, FeatureTargets.compatKey(FeatureTargets.PLACEMENT), PLACED_FEATURE_CONSUMER, Set.of("wrap"), PLACEMENT),
         new KnownMixins.Entry(MOD_ID, HookTargets.STORAGE_SECTION_CODEC, CHUNK_SERIALIZER, Set.of("fixBlockStateName", "fixBiomeName"),
             "Confluence's fixes for renamed blocks and biomes in old chunks still work. GA2 only speeds up saving, which Confluence does not change."));
 }

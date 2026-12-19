@@ -13,6 +13,7 @@ public final class JoinConfig {
     public static final ConfigSpec.IntValue SPAWN_AREA_RADIUS;
     public static final ConfigSpec.BooleanValue DEDICATED_SERVERS;
     public static final ConfigSpec.BooleanValue PREFETCH_SPAWN_AREA;
+    public static final ConfigSpec.BooleanValue PREFETCH_PLAYER_AREA;
 
     static {
         ConfigSpec.Builder b = new ConfigSpec.Builder();
@@ -25,6 +26,8 @@ public final class JoinConfig {
             "around them still generate.").define("dedicatedServers", false);
         PREFETCH_SPAWN_AREA = b.comment("While a new world looks for its spawn point (one chunk at a time, each generated completely first), start",
             "generating the area around the first candidate right away instead of after the search.").define("prefetchSpawnArea", true);
+        PREFETCH_PLAYER_AREA = b.comment("When a singleplayer world is opened, start loading the chunks around where you left off (in that dimension)",
+            "while the world loads, so they are ready when you join instead of being requested after it.").define("prefetchPlayerArea", true);
         b.pop();
         SPEC = b.build();
     }
@@ -39,6 +42,7 @@ public final class JoinConfig {
 
     public static boolean dedicatedServers() { return get(DEDICATED_SERVERS, false); }
     public static boolean prefetchSpawnArea() { return get(PREFETCH_SPAWN_AREA, true); }
+    public static boolean prefetchPlayerArea() { return get(PREFETCH_PLAYER_AREA, true); }
 
     public static int spawnAreaRadius() {
         try {

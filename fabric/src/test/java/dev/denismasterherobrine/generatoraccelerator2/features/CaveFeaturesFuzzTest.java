@@ -1,13 +1,18 @@
 package dev.denismasterherobrine.generatoraccelerator2.features;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.denismasterherobrine.generatoraccelerator2.testutil.Fuzz;
+import com.google.gson.JsonParser;
+import com.mojang.serialization.JsonOps;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.atomic.LongAdder;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.resources.RegistryOps;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.Biomes;
@@ -18,6 +23,7 @@ import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.WorldgenRandom;
 import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
+import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
 import net.minecraft.world.level.levelgen.feature.Feature;
 import org.junit.jupiter.api.Test;
 
@@ -28,7 +34,7 @@ import org.junit.jupiter.api.Test;
  * the same.
  */
 public class CaveFeaturesFuzzTest {
-    private static final int TRIALS = 40;
+    private static final int TRIALS = Fuzz.size(40, 8);
 
     @Test
     void sculkAndGeodesMatchVanilla() {
@@ -47,7 +53,7 @@ public class CaveFeaturesFuzzTest {
         int placed = 0;
         long sculkBefore = fast("SculkPatchFeature");
         long geodeBefore = fast("GeodeFeature");
-        for (long terrainSeed : new long[] { 20261002L, 777L }) {
+        for (long terrainSeed : Fuzz.seeds(20261002L, 777L)) {
             for (FeatureRun.ConfiguredCase c : cases) {
                 for (int t = 0; t < TRIALS; t++) {
                     FeatureRun.Result ref = run(r, c, terrainSeed, t, true);
@@ -114,6 +120,65 @@ public class CaveFeaturesFuzzTest {
         System.out.println("CaveFeaturesFuzzTest: " + compared + " monster room trials, " + placed + " placed");
         assertTrue(placed > compared / 4, "too few rooms placed: " + placed + " of " + compared);
         assertTrue(failures.isEmpty(), failures.size() + " differ:\n" + String.join("\n", failures.subList(0, Math.min(20, failures.size()))));
+    }
+
+    /** Like Terralith's winter skylands islands: a geode without a crack, filled with cave air, its shell from a dual noise. */
+    private static final String ISLAND = """
+        {"type":"minecraft:geode","config":{"blocks":{
+        "filling_provider":{"type":"minecraft:simple_state_provider","state":{"Name":"minecraft:cave_air"}},
+        "inner_layer_provider":{"type":"minecraft:simple_state_provider","state":{"Name":"minecraft:cave_air"}},
+        "alternate_inner_layer_provider":{"type":"minecraft:simple_state_provider","state":{"Name":"minecraft:cave_air"}},
+        "middle_layer_provider":SHELL,"outer_layer_provider":SHELL,"inner_placements":[{"Name":"minecraft:calcite"}],
+        "cannot_replace":"#minecraft:features_cannot_replace","invalid_blocks":"#minecraft:features_cannot_replace"},
+        "crack":{"base_crack_size":3,"crack_point_offset":2,"generate_crack_chance":0},
+        "distribution_points":{"type":"minecraft:uniform","min_inclusive":3,"max_inclusive":3},
+        "point_offset":{"type":"minecraft:uniform","min_inclusive":5,"max_inclusive":8},
+        "invalid_blocks_threshold":255,"layers":{"filling":3,"inner_layer":5,"middle_layer":7,"outer_layer":9},
+        "min_gen_offset":-15,"max_gen_offset":15,"noise_multiplier":0.035,"placements_require_layer0_alternate":true,
+        "use_alternate_layer0_chance":0.085,"use_potential_placements_chance":0.35}}
+        """.replace("SHELL", """
+        {"type":"minecraft:dual_noise_provider","noise":{"amplitudes":[1,0.75],"firstOctave":-6},"scale":1,"seed":66,
+        "slow_noise":{"amplitudes":[5.25,0.75,1.25,5.5],"firstOctave":-7},"slow_scale":1,"variety":{"min_inclusive":1,"max_inclusive":3},
+        "states":[{"Name":"minecraft:calcite"},{"Name":"minecraft:diorite"},{"Name":"minecraft:ice"}]}""");
+
+    /** Geodes used as floating islands: in the air, at the surface and in the stone. */
+    @Test
+    void geodeIslandsMatchVanilla() {
+        HarnessWorld.Registries2 r = HarnessWorld.registries();
+        ConfiguredFeature<?, ?> island = ConfiguredFeature.DIRECT_CODEC.parse(RegistryOps.create(JsonOps.INSTANCE, r.access), JsonParser.parseString(ISLAND)).getOrThrow();
+        long before = fast("GeodeFeature");
+        for (int t = 0; t < 2 * TRIALS; t++) {
+            int trial = t;
+            FeatureRun.Result ref = islands(r, island, t, true);
+            assertTrue(ref.placed(), () -> "vanilla placed nothing in trial " + trial);
+            assertEquals(List.of(), FeatureRun.diff(ref, islands(r, island, t, false)), () -> "trial " + trial);
+        }
+        assertTrue(fast("GeodeFeature") > before, "the geode fast path never ran");
+    }
+
+    private static FeatureRun.Result islands(HarnessWorld.Registries2 r, ConfiguredFeature<?, ?> island, int t, boolean vanilla) {
+        long terrainSeed = 777L;
+        HarnessWorld.Kind kind = HarnessWorld.Kind.OVERWORLD;
+        LevelHeightAccessor heights = HarnessWorld.heights(r, kind);
+        ProtoChunk[] chunks = HarnessWorld.clone(r, FeatureRun.terrain(r, kind, terrainSeed), heights);
+        NoiseBasedChunkGenerator generator = HarnessWorld.generator(r, kind);
+        HarnessLevel level = new HarnessLevel(chunks, HarnessWorld.RADIUS, FeatureRun.CENTER_X, FeatureRun.CENTER_Z, heights, HarnessWorld.dimension(r, kind),
+            terrainSeed, HarnessWorld.randomState(r, kind, terrainSeed), r.access, false);
+        WorldgenRandom random = new WorldgenRandom(new XoroshiroRandomSource(t * 977L + 5));
+        int y = new int[] { 250, 60, -30 }[t % 3];
+        boolean[] placed = new boolean[1];
+        Runnable body = () -> {
+            for (int i = 0; i < 3; i++) {
+                placed[0] |= island.place(level, generator, random,
+                    new BlockPos(FeatureRun.CENTER_X * 16 + random.nextInt(16), y, FeatureRun.CENTER_Z * 16 + random.nextInt(16)));
+            }
+        };
+        if (vanilla) {
+            FeatureHooks.runVanilla(body);
+        } else {
+            body.run();
+        }
+        return new FeatureRun.Result(placed[0], random.getCount(), random.nextLong(), level.nextSubTickCount(), level.poiChanges(), chunks, level, null);
     }
 
     private static FeatureRun.Result room(HarnessWorld.Registries2 r, FeatureRun.ConfiguredCase c, int t, boolean vanilla) {

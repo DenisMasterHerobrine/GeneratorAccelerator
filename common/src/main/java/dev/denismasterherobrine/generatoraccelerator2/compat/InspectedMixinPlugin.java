@@ -43,4 +43,9 @@ public final class InspectedMixinPlugin implements IMixinConfigPlugin {
         // the main config's plugin loads first and registered the late inspection then. It inspects what is queued here
         LateInspection.queue(targetClassName, mixinClassName);
     }
+
+    /** For Argentum's class cache, see {@link InspectionJournal}. */
+    public Object argentumClassRecorder() {
+        return InspectionJournal.instance();
+    }
 }

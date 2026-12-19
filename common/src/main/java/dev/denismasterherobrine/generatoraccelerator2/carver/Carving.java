@@ -47,6 +47,8 @@ final class Carving {
     /** The aquifer, when it answers by coordinates ({@link Ga2Aquifer#ga2$substanceAt}), else null. */
     private final Ga2Aquifer coordAquifer;
     private final CarvingMask mask;
+    /** Blocks another mod keeps from the carvers in this chunk, or null. Their carving mask bits stay clear, as in vanilla's loop with the mod's mixin. */
+    private final CarverRunner.KeptBlocks kept;
     private final ChunkPos pos;
     private final int minX;
     private final int minZ;
@@ -81,7 +83,8 @@ final class Carving {
     private final BlockState[] knownStates = new BlockState[64];
     private final boolean[] knownReplaceable = new boolean[64];
 
-    Carving(CarvingContext context, ChunkAccess chunk, ChunkBlocks blocks, Function<BlockPos, Holder<Biome>> biomes, Aquifer aquifer, CarvingMask mask) {
+    Carving(CarvingContext context, ChunkAccess chunk, ChunkBlocks blocks, Function<BlockPos, Holder<Biome>> biomes, Aquifer aquifer, CarvingMask mask,
+            CarverRunner.KeptBlocks kept) {
         this.context = context;
         this.chunk = chunk;
         this.blocks = blocks;
@@ -89,6 +92,7 @@ final class Carving {
         this.aquifer = aquifer;
         this.coordAquifer = aquifer instanceof Ga2Aquifer f ? f : null;
         this.mask = mask;
+        this.kept = kept;
         this.pos = chunk.getPos();
         this.minX = pos.getMinBlockX();
         this.minZ = pos.getMinBlockZ();
@@ -197,7 +201,7 @@ final class Carving {
                     boolean grass = false;
                     for (int j3 = k1; j3 > i1; j3--) {
                         double d5 = ((double) j3 - 0.5 - y) / vr;
-                        if (!skip(skip, d3, d5, d4, j3) && !mask.get(j2, j3, l2)) {
+                        if (!skip(skip, d3, d5, d4, j3) && !mask.get(j2, j3, l2) && (kept == null || !kept.keeps(j2, j3, l2))) {
                             mask.set(j2, j3, l2);
                             if (nether) {
                                 netherBlock(j2, j3, l2);

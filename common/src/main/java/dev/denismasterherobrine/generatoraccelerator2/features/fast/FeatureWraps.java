@@ -4,7 +4,9 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.sugar.ref.LocalRef;
 import dev.denismasterherobrine.generatoraccelerator2.features.region.Ga2Region;
 import dev.denismasterherobrine.generatoraccelerator2.features.region.RegionWriter;
+import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.LevelReader;
@@ -14,7 +16,6 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.levelgen.feature.Feature;
-import java.util.function.Predicate;
 import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
 import net.minecraft.world.level.levelgen.feature.configurations.FeatureConfiguration;
 import net.minecraft.world.level.levelgen.feature.configurations.OreConfiguration;
@@ -36,8 +37,8 @@ public final class FeatureWraps {
     public static volatile SnowTest snow;
 
     /**
-     * Sets {@link #snow} unless another mod's change to the same call already did. Two such changes would be nested in an order
-     * only the merged method knows. So the second change's adapter fails, and the fast path stands down.
+     * Sets {@link #snow}, another mod's replacement of the call ({@code @Redirect}), unless one is set already. Mixin lets only one
+     * replacement in, so a second one is code GA2 does not know. Its adapter fails, and the fast path stands down.
      */
     public static synchronized boolean claimSnow(SnowTest test) {
         if (snow != null) {
@@ -46,6 +47,36 @@ public final class FeatureWraps {
         snow = test;
         return true;
     }
+
+    /** A wrapper of the snow test ({@code @WrapOperation}). {@code original} is the wrapped call, which may be {@link #snow}. */
+    @FunctionalInterface
+    public interface SnowWrap {
+        boolean shouldSnow(Feature<?> feature, Biome biome, LevelReader level, BlockPos pos, SnowTest original);
+    }
+
+    private static volatile SnowWrap snowWrap;
+
+    private static final SnowTest VANILLA_SNOW = (feature, biome, level, pos) -> biome.shouldSnow(level, pos);
+
+    /**
+     * Sets another mod's wrapper of the snow test, unless one is set already. MixinExtras wraps the call after every replacement, so
+     * the wrapper goes around {@link #snow}. Two wrappers would be nested in an order only the merged method knows. The second one's
+     * adapter fails, and the fast path stands down. A wrapper set here only turns a true answer false and writes nothing, so columns
+     * too warm for snow stay skipped.
+     */
+    public static synchronized boolean wrapSnow(SnowWrap wrap) {
+        if (snowWrap != null) {
+            return false;
+        }
+        snowWrap = wrap;
+        return true;
+    }
+
+    /**
+     * Biomes whose water another mod freezes however warm they are (Nature's Spirit's {@code force_ice} tag). Null when no such change is
+     * installed. The skips for warm biomes leave them out ({@link WarmBiomes}).
+     */
+    public static volatile Predicate<Holder<Biome>> freezes;
 
     /**
      * Ore configurations that another mod's change to the ore feature acts on (owo-lib's). Those configurations keep vanilla's code
@@ -60,8 +91,12 @@ public final class FeatureWraps {
     }
 
     static boolean shouldSnow(Feature<?> feature, Biome biome, LevelReader level, BlockPos pos) {
-        SnowTest wrap = snow;
-        return wrap != null ? wrap.shouldSnow(feature, biome, level, pos) : biome.shouldSnow(level, pos);
+        SnowWrap wrap = snowWrap;
+        SnowTest test = snow;
+        if (wrap != null) {
+            return wrap.shouldSnow(feature, biome, level, pos, test != null ? test : VANILLA_SNOW);
+        }
+        return test != null ? test.shouldSnow(feature, biome, level, pos) : biome.shouldSnow(level, pos);
     }
 
     /**

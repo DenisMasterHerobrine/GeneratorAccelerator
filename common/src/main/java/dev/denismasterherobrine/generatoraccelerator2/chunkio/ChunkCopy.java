@@ -1,5 +1,6 @@
 package dev.denismasterherobrine.generatoraccelerator2.chunkio;
 
+import dev.denismasterherobrine.generatoraccelerator2.compat.lithium.LithiumSections;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.Ga2GpuChunk;
 import dev.denismasterherobrine.generatoraccelerator2.gpu.GpuTerrain;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.scheduling.ChunkAccessAccessor;
@@ -59,7 +60,7 @@ public final class ChunkCopy {
         LevelChunkSection[] to = copy.getSections();
         for (int i = 0; i < from.length; i++) {
             // The copy has its own storage and palette, in the original's layout, and the original's counters
-            to[i] = from[i].copy();
+            to[i] = LithiumSections.copy(from[i]);
         }
         for (Heightmap.Types type : Heightmap.Types.values()) {
             if (chunk.hasPrimedHeightmap(type)) {
@@ -99,7 +100,7 @@ public final class ChunkCopy {
             Field[] declared;
             try {
                 declared = c.getDeclaredFields();
-            } catch (LinkageError e) {
+            } catch (RuntimeException | LinkageError e) {
                 continue; // A field's type is a class missing on this side.
             }
             for (Field f : declared) {

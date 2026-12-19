@@ -22,6 +22,9 @@ public interface NoiseChunkAccessor {
     @Accessor("cellStartBlockX") int ga2$cellStartBlockX();
     @Accessor("cellStartBlockY") int ga2$cellStartBlockY();
     @Accessor("cellStartBlockZ") int ga2$cellStartBlockZ();
+    @Accessor("firstNoiseX") int ga2$firstNoiseX();
+    @Accessor("firstNoiseZ") int ga2$firstNoiseZ();
+    @Accessor("noiseSizeXZ") int ga2$noiseSizeXZ();
     @Accessor("interpolators") List<NoiseChunk.NoiseInterpolator> ga2$interpolators();
     /** Elements are {@code NoiseChunk.CacheAllInCell}, which implements {@code DensityFunctions.MarkerOrMarked}. */
     @Accessor("cellCaches") List<DensityFunction> ga2$cellCaches();

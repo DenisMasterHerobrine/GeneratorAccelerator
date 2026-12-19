@@ -96,7 +96,8 @@ public class AquiferExactnessTest {
             }
         }
         assertTrue(modeSeen[AquiferFastPath.CLASSIFY] > 0 && modeSeen[AquiferFastPath.SEARCH] > 0, "both aquifer modes must be exercised");
-        System.out.println("AquiferExactnessTest: " + blocks + " blocks and " + queries + " point queries identical to vanilla");
+        System.out.println("AquiferExactnessTest: " + blocks + " blocks and " + queries + " point queries identical to vanilla; boxes compared cell by cell "
+            + AquiferFastPath.PAIR_TRIED.sum() + ", answered " + AquiferFastPath.PAIR_WON.sum());
     }
 
     /**

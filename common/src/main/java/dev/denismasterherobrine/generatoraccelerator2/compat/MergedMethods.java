@@ -7,10 +7,14 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.objectweb.asm.Handle;
+import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.AnnotationNode;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FieldInsnNode;
 import org.objectweb.asm.tree.InvokeDynamicInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
@@ -136,14 +140,14 @@ public final class MergedMethods {
         // GA2's callback
         Set<String> lambdas = new HashSet<>();
         for (MethodNode m : target.methods) {
-            if (listed(methods, m)) {
+            if (listed(methods, m) || wrappedCopy(methods, m)) {
                 lambdasOf(target, m, byKey, lambdas);
             }
         }
         for (MethodNode m : target.methods) {
             String key = m.name + m.desc;
             boolean lambda = lambdas.contains(key);
-            if (!listed(methods, m) && !lambda) {
+            if (!listed(methods, m) && !wrappedCopy(methods, m) && !lambda) {
                 continue;
             }
             String inspected = Names.mojangMethodKey(m.name, m.desc);
@@ -193,6 +197,18 @@ public final class MergedMethods {
         return methods.contains(Names.mojangMethodKey(m.name, m.desc)) || methods.contains(Names.mojangMethod(m.name));
     }
 
+    /** MixinExtras' copy of a method's body that another mod's {@code @WrapMethod} wraps. */
+    private static final Pattern WRAPPED_COPY = Pattern.compile("^(.+)\\$mixinextras\\$wrapped\\$\\d+$");
+
+    /**
+     * Whether {@code m} is the body of a listed method that a {@code @WrapMethod} moved ({@code name$mixinextras$wrapped$N}). That copy
+     * is the method's code, so other mods' changes inside it count. ModernFix wraps {@code generateRingPositions} this way.
+     */
+    private static boolean wrappedCopy(List<String> methods, MethodNode m) {
+        Matcher w = WRAPPED_COPY.matcher(m.name);
+        return w.matches() && (methods.contains(Names.mojangMethodKey(w.group(1), m.desc)) || methods.contains(Names.mojangMethod(w.group(1))));
+    }
+
     /** The class's own synthetic lambdas {@code m} creates (and the ones those create), by name and descriptor. */
     private static void lambdasOf(ClassNode target, MethodNode m, Map<String, MethodNode> byKey, Set<String> out) {
         for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
@@ -200,10 +216,12 @@ public final class MergedMethods {
                 continue;
             }
             for (Object arg : indy.bsmArgs) {
-                if (arg instanceof Handle h && h.getOwner().equals(target.name) && h.getName().startsWith("lambda$")) {
+                if (arg instanceof Handle h && h.getOwner().equals(target.name)) {
+                    // a lambda body is synthetic under every name the game runs with (lambda$ or intermediary). A method reference is not.
+                    // MixinExtras' bridges are synthetic too, and are read with the wrapper that calls them (bridgeCalls)
                     String key = h.getName() + h.getDesc();
                     MethodNode lambda = byKey.get(key);
-                    if (lambda != null && out.add(key)) {
+                    if (lambda != null && (lambda.access & Opcodes.ACC_SYNTHETIC) != 0 && !lambda.name.startsWith("mixinextras$") && out.add(key)) {
                         lambdasOf(target, lambda, byKey, out);
                     }
                 }
@@ -267,6 +285,29 @@ public final class MergedMethods {
     /** The mixin that merged {@code m} into its class (its {@code @MixinMerged} annotation), or null for the class's own method. */
     public static String mergedBy(MethodNode m) {
         return mergingMixin(m);
+    }
+
+    /**
+     * Other mods' merged methods that read or write the class's field {@code field} (Mojang name). Accessors count too. A hook that
+     * leaves the field unset counts these as changes.
+     */
+    public static List<Change> fieldUsers(ClassNode target, String field, String ownPackage) {
+        List<Change> out = new ArrayList<>();
+        for (MethodNode m : target.methods) {
+            String mixin = mergingMixin(m);
+            if (mixin == null || mixin.startsWith(ownPackage)) {
+                continue;
+            }
+            int index = 0;
+            for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext(), index++) {
+                if (insn instanceof FieldInsnNode f && f.owner.equals(target.name) && field.equals(Names.mojangField(f.name))) {
+                    String key = Names.mojangMethodKey(m.name, m.desc);
+                    out.add(new Change(mixin, key, key, index));
+                    break;
+                }
+            }
+        }
+        return out;
     }
 
     private static String mergingMixin(MethodNode m) {

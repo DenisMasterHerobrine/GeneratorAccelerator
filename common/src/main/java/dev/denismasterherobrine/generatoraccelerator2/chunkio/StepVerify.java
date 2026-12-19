@@ -4,8 +4,11 @@ import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
 import dev.denismasterherobrine.generatoraccelerator2.features.verify.FeatureCompare;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
+import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ProtoChunk;
@@ -27,6 +30,8 @@ public final class StepVerify {
     private final AtomicLong seen = new AtomicLong();
     public final AtomicLong checked = new AtomicLong();
     public final AtomicLong differing = new AtomicLong();
+    /** Chunks that differ only where vanilla leaves the block open. They do not count as {@link #differing}. */
+    public final AtomicLong open = new AtomicLong();
 
     public StepVerify(String step) {
         this.step = step;
@@ -42,19 +47,28 @@ public final class StepVerify {
         return every > 0 && chunk.getClass() == ProtoChunk.class && seen.incrementAndGet() % every == 0;
     }
 
-    /** Compares vanilla's result ({@code expected}) with the fast path's. Returns true when they differ. */
-    public boolean compare(ProtoChunk expected, ChunkAccess actual) {
-        return compare(null, expected, actual);
+    /**
+     * Compares vanilla's result ({@code expected}) with the fast path's. {@code before} is the chunk as it was before the
+     * step, and may be null. The first differing column is also logged as before, vanilla, and fast path. Returns true when they differ.
+     */
+    public boolean compare(@Nullable ProtoChunk before, ProtoChunk expected, ChunkAccess actual) {
+        return compare(before, expected, actual, null);
     }
 
     /**
-     * Compares vanilla's result ({@code expected}) with the fast path's. {@code before} is the chunk as it was before the
-     * step, and may be null. The first differing column is also logged as before, vanilla, and fast path.
+     * As above, for a step whose vanilla result is not settled everywhere. {@code open} tells the blocks where vanilla itself may
+     * place another block the next time. A chunk that differs at such blocks only is counted apart.
      */
-    public boolean compare(ProtoChunk before, ProtoChunk expected, ChunkAccess actual) {
+    public boolean compare(@Nullable ProtoChunk before, ProtoChunk expected, ChunkAccess actual, @Nullable Predicate<BlockPos> open) {
         checked.incrementAndGet();
         List<String> diffs = FeatureCompare.compare(expected, (ProtoChunk) actual, 6);
         if (diffs.isEmpty()) {
+            return false;
+        }
+        if (open != null && onlyOpen(expected, actual, open)) {
+            if (this.open.incrementAndGet() <= 3) {
+                LOGGER.info("{}: chunk {} differs only where vanilla leaves the block open: {}", step, actual.getPos(), diffs);
+            }
             return false;
         }
         {
@@ -65,6 +79,21 @@ public final class StepVerify {
             }
         }
         return true;
+    }
+
+    /** True when blocks differ, and only such ones. */
+    private static boolean onlyOpen(ProtoChunk expected, ChunkAccess actual, Predicate<BlockPos> open) {
+        boolean any = false;
+        ChunkPos cp = actual.getPos();
+        for (BlockPos pos : BlockPos.betweenClosed(cp.getMinBlockX(), actual.getMinY(), cp.getMinBlockZ(), cp.getMaxBlockX(), actual.getMaxY(), cp.getMaxBlockZ())) {
+            if (expected.getBlockState(pos) != actual.getBlockState(pos)) {
+                if (!open.test(pos)) {
+                    return false;
+                }
+                any = true;
+            }
+        }
+        return any;
     }
 
     private static String column(ProtoChunk before, ProtoChunk expected, ChunkAccess actual) {
@@ -98,6 +127,7 @@ public final class StepVerify {
     }
 
     public String summary() {
-        return step + ": " + checked.get() + " chunks checked against vanilla, " + differing.get() + " differ";
+        return step + ": " + checked.get() + " chunks checked against vanilla, " + differing.get() + " differ"
+            + (open.get() > 0 ? ", " + open.get() + " differ only where vanilla leaves the block open" : "");
     }
 }

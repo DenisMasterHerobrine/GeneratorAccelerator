@@ -5,6 +5,7 @@ import dev.denismasterherobrine.generatoraccelerator2.mixin.dfc.PalettedContaine
 import dev.denismasterherobrine.generatoraccelerator2.platform.PlatformHooks;
 import java.util.Arrays;
 import java.util.concurrent.atomic.LongAdder;
+import javax.annotation.Nullable;
 import net.minecraft.util.BitStorage;
 import net.minecraft.util.Mth;
 import net.minecraft.util.SimpleBitStorage;
@@ -38,6 +39,36 @@ public final class SectionWriter {
     private static final BlockState AIR = Blocks.AIR.defaultBlockState();
     /** The most entries (air included) a linear palette holds before vanilla resizes it. */
     private static final int LINEAR_ENTRIES = 16;
+
+    /**
+     * Palette data for {@code size} entries, of the kind a section written block by block grows into from {@code from} (null: a
+     * section of one value). A palette that still has room keeps its kind and entries (a copy). A full one resizes: from one value the
+     * container's strategy is asked for 1 bit, after that for one bit more than the full palette has. Asking for {@code ceillog2(size)}
+     * bits at once gives the same with vanilla's strategy (a linear palette of 4 bits up to 16 entries). Lithium's strategy gives 3 and
+     * 4 bits its own hash palette, so the chain is followed instead.
+     */
+    @SuppressWarnings("unchecked")
+    public static PalettedContainer.Data<BlockState> grownData(PalettedContainer<BlockState> container, @Nullable PalettedContainer.Data<BlockState> from, int size) {
+        int fromBits = from == null ? 0 : storageBits(from);
+        if (from != null && size <= 1 << fromBits) {
+            return from.copy();
+        }
+        PalettedContainerInvoker invoker = (PalettedContainerInvoker) (Object) container;
+        int bits = fromBits > 0 ? fromBits + 1 : size <= 1 ? 0 : 1;
+        PalettedContainer.Data<BlockState> data = invoker.ga2$createOrReuseData(null, bits);
+        // a palette over a storage of b bits holds 1 << b entries
+        while (bits > 0 && size > 1 << storageBits(data)) {
+            bits = storageBits(data) + 1;
+            data = invoker.ga2$createOrReuseData(null, bits);
+        }
+        return data;
+    }
+
+    /** The bits of the data's storage, 0 for a single value. */
+    private static int storageBits(PalettedContainer.Data<BlockState> data) {
+        return data.storage() instanceof SimpleBitStorage storage ? storage.getBits() : 0;
+    }
+
     public static final LongAdder CHUNKS = new LongAdder();
     public static final LongAdder SECTIONS = new LongAdder();
     /** Sections of more than 16 states, replayed block by block. */
@@ -69,9 +100,14 @@ public final class SectionWriter {
 
     private SectionWriter() {}
 
+    /** Whether sections may be written at once. When not, every block goes through {@code setBlockState}, also the GPU's. */
+    public static boolean allowed() {
+        return ENABLED && HOOK.allowed();
+    }
+
     /** This thread's writer for {@code chunk}, or null when its writes must go block by block. */
     public static SectionWriter begin(ChunkAccess chunk) {
-        if (!ENABLED || !HOOK.allowed()) {
+        if (!allowed()) {
             return null;
         }
         LevelChunkSection[] secs = chunk.getSections();
@@ -207,7 +243,7 @@ public final class SectionWriter {
         // Vanilla's palette after the first write: air, then each state as first written.
         // Built at once, so no resize copies air.
         @SuppressWarnings("unchecked")
-        PalettedContainer.Data<BlockState> data = ((PalettedContainerInvoker) (Object) container).ga2$createOrReuseData(null, Mth.ceillog2(distinct + 1));
+        PalettedContainer.Data<BlockState> data = grownData(container, null, distinct + 1);
         Palette<BlockState> palette = data.palette();
         map[0] = palette.idFor(AIR, container);
         for (int i = 0; i < distinct; i++) {

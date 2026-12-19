@@ -7,12 +7,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.denismasterherobrine.generatoraccelerator2.compat.bettercaves.BetterCavesMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.biolith.BiolithMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.confluence.ConfluenceMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.ftbevolutioncompanion.FtbEvolutionCompanionMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lithostitched.LithostitchedMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.naturespirit.NaturesSpiritMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.yungscavebiomes.YungsCaveBiomesMixins;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.objectweb.asm.Handle;
 import org.objectweb.asm.Opcodes;
@@ -34,6 +36,12 @@ class KnownMixinsTest {
     void handlerNamesMatchExactly() {
         String hook = HookTargets.SURFACE_BUILD;
         assertNotNull(KnownMixins.find(hook, NaturesSpiritMixins.SURFACE, List.of("handler$zza000$natures_spirit$injectPillars")));
+        // mods that moved or renamed the same mixin between builds
+        assertNotNull(KnownMixins.find(hook, NaturesSpiritMixins.SURFACE_RENAMED, List.of("handler$zza000$natures_spirit$injectPillars")));
+        assertNotNull(KnownMixins.find(hook, BiolithMixins.SURFACE_SYSTEM, List.of("wrapOperation$zzi000$biolith$injectSurfaceBuilders",
+            "wrapOperation$zzi000$biolith$injectLateSurfaceBuilders")));
+        assertNotNull(KnownMixins.find(FeatureTargets.compatKey(FeatureTargets.PLACEMENT), ConfluenceMixins.PLACED_FEATURE_CONSUMER,
+            List.of("modifyArg$zza000$confluence$wrap")));
         // MixinExtras' bridge for a handler with sugar carries the handler's name
         assertNotNull(KnownMixins.find(hook, BiolithMixins.SURFACE, List.of("wrapOperation$zzi000$biolith$injectSurfaceBuilders$mixinextras$bridge$15",
             "wrapOperation$zzi000$biolith$injectLateSurfaceBuilders")));
@@ -53,6 +61,18 @@ class KnownMixinsTest {
             List.of("handler$bel000$bettercaves$setLiquidRegions", "handler$bel000$bettercaves$fixAquiferLiquids")));
         assertNotNull(KnownMixins.find(HookTargets.BIOME_ANSWERS, FtbEvolutionCompanionMixins.MULTI_NOISE_SOURCE,
             List.of("handler$dfa000$ftbevolutioncompanion$pyramidBiome")));
+    }
+
+    @Test
+    void otherModsRegisterEntries() {
+        String hook = "test.registered";
+        String mixin = "com.example.registered.mixin.RegisteredMixin";
+        List<String> merged = List.of("wrapOperation$zza000$registered$skipSearch");
+        assertNull(KnownMixins.find(hook, mixin, merged));
+        KnownMixins.register(new KnownMixins.Entry("registered", hook, mixin, Set.of("skipSearch"), "test"), () -> true);
+        assertNotNull(KnownMixins.find(hook, mixin, merged));
+        assertNull(KnownMixins.find(hook, mixin, List.of("wrapOperation$zza000$registered$somethingNew")));
+        assertTrue(CompatAdapters.ready(hook, mixin));
     }
 
     @Test

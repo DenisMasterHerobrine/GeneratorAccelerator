@@ -1,12 +1,14 @@
 package dev.denismasterherobrine.generatoraccelerator2.view;
 
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
+import dev.denismasterherobrine.generatoraccelerator2.scheduling.ThreadPriorities;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.TracingExecutor;
+import net.minecraft.util.Mth;
 import org.slf4j.Logger;
 
 /**
@@ -26,6 +28,13 @@ public final class RenderThreads {
 
     /** {@code -Dgeneratoraccelerator2.renderThreads=false} keeps vanilla's shared pool. */
     public static final boolean ENABLED = !"false".equals(System.getProperty("generatoraccelerator2.renderThreads"));
+    /**
+     * {@code -Dgeneratoraccelerator2.renderThreads.keepEdge=false} shows a rebuilt graph as vanilla does
+     * ({@code SectionOcclusionGraphMixin}).
+     */
+    public static final boolean KEEP_EDGE = !"false".equals(System.getProperty("generatoraccelerator2.renderThreads.keepEdge"));
+    /** Chunks beyond the view distance that a graph's section tree has room for on every side. */
+    private static final int EDGE_ROOM = 4;
     private static volatile TracingExecutor mesh;
     private static volatile TracingExecutor graph;
 
@@ -51,9 +60,10 @@ public final class RenderThreads {
     }
 
     /**
-     * The executor for full rebuilds of the section occlusion graph. One rebuild runs at a time. Its one thread runs above the
-     * worker pool. A rebuild starts from the camera of its start. The longer it takes, the further the camera has moved when
-     * it is shown. It takes at most one processor thread, so the server thread keeps the others.
+     * The executor for full rebuilds of the section occlusion graph. One rebuild runs at a time. Its one thread runs
+     * at the worker pool's priority, or above it with {@code threadPriorities} on high. A rebuild starts from the
+     * camera of its start. The longer it takes, the further the camera has moved when it is shown. It takes at most one
+     * processor thread, so the server thread keeps the others.
      */
     public static TracingExecutor graph(TracingExecutor vanilla) {
         if (!ENABLED) {
@@ -64,14 +74,30 @@ public final class RenderThreads {
             synchronized (RenderThreads.class) {
                 e = graph;
                 if (e == null) {
-                    int priority = Math.max(workerPriority(), Thread.NORM_PRIORITY + 1);
+                    int priority = ThreadPriorities.graph(workerPriority());
                     e = new TracingExecutor(pool("GA2 Section Graph", 1, priority));
                     graph = e;
-                    LOGGER.info("visibility graph: own thread at priority {} -> on", priority);
+                    LOGGER.info("visibility graph: own thread at priority {}, sections at the view's edge kept {}", priority,
+                        KEEP_EDGE ? "-> on (-Dgeneratoraccelerator2.renderThreads.keepEdge=false for vanilla)" : "-> off");
                 }
             }
         }
         return e;
+    }
+
+    /**
+     * The view distance a graph's section tree is made for. The tree sorts its sections into a cube. Vanilla's cube starts at
+     * the view's western and northern edge, and its side is rounded up to a power of two. All its spare room lies to the east and
+     * south, and at some distances there is hardly any. The sections kept at the view's edge need room on every side. The
+     * distance returned puts the view in the middle of a cube with room for {@link #EDGE_ROOM} more chunks around it. The tree
+     * finds the same sections in view, and lists the nearest ones first as before.
+     */
+    public static int treeDistance(int viewDistance) {
+        if (!KEEP_EDGE) {
+            return viewDistance;
+        }
+        int side = Mth.smallestEncompassingPowerOfTwo((viewDistance + EDGE_ROOM) * 2 + 1);
+        return (side - 1) / 2;
     }
 
     /** Half the processor threads, from 1 to 8. {@code -Dgeneratoraccelerator2.renderThreads.mesh=N} sets the count. */

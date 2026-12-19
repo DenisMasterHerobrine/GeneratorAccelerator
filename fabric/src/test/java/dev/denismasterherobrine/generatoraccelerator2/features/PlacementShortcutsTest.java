@@ -8,7 +8,9 @@ import dev.denismasterherobrine.generatoraccelerator2.features.placement.Placeme
 import dev.denismasterherobrine.generatoraccelerator2.testutil.TerrainHarness;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
@@ -243,5 +245,88 @@ public class PlacementShortcutsTest {
             PlacementPipeline.position = null;
         }
         System.out.println("placement position wrapper: " + compared + " placements compared");
+    }
+
+    /**
+     * A mod's change of the consumer handed to that {@code forEach}, written like Confluence's since 1.2.9: asked once per placement, also
+     * when no position comes out. It leaves the first placement's consumer alone and replaces it after that. The reference asks it with
+     * vanilla's consumer and feeds the result vanilla's lazy stream.
+     */
+    @Test
+    void changedConsumerSameAsInForEach() {
+        TerrainHarness.World world = TerrainHarness.world(TerrainHarness.Preset.OVERWORLD, 1234567L);
+        WorldGenLevel level = (WorldGenLevel) Proxy.newProxyInstance(WorldGenLevel.class.getClassLoader(), new Class<?>[] { WorldGenLevel.class },
+            (proxy, method, args) -> switch (method.getName()) {
+                case "getMinY" -> world.heights.getMinY();
+                case "getHeight" -> args == null || args.length == 0 ? world.heights.getHeight() : 0;
+                case "hashCode" -> System.identityHashCode(proxy);
+                case "equals" -> proxy == args[0];
+                case "toString" -> "test level";
+                default -> throw new UnsupportedOperationException(method.getName());
+            });
+        // the mod's handler keeps a state per placed feature, as Confluence's field does
+        final class Handler {
+            private int calls;
+
+            Consumer<BlockPos> wrap(Consumer<BlockPos> consumer, RandomSource random, MutableBoolean success) {
+                if (calls++ == 0) {
+                    return consumer;
+                }
+                return pos -> {
+                    if (random.nextInt(3) == 0) {
+                        success.setTrue();
+                    } else {
+                        consumer.accept(pos);
+                    }
+                };
+            }
+        }
+        List<List<PlacementModifier>> chains = List.of(
+            List.of(new ModRepeat(), new ModFilter()),
+            List.of(new ModSpread(), new ModRepeat(), new ModFilter(), new ModRepeat()),
+            List.of(new ModRepeatOwnPositions(), new ModFilter(), new ModSpread()));
+        Map<PlacedFeature, Handler> handlers = new IdentityHashMap<>();
+        int compared = 0;
+        int changed = 0;
+        PlacementPipeline.consumer = (placed, place, ctx, random, success) -> handlers.get(placed).wrap(place, random, success);
+        try {
+            for (List<PlacementModifier> chain : chains) {
+                for (long seed = 0; seed < 100; seed++) {
+                    Recorder vanillaFeature = new Recorder();
+                    Recorder fastFeature = new Recorder();
+                    ConfiguredFeature<?, ?> vanillaConfigured = new ConfiguredFeature<>(vanillaFeature, NoneFeatureConfiguration.INSTANCE);
+                    PlacedFeature fastPlaced = new PlacedFeature(Holder.direct(new ConfiguredFeature<>(fastFeature, NoneFeatureConfiguration.INSTANCE)), chain);
+                    Handler vanillaHandler = new Handler();
+                    handlers.put(fastPlaced, new Handler());
+                    RandomSource vanillaRandom = RandomSource.create(seed);
+                    RandomSource fastRandom = RandomSource.create(seed);
+                    for (int placement = 0; placement < 3; placement++) {
+                        BlockPos origin = new BlockPos((int) seed * 16, 64, placement * 16);
+                        PlacementContext ctx = new PlacementContext(level, world.generator, Optional.empty());
+                        Stream<BlockPos> stream = Stream.of(origin);
+                        for (PlacementModifier m : chain) {
+                            stream = stream.flatMap(p -> m.getPositions(ctx, vanillaRandom, p));
+                        }
+                        MutableBoolean success = new MutableBoolean();
+                        stream.forEach(vanillaHandler.wrap(p -> {
+                            if (vanillaConfigured.place(level, world.generator, vanillaRandom, p)) {
+                                success.setTrue();
+                            }
+                        }, vanillaRandom, success));
+                        boolean fastResult = fastPlaced.place(level, world.generator, fastRandom, origin);
+                        assertEquals(success.isTrue(), fastResult, "result, chain " + chain + " seed " + seed + " placement " + placement);
+                        assertEquals(vanillaFeature.placed, fastFeature.placed, "positions, chain " + chain + " seed " + seed + " placement " + placement);
+                        compared++;
+                    }
+                    assertEquals(vanillaRandom.nextLong(), fastRandom.nextLong(), "random sequence after, chain " + chain + " seed " + seed);
+                    assertEquals(3, handlers.remove(fastPlaced).calls, "the handler runs once per placement");
+                    changed += vanillaFeature.placed.size();
+                }
+            }
+        } finally {
+            PlacementPipeline.consumer = null;
+        }
+        assertTrue(changed > 0, "no position was placed");
+        System.out.println("placement consumer change: " + compared + " placements compared, " + changed + " positions placed");
     }
 }

@@ -1,19 +1,25 @@
 package dev.denismasterherobrine.generatoraccelerator2.join;
 
+import com.mojang.authlib.GameProfile;
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
+import java.util.Optional;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.TicketType;
+import net.minecraft.server.players.NameAndId;
+import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.storage.TagValueInput;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 
 /**
- * Lets a player into the world once the chunks around where they appear are complete, and starts generating a new world's
- * spawn area during the spawn search.
+ * Lets a player into the world once the chunks around where they appear are complete, and starts loading those chunks as early
+ * as the world allows.
  *
  * <p>A joining player waits in the configuration phase ({@code PrepareSpawnTask}) until every chunk within 3 of their chunk is
  * complete, 7x7 chunks. The player needs only the chunks right around them. Here the player joins once the chunks within
@@ -21,10 +27,16 @@ import org.slf4j.Logger;
  * it is, so the rest of the 7x7 keeps loading while the client connects, and the player's own tickets load the view after that.
  * A singleplayer client therefore enters the world while the outer chunks still generate, instead of after them.
  *
- * <p>A new world's spawn search generates its candidate chunks one at a time, each completely, until one has a place to stand.
- * The area around the first candidate starts generating with that candidate, under a dedicated ticket that lapses 30 seconds
- * after the server starts ticking. The spawn nearly always ends up there. By then the first player's own tickets hold what
- * they need. Neither changes what generates. Vanilla's search chooses the spawn point from the same chunks.
+ * <p>Two areas start loading earlier, under a dedicated ticket that lapses 30 seconds after the server starts ticking.
+ * By then the players' own tickets hold what they need.
+ * <ul>
+ * <li>A new world's spawn search generates its candidate chunks one at a time, each completely, until one has a place
+ * to stand. The area around the first candidate starts generating with that candidate, instead of after the search.
+ * The spawn nearly always ends up there.</li>
+ * <li>A singleplayer player who has played the world appears where they left off. Vanilla requests those chunks when the
+ * client has connected and its configuration reaches {@code PrepareSpawnTask}. Here they start loading with the world.</li>
+ * </ul>
+ * Neither changes what generates. Vanilla's search chooses the spawn point from the same chunks.
  */
 public final class JoinWait {
     private JoinWait() {}
@@ -35,8 +47,8 @@ public final class JoinWait {
     public static final int VANILLA_RADIUS = 3;
 
     /**
-     * Holds the area around the first spawn candidate until the joining player's own tickets do. The lifespan counts server ticks,
-     * which start after the search. Tickets compare their types by identity.
+     * Holds the prefetched areas until the joining player's own tickets do. The lifespan counts server ticks, which start after the
+     * world has loaded. Tickets compare their types by identity.
      */
     public static final TicketType JOIN = new TicketType(20 * 30, TicketType.FLAG_LOADING);
 
@@ -95,6 +107,41 @@ public final class JoinWait {
         if (JoinConfig.prefetchSpawnArea()) {
             level.getChunkSource().addTicketWithRadius(JOIN, ChunkPos.containing(candidate), Math.max(1, radius(level.getServer())));
         }
+    }
+
+    /**
+     * Called when the levels exist and the server has listed the chunks it waits for. The server does not wait for the area
+     * requested here. Its level and position come from the player's saved data, as {@code PrepareSpawnTask} reads them.
+     */
+    public static void preparing(MinecraftServer server) {
+        GameProfile profile = server.getSingleplayerProfile();
+        if (profile == null || !JoinConfig.prefetchPlayerArea() || server.getPlayerList() == null) {
+            return;
+        }
+        ServerPlayer.SavedPosition saved;
+        try {
+            saved = server.getPlayerList().loadPlayerData(new NameAndId(profile))
+                .map(tag -> TagValueInput.create(ProblemReporter.DISCARDING, server.registryAccess(), tag))
+                .flatMap(tag -> tag.read(ServerPlayer.SavedPosition.MAP_CODEC)).orElse(ServerPlayer.SavedPosition.EMPTY);
+        } catch (RuntimeException e) {
+            // the join reads the same data and reports what is wrong with it
+            return;
+        }
+        Optional<Vec3> position = saved.position();
+        if (position.isEmpty()) {
+            return;
+        }
+        ServerLevel level = saved.dimension().map(server::getLevel).orElse(null);
+        if (level == null) {
+            // Vanilla puts a player whose dimension is gone into the respawn point's.
+            level = server.getLevel(server.getWorldData().overworldData().getRespawnData().dimension());
+        }
+        if (level == null) {
+            level = server.overworld();
+        }
+        ChunkPos chunk = ChunkPos.containing(BlockPos.containing(position.get()));
+        level.getChunkSource().addTicketWithRadius(JOIN, chunk, Math.max(1, radius(server)));
+        LOGGER.info("player area {} {}, {} -> loading with the world", level.dimension().identifier(), chunk.x(), chunk.z());
     }
 
     public static void spawnFound() {

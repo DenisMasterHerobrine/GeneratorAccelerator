@@ -2,6 +2,7 @@ package dev.denismasterherobrine.generatoraccelerator2.light;
 
 import dev.denismasterherobrine.generatoraccelerator2.Ga2Log;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
+import dev.denismasterherobrine.generatoraccelerator2.scheduling.ThreadPriorities;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -33,7 +34,7 @@ public final class LightLayers {
     private static final Logger LOGGER = Ga2Log.get("Light");
 
     /** Not final so benchmarks can compare both ways. Read when a light engine is made. */
-    public static boolean ENABLED = !"false".equals(System.getProperty("generatoraccelerator2.lightLayers"));
+    public static boolean ENABLED = !"false".equals(System.getProperty("generatoraccelerator2.lightLayers")) && !LucisCompat.ACTIVE;
 
     /** Fewer recorded block light calls than this, with no block light work queued, run on the light thread. */
     public static final int MIN_CALLS = 4;
@@ -80,7 +81,7 @@ public final class LightLayers {
             this.thread = new Thread(this, "GA2 Light Lane #" + LANES.incrementAndGet());
             this.thread.setDaemon(true);
             // as the light helpers: at the light thread's level, never above the thread that starts it
-            this.thread.setPriority(Math.min(Thread.NORM_PRIORITY + 2, Thread.currentThread().getPriority()));
+            this.thread.setPriority(ThreadPriorities.pipeline());
             this.thread.setUncaughtExceptionHandler((t, e) -> LOGGER.error("uncaught exception on {}", t.getName(), e));
             this.thread.start();
         }
