@@ -90,6 +90,8 @@ config = "generatoraccelerator2.compat.quark.mixins.json"
 [[mixins]]
 config = "generatoraccelerator2.compat.spelunkery.mixins.json"
 [[mixins]]
+config = "generatoraccelerator2.compat.structurify.mixins.json"
+[[mixins]]
 config = "generatoraccelerator2.compat.supplementaries.mixins.json"
 
 [[mixins]]

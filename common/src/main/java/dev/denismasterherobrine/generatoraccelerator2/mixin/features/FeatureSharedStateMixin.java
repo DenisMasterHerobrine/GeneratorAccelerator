@@ -6,6 +6,7 @@ import dev.denismasterherobrine.generatoraccelerator2.features.FeatureHooks;
 import dev.denismasterherobrine.generatoraccelerator2.features.fast.RawPlace;
 import dev.denismasterherobrine.generatoraccelerator2.features.modded.FeatureCopies;
 import dev.denismasterherobrine.generatoraccelerator2.features.modded.ModdedFeatures;
+import dev.denismasterherobrine.generatoraccelerator2.features.modded.SeededStatics;
 import dev.denismasterherobrine.generatoraccelerator2.scheduling.FarReads;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.WorldGenRegion;
@@ -52,22 +53,24 @@ public abstract class FeatureSharedStateMixin {
             return ga2$place(config, level, generator, random, origin, original);
         }
         // State written once from the world's seed. Runs in parallel once a locked placement has built and published it.
-        if (profile.init() != null && profile.init().ready(this, level)) {
-            return original.call(config, level, generator, random, origin);
-        }
-        ModdedFeatures.lockUsed();
-        synchronized (profile.lock()) {
-            FarReads.lockHeld(1);
-            try {
-                boolean placed = original.call(config, level, generator, random, origin);
-                if (profile.init() != null) {
-                    profile.init().publish(this, level);
+        SeededStatics.Init init = profile.init();
+        if (init == null || !init.ready(this, level)) {
+            synchronized (profile.lock()) {
+                // the placement this one waited for may have made the state
+                if (init == null || !init.ready(this, level)) {
+                    ModdedFeatures.lockUsed(profile);
+                    FarReads.lockHeld(1);
+                    try {
+                        boolean placed = original.call(config, level, generator, random, origin);
+                        ModdedFeatures.placedUnderLock(profile, this, level);
+                        return placed;
+                    } finally {
+                        FarReads.lockHeld(-1);
+                    }
                 }
-                return placed;
-            } finally {
-                FarReads.lockHeld(-1);
             }
         }
+        return original.call(config, level, generator, random, origin);
     }
 
     /** The commonest features through their fast paths without the context vanilla makes for the call ({@link RawPlace}), else vanilla's. */

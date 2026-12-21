@@ -33,12 +33,13 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
-2. FastNoiseLite
+2. FastNoiseLite and FastNoise
    compat/lithostitched/FastNoiseGpu: the 3D noises, fractals and transforms, as Lithostitched ships them
+   compat/bettercaves/ColumnNoise: the simplex and cubic noises, as YUNG's API ships them
 
 MIT License
 
-Copyright (c) 2023 Jordan Peck
+Copyright (c) 2017, 2023 Jordan Peck
 Copyright (c) 2023 Contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

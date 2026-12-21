@@ -71,6 +71,14 @@ public final class CompatMixinPlugin implements IMixinConfigPlugin {
         if (active && mixinClassName.equals(BetterCavesMixins.GPU_AQUIFER_MIXIN)) {
             return BetterCavesMixins.asksTheAquifer();
         }
+        if (active && BetterCavesMixins.CARVING_MIXINS.contains(mixinClassName)) {
+            // GA2's carving relies on the code it was written against
+            return BetterCavesMixins.carvingKnown();
+        }
+        if (active && mixinClassName.equals(BetterCavesMixins.CARVE_NOTES_MIXIN)) {
+            // the mod's side of the comparison, only for a verification run
+            return Integer.getInteger("generatoraccelerator2.verify.bettercaves", 0) > 0 && BetterCavesMixins.carvingKnown();
+        }
         if (active && mixinClassName.equals(BiomesWeveGoneMixins.ARCH_STRUCTURE_MIXIN)) {
             return BiomesWeveGoneMixins.archShapeKnown();
         }
