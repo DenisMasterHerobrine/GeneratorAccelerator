@@ -221,6 +221,13 @@ public final class DfcMixinPlugin implements IMixinConfigPlugin {
             new FeatureHook(HookTargets.ZETA_CLUSTERS, List.of("forEachChunkBlock", "isInside"), MergedMethods.Mode.BYPASS))),
         Map.entry("StoneClustersInspectMixin", List.of(
             new FeatureHook(HookTargets.ZETA_CLUSTERS, List.of("canPlaceBlock", "canPlaceAt"), MergedMethods.Mode.BYPASS))),
+        // Better Caves' layers (compat/bettercaves). GA2's callback takes carveChunk over. The carvers, their noise and their regions,
+        // whose work it does, count wherever changed.
+        Map.entry("CaveLayersMixin", List.of(
+            new FeatureHook(HookTargets.BETTER_CAVES_CARVING, List.of("carveChunk")))),
+        Map.entry("CaveCarversInspectMixin", List.of(
+            new FeatureHook(HookTargets.BETTER_CAVES_CARVING, List.of("carveColumn", "preprocessCaveNoiseCol", "generateThresholds", "interpolateNoiseCube",
+                "generateNoiseColumn", "contains", "getSmoothAmp"), MergedMethods.Mode.BYPASS))),
         // Supplementaries' barnacle search (compat/supplementaries). GA2's callback takes place over. What it
         // calls in its class and the block's placement test count wherever changed.
         Map.entry("BarnaclesFeatureMixin", List.of(

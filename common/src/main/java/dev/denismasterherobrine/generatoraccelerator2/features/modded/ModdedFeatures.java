@@ -8,9 +8,11 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.LongAdder;
 import javax.annotation.Nullable;
+import net.minecraft.world.level.WorldGenLevel;
 import org.slf4j.Logger;
 
 /**
@@ -56,19 +58,33 @@ public final class ModdedFeatures {
         }
     };
 
-    /** Set once a feature was placed under its class's lock. */
+    /** Set once a feature was placed that takes its class's lock in every placement. */
     private static volatile boolean locksUsed;
+    /**
+     * The seeded features ({@link SeededStatics}) placed under the lock whose state is not published yet. Their placements take the lock
+     * only until then. So one such placement at the start of a game does not count for the rest of it.
+     */
+    private static final Set<SeededStatics.Init> UNMADE = ConcurrentHashMap.newKeySet();
 
-    /** A feature is about to be placed under its class's lock. */
-    public static void lockUsed() {
-        if (!locksUsed) {
+    /** This thread holds the lock of {@code profile}'s class and is about to place the feature. */
+    public static void lockUsed(Profile profile) {
+        if (profile.init() != null) {
+            UNMADE.add(profile.init());
+        } else if (!locksUsed) {
             locksUsed = true;
         }
     }
 
-    /** Whether any feature of this game was placed under its class's lock so far: decorations may hold such a lock. */
+    /** {@code feature} was placed under the lock, which this thread still holds. A seeded feature's state is published once it is made. */
+    public static void placedUnderLock(Profile profile, Object feature, WorldGenLevel level) {
+        if (profile.init() != null && profile.init().publish(feature, level)) {
+            UNMADE.remove(profile.init());
+        }
+    }
+
+    /** Whether a decoration that starts now may place a feature under its class's lock, by the placements of this game so far. */
     public static boolean locksUsed() {
-        return locksUsed;
+        return locksUsed || !UNMADE.isEmpty();
     }
 
     /** The profile of a feature class, or null for vanilla's own classes. */

@@ -147,13 +147,15 @@ public final class SeededStatics {
             return published && (seed == null || publishedSeed == levelSeed) && made(feature, levelSeed);
         }
 
-        /** After a placement under the lock: publishes the noise when the feature made it for this seed. */
-        public void publish(Object feature, WorldGenLevel level) {
+        /** After a placement under the lock: publishes the noise when the feature made it for this seed. False when it did not. */
+        public boolean publish(Object feature, WorldGenLevel level) {
             long levelSeed = level.getSeed();
-            if (made(feature, levelSeed)) {
-                publishedSeed = levelSeed;
-                published = true;
+            if (!made(feature, levelSeed)) {
+                return false;
             }
+            publishedSeed = levelSeed;
+            published = true;
+            return true;
         }
     }
 }

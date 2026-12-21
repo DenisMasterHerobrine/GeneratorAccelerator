@@ -128,6 +128,12 @@ public final class HookTargets {
      */
     public static final String CARVER_MASK_RELEASE = "carvers.maskRelease";
     /**
+     * Better Caves' {@code CaveLayer.carveChunk} and {@code CavernLayer.carveChunk}, the carvers' {@code carveColumn} with the methods it calls,
+     * {@code NoiseGen}'s noise cubes and {@code CarverNoiseRange}. GA2 finds the blocks to dig itself ({@code compat.bettercaves.CaveCarving}).
+     * Any change to these methods keeps the mod's own loops. {@code AbstractCarver.carveBlock} still digs every block.
+     */
+    public static final String BETTER_CAVES_CARVING = "bettercaves.carving";
+    /**
      * Zeta's cluster walk ({@code ClusterBasedGenerator.generateChunkPart} and its lambda, {@code forEachChunkBlock}, {@code ClusterShape.isInside})
      * and Quark's big stone cluster test ({@code canPlaceBlock} and the test context's {@code canPlaceAt}). GA2 walks a cluster part only
      * where the cluster can reach ({@code compat.zeta.ZetaClusters}). Any change to these methods keeps Zeta's own loop.
