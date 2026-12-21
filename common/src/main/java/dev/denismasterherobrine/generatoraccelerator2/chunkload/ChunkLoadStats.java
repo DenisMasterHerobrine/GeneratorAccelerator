@@ -84,6 +84,8 @@ public final class ChunkLoadStats {
     public static final Timer ENTITY_ADDS = new Timer();
     public static final LongAdder ENTITY_CHUNKS = new LongAdder();
     public static final LongAdder ENTITY_DEFERRED = new LongAdder();
+    /** Promotions left out because the chunk was demoted before their task ran ({@code mixin.chunkload.ChunkHolderPromotionMixin}). */
+    public static final LongAdder LATE_PROMOTIONS = new LongAdder();
     // post-processing of chunks that become ticking (fluid.StillWater)
     public static final Timer POST_PROCESS = new Timer();
     public static final LongAdder FLUID_TICKS = new LongAdder();
@@ -165,7 +167,7 @@ public final class ChunkLoadStats {
             t.reset();
         }
         for (LongAdder a : List.of(TICKETS_QUEUED, UNLOADS, RELOADS, RELOAD_AGE_MS, EARLY_SAVES_LEFT, CLEAN_UNLOADS, POI_PREFETCHED, POI_PREFETCH_USED, POI_READS,
-            ENTITY_CHUNKS, ENTITY_DEFERRED, FLUID_TICKS, FLUID_TICKS_SKIPPED, FLUID_TICKS_SKIPPED_WALLS, PostProcessShapes.SHAPES_ASKED,
+            ENTITY_CHUNKS, ENTITY_DEFERRED, LATE_PROMOTIONS, FLUID_TICKS, FLUID_TICKS_SKIPPED, FLUID_TICKS_SKIPPED_WALLS, PostProcessShapes.SHAPES_ASKED,
             PostProcessShapes.SHAPES_LEFT_OUT, PostProcessShapes.WRITES_ASKED, PostProcessShapes.WRITES_LEFT_OUT, PREPARED, PREPARED_USED, PREPARED_STALE,
             WATER_MESHED, WATER_HIDDEN, GRAPH_SHOWN, GRAPH_TRAVEL, GRAPH_KEPT, GRAPH_KEPT_TIMES)) {
             a.reset();
@@ -219,7 +221,8 @@ public final class ChunkLoadStats {
         out.add(String.format(Locale.ROOT, "server thread on chunk tasks: %s per second (%s)", ms(MAIN_TASKS.totalNanos() / seconds), MAIN_TASKS.describe()));
         out.add("entities of loaded chunks added: " + String.format(Locale.ROOT, "%,d", ENTITY_CHUNKS.sum()) + " chunks; ticks with additions "
             + ENTITY_ADDS.describe() + "; left for the next tick " + String.format(Locale.ROOT, "%,d", ENTITY_DEFERRED.sum()) + " times (budget "
-            + ChunkLoadConfig.entityLoadBudgetNanos() / 1_000_000 + " ms)");
+            + ChunkLoadConfig.entityLoadBudgetNanos() / 1_000_000 + " ms); promotions left out because the chunk was already on its way out "
+            + String.format(Locale.ROOT, "%,d", LATE_PROMOTIONS.sum()));
         long fluidTicks = FLUID_TICKS.sum();
         long skipped = FLUID_TICKS_SKIPPED.sum();
         out.add("chunks made ticking, post-processing on the server thread: " + POST_PROCESS.describe() + "; fluid updates "

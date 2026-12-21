@@ -11,6 +11,8 @@ import dev.denismasterherobrine.generatoraccelerator2.carver.CarverRunner;
 import dev.denismasterherobrine.generatoraccelerator2.carver.CarvingMaskRelease;
 import dev.denismasterherobrine.generatoraccelerator2.carver.ModdedCarvers;
 import dev.denismasterherobrine.generatoraccelerator2.compat.HookTargets;
+import dev.denismasterherobrine.generatoraccelerator2.compat.bettercaves.BetterCavesMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.bettercaves.CaveCarving;
 import dev.denismasterherobrine.generatoraccelerator2.compat.biolith.BiolithSearch;
 import dev.denismasterherobrine.generatoraccelerator2.compat.biomeswevegone.ArchShape;
 import dev.denismasterherobrine.generatoraccelerator2.compat.blueprint.BlueprintClimate;
@@ -156,6 +158,9 @@ public final class StepsCommand {
             send(source, "Zeta cluster parts walked by GA2 " + ZetaClusters.PARTS.sum() + " (cluster out of reach of the chunk "
                 + ZetaClusters.OUT_OF_REACH.sum() + "), blocks asked whether a stone may go there "
                 + ZetaClusters.ASKED.sum());
+        }
+        if (Compat.isLoaded(BetterCavesMixins.MOD_ID) && CaveCarving.LAYERS.sum() > 0) {
+            send(source, CaveCarving.stats());
         }
         if (Barnacles.PLACEMENTS.sum() > 0) {
             send(source, "Supplementaries' barnacles searched once per direction: " + Barnacles.PLACEMENTS.sum()

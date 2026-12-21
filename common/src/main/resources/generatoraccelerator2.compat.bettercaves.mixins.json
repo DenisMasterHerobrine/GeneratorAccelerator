@@ -5,6 +5,9 @@
   "compatibilityLevel": "JAVA_17",
   "plugin": "dev.denismasterherobrine.generatoraccelerator2.compat.CompatMixinPlugin",
   "mixins": [
+    "CarveBlockNotesMixin",
+    "CaveCarversInspectMixin",
+    "CaveLayersMixin",
     "GpuAquiferMixin",
     "LiquidRegionsMixin",
     "MasterControllerMixin"

@@ -277,6 +277,7 @@
     "chunkload.ServerChunkCacheTickingMixin",
     "chunkload.ChunkMapProtoDropMixin",
     "chunkload.ChunkHolderProtoDropMixin",
+    "chunkload.ChunkHolderPromotionMixin",
     "fluid.PostProcessFluidMixin",
     "fluid.FluidTickInspectMixin",
     "fluid.PostProcessShapesMixin",
