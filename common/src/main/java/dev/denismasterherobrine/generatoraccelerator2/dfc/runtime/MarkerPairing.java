@@ -5,6 +5,8 @@ import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import net.minecraft.util.CubicSpline;
 import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.levelgen.DensityFunction;
@@ -100,6 +102,17 @@ public final class MarkerPairing {
         return map.get(base);
     }
 
+    /** The functions below a modded function that is not a record, or holds them in a list ({@link #children}). */
+    private static final Map<Class<?>, Function<DensityFunction, DensityFunction[]>> CHILDREN = new ConcurrentHashMap<>();
+
+    /**
+     * Teaches the walk the functions below {@code type}'s objects, in a fixed order. A record with plain density function components
+     * needs none. Call before the first world loads.
+     */
+    public static void children(Class<? extends DensityFunction> type, Function<DensityFunction, DensityFunction[]> children) {
+        CHILDREN.put(type, children);
+    }
+
     private void pair(DensityFunction base, DensityFunction chunk) {
         if (base instanceof DensityFunctions.HolderHolder h) {
             // NoiseChunk.wrapNew unwraps holders, so the chunk side is already the held value.
@@ -145,6 +158,13 @@ public final class MarkerPairing {
             pair(b.input(), c.input());
         } else if (base instanceof DensityFunctions.Spline b && chunk instanceof DensityFunctions.Spline c) {
             pairSpline(b.spline(), c.spline());
+        } else if (base.getClass() == chunk.getClass() && base != chunk && CHILDREN.containsKey(base.getClass())) {
+            Function<DensityFunction, DensityFunction[]> children = CHILDREN.get(base.getClass());
+            DensityFunction[] b = children.apply(base);
+            DensityFunction[] c = children.apply(chunk);
+            for (int i = 0; i < b.length && i < c.length; i++) {
+                pair(b[i], c[i]);
+            }
         } else if (base.getClass() == chunk.getClass() && base.getClass().isRecord() && base != chunk) {
             // Modded record density functions: mapAll typically rebuilds the record with mapped children.
             for (Method accessor : FUNCTION_COMPONENTS.get(base.getClass())) {

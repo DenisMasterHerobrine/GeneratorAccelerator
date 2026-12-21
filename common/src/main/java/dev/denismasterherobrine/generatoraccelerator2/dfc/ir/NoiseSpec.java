@@ -4,16 +4,20 @@ import dev.denismasterherobrine.generatoraccelerator2.mixin.NormalNoiseAccessor;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.PerlinNoiseAccessor;
 import dev.denismasterherobrine.generatoraccelerator2.noise.Ga2ImprovedNoise;
 import dev.denismasterherobrine.generatoraccelerator2.noise.FusedNoise;
+import dev.denismasterherobrine.generatoraccelerator2.noise.NoiseKernels;
 import it.unimi.dsi.fastutil.doubles.DoubleList;
 import net.minecraft.world.level.levelgen.synth.ImprovedNoise;
 import net.minecraft.world.level.levelgen.synth.NormalNoise;
 import net.minecraft.world.level.levelgen.synth.PerlinNoise;
 import java.util.Arrays;
+import java.util.Random;
 
 /**
  * Flattened, immutable description of one {@link NormalNoise} instance: permutation tables,
  * offsets and per-octave factors, laid out exactly as {@code PerlinNoiseMixin} compacts them so
  * {@link #getValue} reproduces {@code NormalNoise.getValue} bit for bit.
+ *
+ * <p>A {@link #foreign} noise is one that another mod computes differently. The spec then calls the noise itself.
  */
 public final class NoiseSpec {
     public static final double INPUT_FACTOR = 1.0181268882175227;
@@ -57,6 +61,8 @@ public final class NoiseSpec {
     public final Perlin second;
     public final double valueFactor;
     public final double maxValue;
+    /** The game's noise gives other values than this copy ({@link NoiseKernels}), so every value comes from {@link #source}. */
+    public final boolean foreign;
     private final double bound;
 
     private NoiseSpec(NormalNoise source, Perlin first, Perlin second, double valueFactor, double maxValue) {
@@ -65,8 +71,27 @@ public final class NoiseSpec {
         this.second = second;
         this.valueFactor = valueFactor;
         this.maxValue = maxValue;
+        this.foreign = !NoiseKernels.PERLIN || !matches();
+        if (foreign) {
+            this.bound = maxValue;
+            return;
+        }
         double b = (bound(first) + bound(second)) * Math.abs(valueFactor) * (1.0 + 1e-9);
         this.bound = b <= maxValue ? b : maxValue;
+    }
+
+    /** Whether the octave sums compute what the noise itself computes, at a few fixed points. */
+    private boolean matches() {
+        Random random = new Random(0x6A2L);
+        for (int i = 0; i < 24; i++) {
+            double x = (random.nextDouble() * 2.0 - 1.0) * 10000.0;
+            double y = (random.nextDouble() * 2.0 - 1.0) * 1000.0;
+            double z = (random.nextDouble() * 2.0 - 1.0) * 10000.0;
+            if (!NoiseKernels.same(source.getValue(x, y, z), sums(x, y, z))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public static NoiseSpec of(NormalNoise noise) {
@@ -132,6 +157,10 @@ public final class NoiseSpec {
 
     /** Bit-exact {@code NormalNoise.getValue}. */
     public double getValue(double x, double y, double z) {
+        return foreign ? source.getValue(x, y, z) : sums(x, y, z);
+    }
+
+    private double sums(double x, double y, double z) {
         double d0 = x * INPUT_FACTOR;
         double d1 = y * INPUT_FACTOR;
         double d2 = z * INPUT_FACTOR;
@@ -151,6 +180,9 @@ public final class NoiseSpec {
         private final NoiseSpec spec;
         private final Branch b1;
         private final Branch b2;
+        /** The prepared column of a {@link NoiseSpec#foreign} noise. */
+        private double x;
+        private double z;
 
         /**
          * One octave set's column state, interleaved per octave, per program instance (a chunk's). {@code ints} holds A, B, Z
@@ -250,16 +282,24 @@ public final class NoiseSpec {
 
         private Column(NoiseSpec spec) {
             this.spec = spec;
-            this.b1 = new Branch(spec.first);
-            this.b2 = new Branch(spec.second);
+            this.b1 = spec.foreign ? null : new Branch(spec.first);
+            this.b2 = spec.foreign ? null : new Branch(spec.second);
         }
 
         public void prepare(double x, double z) {
+            if (spec.foreign) {
+                this.x = x;
+                this.z = z;
+                return;
+            }
             b1.prepare(x, z);
             b2.prepare(x * INPUT_FACTOR, z * INPUT_FACTOR);
         }
 
         public double value(double y) {
+            if (spec.foreign) {
+                return spec.source.getValue(x, y, z);
+            }
             return (b1.value(y) + b2.value(y * INPUT_FACTOR)) * spec.valueFactor;
         }
     }

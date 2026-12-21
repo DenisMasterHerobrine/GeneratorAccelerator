@@ -62,7 +62,7 @@ public final class TerrainDetail {
      * is first read ({@link Pending}).
      */
     public static void plan(RandomState state, NoiseGeneratorSettings settings, long seed, ProgramSet set) {
-        if (set == null || set.blendedSpecs().isEmpty()) {
+        if (set == null || set.blendedSpecs().isEmpty() || BlendedSpec.foreign()) {
             return;
         }
         int forced = DfcConfig.terrainOctavesForced();

@@ -39,6 +39,7 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.diggerhelmet.Digger
 import dev.denismasterherobrine.generatoraccelerator2.compat.ftbchunks.FtbChunksMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.lootr.LootrMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.railways.RailwaysMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.simplyimprovedterrain.SimplyImprovedTerrainDensity;
 import dev.denismasterherobrine.generatoraccelerator2.compat.tfc.TfcMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.blueskies.BlueSkiesMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.voidscape.VoidscapeCoremods;
@@ -146,6 +147,9 @@ public final class CompatModules {
         }
         if (Compat.isLoaded(LithostitchedProcessors.MOD_ID)) {
             LithostitchedProcessors.register();
+        }
+        if (Compat.isLoaded(SimplyImprovedTerrainDensity.MOD_ID)) {
+            SimplyImprovedTerrainDensity.register();
         }
         if (Compat.isLoaded(BlueprintClimate.MOD_ID)) {
             BlueprintClimate.register();

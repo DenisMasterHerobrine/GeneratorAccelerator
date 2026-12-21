@@ -1,6 +1,7 @@
 package dev.denismasterherobrine.generatoraccelerator2.gpu.surface;
 
 import dev.denismasterherobrine.generatoraccelerator2.compat.tectonic.TectonicSnow;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.EndIslandsSpec;
 import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.NoiseSpec;
 import dev.denismasterherobrine.generatoraccelerator2.features.region.TagEpoch;
 import dev.denismasterherobrine.generatoraccelerator2.mixin.gpu.BiomeTemperatureAccessor;
@@ -256,6 +257,9 @@ public final class SurfaceSpec {
         this.stepWriters = new boolean[nb];
         this.predWords = Math.max(1, (program.biomeTests.size() + 31) / 32);
         List<int[]> perms = new ArrayList<>();
+        if (!EndIslandsSpec.Simplex.VANILLA) {
+            throw new Unsupported("another mod changes the temperature noise");
+        }
         PerlinSimplexNoise[] temps = { BiomeTemperatureAccessor.ga2$temperatureNoise(), BiomeTemperatureAccessor.ga2$frozenTemperatureNoise(), Biome.BIOME_INFO_NOISE };
         int simplexInts = 0;
         for (int t = 0; t < 3; t++) {
@@ -393,7 +397,11 @@ public final class SurfaceSpec {
         Integer i = noiseIds.get(n);
         if (i == null) {
             i = noiseSpecs.size();
-            noiseSpecs.add(NoiseSpec.of(n));
+            NoiseSpec spec = NoiseSpec.of(n);
+            if (spec.foreign) {
+                throw new Unsupported("another mod changes the game's noise");
+            }
+            noiseSpecs.add(spec);
             noiseIds.put(n, i);
         }
         return i;

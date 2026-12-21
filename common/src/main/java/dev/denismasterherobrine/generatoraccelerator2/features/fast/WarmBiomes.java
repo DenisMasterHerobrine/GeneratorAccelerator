@@ -1,6 +1,7 @@
 package dev.denismasterherobrine.generatoraccelerator2.features.fast;
 
 import dev.denismasterherobrine.generatoraccelerator2.compat.FeatureTargets;
+import dev.denismasterherobrine.generatoraccelerator2.dfc.ir.EndIslandsSpec;
 import dev.denismasterherobrine.generatoraccelerator2.features.region.Ga2Region;
 import dev.denismasterherobrine.generatoraccelerator2.platform.PlatformHooks;
 import dev.denismasterherobrine.generatoraccelerator2.surface.BiomeZoom;
@@ -45,9 +46,9 @@ final class WarmBiomes {
         return true;
     }
 
-    /** True when nothing changed the climate code and {@code biome} cannot freeze or snow below {@code maxY}. */
+    /** True when nothing changed the climate code or its noise and {@code biome} cannot freeze or snow below {@code maxY}. */
     static boolean alwaysWarm(Biome biome, int maxY) {
-        if (!CLIMATE.allowed()) {
+        if (!CLIMATE.allowed() || !EndIslandsSpec.Simplex.VANILLA) {
             return false;
         }
         // as the biome's own methods read it (on Forge through its getter, with biome modifiers)

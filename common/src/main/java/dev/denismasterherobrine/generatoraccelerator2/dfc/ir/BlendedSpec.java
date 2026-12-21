@@ -4,12 +4,18 @@ import dev.denismasterherobrine.generatoraccelerator2.mixin.BlendedNoiseAccessor
 import dev.denismasterherobrine.generatoraccelerator2.noise.Ga2BlendedNoise;
 import dev.denismasterherobrine.generatoraccelerator2.noise.Ga2ImprovedNoise;
 import dev.denismasterherobrine.generatoraccelerator2.noise.FusedNoise;
+import dev.denismasterherobrine.generatoraccelerator2.noise.NoiseKernels;
+import net.minecraft.world.level.levelgen.DensityFunction;
+import net.minecraft.world.level.levelgen.LegacyRandomSource;
 import net.minecraft.world.level.levelgen.synth.BlendedNoise;
 import net.minecraft.world.level.levelgen.synth.ImprovedNoise;
 import net.minecraft.world.level.levelgen.synth.PerlinNoise;
 import java.util.Arrays;
 
-/** Flattened {@link BlendedNoise}; {@link #compute} mirrors the vanilla method operation by operation. */
+/**
+ * Flattened {@link BlendedNoise}; {@link #compute} mirrors the vanilla method operation by operation. Where another mod computes the
+ * noise differently ({@link #foreign}), every value comes from the noise itself.
+ */
 public final class BlendedSpec {
     public final BlendedNoise source;
     // Octave data in getOctaveNoise(i) order (index 0 = highest frequency). Null entries mirror vanilla's null levels.
@@ -36,6 +42,30 @@ public final class BlendedSpec {
         this.yFactor = b.ga2$yFactor();
         this.smearScaleMultiplier = b.ga2$smearScaleMultiplier();
         this.maxValue = source.maxValue();
+    }
+
+    /** Holds the comparison of a fixed noise with its copy, made on first use. */
+    private static final class Foreign {
+        static final boolean VALUE = !NoiseKernels.PERLIN || !matches();
+
+        private static boolean matches() {
+            BlendedNoise noise = new BlendedNoise(new LegacyRandomSource(0x6A2L), 0.25, 0.125, 80.0, 160.0, 8.0);
+            BlendedSpec copy = new BlendedSpec(noise);
+            for (int i = 0; i < 24; i++) {
+                int x = i * 1117 - 9000;
+                int y = i * 13 - 64;
+                int z = 7000 - i * 733;
+                if (!NoiseKernels.same(noise.compute(new DensityFunction.SinglePointContext(x, y, z)), copy.sums(x, y, z))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    /** Whether the game's old blended noise gives other values than this copy. */
+    public static boolean foreign() {
+        return Foreign.VALUE;
     }
 
     public static BlendedSpec of(BlendedNoise noise) {
@@ -116,6 +146,9 @@ public final class BlendedSpec {
      * positive number, which vanilla's codec never makes.
      */
     public double bound() {
+        if (foreign()) {
+            return maxValue;
+        }
         double smear = yMultiplier * smearScaleMultiplier;
         if (!(smear >= 0.0) || !Double.isFinite(smear)) {
             return Double.POSITIVE_INFINITY;
@@ -155,6 +188,10 @@ public final class BlendedSpec {
          */
         private final boolean[] mMiss = new boolean[8], nMiss = new boolean[16], xMiss = new boolean[16];
 
+        /** The prepared column of a {@link #foreign} noise. */
+        private int x;
+        private int z;
+
         private Column(BlendedSpec s) {
             this.s = s;
         }
@@ -180,6 +217,11 @@ public final class BlendedSpec {
         }
 
         public void prepare(int bx, int bz) {
+            if (foreign()) {
+                x = bx;
+                z = bz;
+                return;
+            }
             Runnable pending = s.pending;
             if (pending != null) {
                 pending.run();
@@ -248,6 +290,9 @@ public final class BlendedSpec {
         }
 
         public double value(int by) {
+            if (foreign()) {
+                return s.source.compute(new DensityFunction.SinglePointContext(x, by, z));
+            }
             double d1 = (double) by * s.yMultiplier;
             double d4 = d1 / s.yFactor;
             double d6 = s.yMultiplier * s.smearScaleMultiplier;
@@ -295,6 +340,10 @@ public final class BlendedSpec {
 
     /** Bit-exact {@code BlendedNoise.compute}. */
     public double compute(int bx, int by, int bz) {
+        return foreign() ? source.compute(new DensityFunction.SinglePointContext(bx, by, bz)) : sums(bx, by, bz);
+    }
+
+    private double sums(int bx, int by, int bz) {
         Runnable pending = this.pending;
         if (pending != null) {
             pending.run();

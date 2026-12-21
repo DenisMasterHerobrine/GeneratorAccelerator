@@ -3,6 +3,7 @@ package dev.denismasterherobrine.generatoraccelerator2.mixin;
 import com.mojang.datafixers.util.Pair;
 import dev.denismasterherobrine.generatoraccelerator2.noise.Ga2ImprovedNoise;
 import dev.denismasterherobrine.generatoraccelerator2.noise.FusedNoise;
+import dev.denismasterherobrine.generatoraccelerator2.noise.NoiseKernels;
 import it.unimi.dsi.fastutil.doubles.DoubleList;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.levelgen.synth.ImprovedNoise;
@@ -79,6 +80,9 @@ public abstract class PerlinNoiseMixin {
     /** The body of {@code getValue(x, y, z)}. Fused octave loop over precomputed per-octave data. Bit-exact with the original accumulation order. */
     @Unique
     private double ga2$getValue(double x, double y, double z) {
+        if (!NoiseKernels.PERLIN) {
+            return this.ga2$levels(x, y, z, 0.0, 0.0, false);
+        }
         double sum = 0.0;
         int[][] perm = this.ga2$perm;
         double[] xo = this.ga2$xo;
@@ -98,6 +102,9 @@ public abstract class PerlinNoiseMixin {
     /** The body of {@code getValue(x, y, z, yScale, yMax, useOrigin)}. Fused octave loop, including the legacy y-clamp and origin-y options. Bit-exact. */
     @Unique
     private double ga2$getValue(double x, double y, double z, double yScale, double yMax, boolean useOrigin) {
+        if (!NoiseKernels.PERLIN) {
+            return this.ga2$levels(x, y, z, yScale, yMax, useOrigin);
+        }
         double sum = 0.0;
         int[][] perm = this.ga2$perm;
         double[] xo = this.ga2$xo;
@@ -111,6 +118,24 @@ public abstract class PerlinNoiseMixin {
             double yIn = useOrigin ? -yo[i] : FusedNoise.wrap(y * f);
             double v = FusedNoise.noiseY(perm[i], xo[i], yo[i], zo[i], FusedNoise.wrap(x * f), yIn, FusedNoise.wrap(z * f), yScale * f, yMax * f);
             sum += amp[i] * v * valueFactor[i];
+        }
+        return sum;
+    }
+
+    /** Vanilla's octave loop over the levels' own method, for a level another mod computes differently. */
+    @Unique
+    private double ga2$levels(double x, double y, double z, double yScale, double yMax, boolean useOrigin) {
+        double sum = 0.0;
+        double in = this.lowestFreqInputFactor;
+        double val = this.lowestFreqValueFactor;
+        for (int i = 0; i < this.noiseLevels.length; i++) {
+            ImprovedNoise level = this.noiseLevels[i];
+            if (level != null) {
+                double v = level.noise(PerlinNoise.wrap(x * in), useOrigin ? -level.yo : PerlinNoise.wrap(y * in), PerlinNoise.wrap(z * in), yScale * in, yMax * in);
+                sum += this.amplitudes.getDouble(i) * v * val;
+            }
+            in *= 2.0;
+            val /= 2.0;
         }
         return sum;
     }
