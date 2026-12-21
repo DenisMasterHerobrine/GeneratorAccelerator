@@ -54,11 +54,11 @@ public final class NoiseBounds {
 
     /**
      * Bounds of {@code spec.getValue(x, y, z)} over {@code x} in {@code [xlo, xhi]}, {@code y} in {@code [ylo, yhi]} and
-     * {@code z} in {@code [zlo, zhi]} (the inputs as the noise is given them). False when an input is past the wrap limit, in
-     * which case nothing is bounded.
+     * {@code z} in {@code [zlo, zhi]} (the inputs as the noise is given them). False when an input is past the wrap limit or
+     * another mod computes the noise, in which case nothing is bounded.
      */
     public boolean normal(NoiseSpec spec, double xlo, double xhi, double ylo, double yhi, double zlo, double zhi) {
-        if (!perlin(spec.first, xlo, xhi, ylo, yhi, zlo, zhi)) {
+        if (spec.foreign || !perlin(spec.first, xlo, xhi, ylo, yhi, zlo, zhi)) {
             return false;
         }
         double a = tlo;

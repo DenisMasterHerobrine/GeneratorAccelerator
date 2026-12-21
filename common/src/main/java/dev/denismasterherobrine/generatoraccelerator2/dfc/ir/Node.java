@@ -126,8 +126,8 @@ public sealed interface Node permits
 
     /** {@code DensityFunctions.EndIslandDensityFunction}. */
     record EndIslands(DensityFunction vanilla) implements Node {
-        @Override public double min() { return -0.84375; }
-        @Override public double max() { return 0.5625; }
+        @Override public double min() { return vanilla.minValue(); }
+        @Override public double max() { return vanilla.maxValue(); }
     }
 
     /** A vanilla cache marker ({@code DensityFunctions.Marker}) or the {@code NoiseChunk} wrapper that replaced it. */

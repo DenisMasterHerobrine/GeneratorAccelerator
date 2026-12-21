@@ -62,6 +62,8 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.owo.OwoOres;
 import dev.denismasterherobrine.generatoraccelerator2.compat.pastel.PastelGeodes;
 import dev.denismasterherobrine.generatoraccelerator2.compat.pastel.PastelMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.quark.QuarkMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.simplyimprovedterrain.DensityCarving;
+import dev.denismasterherobrine.generatoraccelerator2.compat.simplyimprovedterrain.SimplyImprovedTerrainDensity;
 import dev.denismasterherobrine.generatoraccelerator2.compat.sodiumextra.SodiumExtraLight;
 import dev.denismasterherobrine.generatoraccelerator2.compat.sodiumextra.SodiumExtraMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.railways.RailwaysMixins;
@@ -165,6 +167,10 @@ public final class CompatModules {
             BiomeAnswers.knownSource(source ->
                 LithostitchedGpuBiomes.isInjector(source)
                     && LithostitchedGpuBiomes.base(source) != null);
+        }
+        if (Compat.isLoaded(SimplyImprovedTerrainDensity.MOD_ID)) {
+            SimplyImprovedTerrainDensity.register();
+            DensityCarving.register();
         }
         if (Compat.isLoaded(BlueprintClimate.MOD_ID)) {
             BlueprintClimate.register();

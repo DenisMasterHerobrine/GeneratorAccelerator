@@ -40,6 +40,7 @@ import dev.denismasterherobrine.generatoraccelerator2.compat.regionsunexplored.R
 import dev.denismasterherobrine.generatoraccelerator2.compat.lithostitched.LithostitchedMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.repurposedstructures.RepurposedStructuresMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.saturn.SaturnMixins;
+import dev.denismasterherobrine.generatoraccelerator2.compat.simplyimprovedterrain.SimplyImprovedTerrainMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.spawn.SpawnMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.spectrum.SpectrumMixins;
 import dev.denismasterherobrine.generatoraccelerator2.compat.spelunkery.SpelunkeryMixins;
@@ -158,6 +159,7 @@ public final class KnownMixins {
         all.addAll(CynosureMixins.ENTRIES);
         all.addAll(AquamiraeMixins.ENTRIES);
         all.addAll(TfcMixins.ENTRIES);
+        all.addAll(SimplyImprovedTerrainMixins.ENTRIES);
         return List.copyOf(all);
     }
 

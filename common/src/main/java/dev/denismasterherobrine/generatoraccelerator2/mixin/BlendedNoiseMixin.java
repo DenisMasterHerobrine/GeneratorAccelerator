@@ -3,6 +3,8 @@ package dev.denismasterherobrine.generatoraccelerator2.mixin;
 import dev.denismasterherobrine.generatoraccelerator2.noise.Ga2BlendedNoise;
 import dev.denismasterherobrine.generatoraccelerator2.noise.Ga2ImprovedNoise;
 import dev.denismasterherobrine.generatoraccelerator2.noise.FusedNoise;
+import dev.denismasterherobrine.generatoraccelerator2.noise.NoiseKernels;
+import net.minecraft.util.Mth;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.synth.BlendedNoise;
 import net.minecraft.world.level.levelgen.synth.ImprovedNoise;
@@ -19,6 +21,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class BlendedNoiseMixin implements Ga2BlendedNoise {
     @Shadow @Final private PerlinNoise minLimitNoise;
     @Shadow @Final private PerlinNoise maxLimitNoise;
+    @Shadow @Final private PerlinNoise mainNoise;
     @Shadow @Final private double xzMultiplier;
     @Shadow @Final private double yMultiplier;
     @Shadow @Final private double xzFactor;
@@ -103,9 +106,57 @@ public abstract class BlendedNoiseMixin implements Ga2BlendedNoise {
         }
     }
 
+    /** Vanilla's loops over the levels' own method, for a level another mod computes differently. */
+    @Unique
+    private double ga2$levels(DensityFunction.FunctionContext ctx) {
+        double d0 = (double) ctx.blockX() * this.xzMultiplier;
+        double d1 = (double) ctx.blockY() * this.yMultiplier;
+        double d2 = (double) ctx.blockZ() * this.xzMultiplier;
+        double d3 = d0 / this.xzFactor;
+        double d4 = d1 / this.yFactor;
+        double d5 = d2 / this.xzFactor;
+        double d6 = this.yMultiplier * this.smearScaleMultiplier;
+        double d7 = d6 / this.yFactor;
+        double lo = 0.0;
+        double hi = 0.0;
+        double main = 0.0;
+        double f = 1.0;
+        for (int i = 0; i < 8; i++) {
+            ImprovedNoise level = this.mainNoise.getOctaveNoise(i);
+            if (level != null) {
+                main += level.noise(PerlinNoise.wrap(d3 * f), PerlinNoise.wrap(d4 * f), PerlinNoise.wrap(d5 * f), d7 * f, d4 * f) / f;
+            }
+            f /= 2.0;
+        }
+        double t = (main / 10.0 + 1.0) / 2.0;
+        f = 1.0;
+        for (int j = 0; j < 16; j++) {
+            double x = PerlinNoise.wrap(d0 * f);
+            double y = PerlinNoise.wrap(d1 * f);
+            double z = PerlinNoise.wrap(d2 * f);
+            if (!(t >= 1.0)) {
+                ImprovedNoise level = this.minLimitNoise.getOctaveNoise(j);
+                if (level != null) {
+                    lo += level.noise(x, y, z, d6 * f, d1 * f) / f;
+                }
+            }
+            if (!(t <= 0.0)) {
+                ImprovedNoise level = this.maxLimitNoise.getOctaveNoise(j);
+                if (level != null) {
+                    hi += level.noise(x, y, z, d6 * f, d1 * f) / f;
+                }
+            }
+            f /= 2.0;
+        }
+        return Mth.clampedLerp(lo / 512.0, hi / 512.0, t) / 128.0;
+    }
+
     /** The body of {@code compute(ctx)}. Same arithmetic as the original compute(), with the octave kernels fused in. Bit-exact. */
     @Unique
     private double ga2$compute(DensityFunction.FunctionContext ctx) {
+        if (!NoiseKernels.PERLIN) {
+            return this.ga2$levels(ctx);
+        }
         Runnable pending = this.ga2$pending;
         if (pending != null) {
             pending.run();

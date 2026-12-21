@@ -64,6 +64,9 @@ public final class ChunkBinding {
 
     private final Map<DensityFunction, Integer> cellIndex = new IdentityHashMap<>();
     private final CellProgram[] cells;
+    /** What another mod puts over the final density, or null. Its cell program is {@link #overlayIndex}. */
+    @Nullable private FinalDensityOverlay overlay;
+    private int overlayIndex = -1;
     /** One scratch per cell program. A program keeps its column caches in its scratch from one cell to the next. */
     private final double[][] cellScratch;
     private final double[] corners;
@@ -304,12 +307,27 @@ public final class ChunkBinding {
             if (cellTemplates.get(i).marker == null && finalDensityOwn) {
                 for (DensityFunction cache : cellCaches) {
                     if (!claimed.containsKey(cache) && cache instanceof DensityFunctions.MarkerOrMarked mm) {
+                        if (FinalDensityOverlay.used()) {
+                            FinalDensityOverlay found = FinalDensityOverlay.of(mm.wrapped(), beardifier);
+                            if (found == null) {
+                                continue; // not the final density's, or its function is unknown. The cache fills the vanilla way
+                            }
+                            binding.overlay = found;
+                            binding.overlayIndex = i;
+                        }
                         binding.cellIndex.put(mm.wrapped(), i);
                         claimed.put(cache, Boolean.TRUE);
                         break;
                     }
                 }
             }
+        }
+        if (finalDensityOwn && FinalDensityOverlay.used() && binding.overlay == null && DIAG_LOGS.getAndIncrement() < 3) {
+            StringBuilder sb = new StringBuilder("no chunk final density known among the cell caches -> vanilla cells:");
+            for (DensityFunction cache : cellCaches) {
+                sb.append(' ').append(FinalDensityOverlay.describe(cache));
+            }
+            Compiler.LOGGER.warn(sb.toString());
         }
         if (!complete) {
             // the cell programs read every root's corners, and an unpaired root has none. So the cell caches fill the vanilla
@@ -320,7 +338,7 @@ public final class ChunkBinding {
         // columns that are computed in parts with the same values (no blending: the set has no sky bounds otherwise)
         SkyBounds skyTemplate = set.sky();
         if (skyTemplate != null && SkyBounds.ENABLED && column != null && complete
-            && binding.blenderEmpty && !beardEverywhere && cells.length == 1 && cellTemplates.get(0).marker == null && finalDensityOwn && VERIFY_CELLS == 0) {
+            && binding.blenderEmpty && !beardEverywhere && cells.length == 1 && cellTemplates.get(0).marker == null && finalDensityOwn && !FinalDensityOverlay.used() && VERIFY_CELLS == 0) {
             binding.sky = skyTemplate.forChunk(resolve(pairing, skyTemplate.externTemplates()), grid);
         }
         return binding;
@@ -1256,7 +1274,8 @@ public final class ChunkBinding {
         }
         cellsFilled++;
         double[] scratch = cellScratch[index];
-        if (values == classifyValues && !beard) {
+        boolean overlaid = index == overlayIndex;
+        if (values == classifyValues && !beard && !overlaid) {
             // a planned cell's corners may not be computed. Its bounds from the roots' bounds already say all air, and the
             // corners lie within those bounds, so the classification from the corners would say all air too
             boolean planned = skySide != 0 && plannedSky(x0, y0, z0);
@@ -1295,7 +1314,10 @@ public final class ChunkBinding {
         if (program != cells[index]) {
             CELLS_SHORTER.increment();
         }
-        program.fillCell(chunk, scratch, values, corners, x0, y0, z0, cellWidth, cellHeight, beard ? 1 : 0);
+        program.fillCell(chunk, scratch, values, corners, x0, y0, z0, cellWidth, cellHeight, beard && !overlaid ? 1 : 0);
+        if (overlaid) {
+            overlay.apply(values, x0, y0, z0, cellWidth, cellHeight, beard);
+        }
         if (VERIFY_CELLS > 0 && VERIFY_SEEN.incrementAndGet() % VERIFY_CELLS == 0) {
             verifyCell(filler, values, x0, y0, z0);
         }

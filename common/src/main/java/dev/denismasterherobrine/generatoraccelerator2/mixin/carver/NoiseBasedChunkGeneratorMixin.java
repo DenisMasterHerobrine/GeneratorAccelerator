@@ -17,6 +17,7 @@ import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseChunk;
@@ -78,8 +79,7 @@ public abstract class NoiseBasedChunkGeneratorMixin {
                 CarverRunner.runVanilla(() -> ((NoiseBasedChunkGenerator) (Object) this).applyCarvers(region, seed, randomState, biomeManager, structureManager, expected, step));
                 ga2$compareCarving(expected, chunk, randomState, biomeManager);
             }
-            ga2$releaseFill(chunk);
-            CarvingMaskRelease.carved(chunk, step);
+            ga2$carved(chunk, step);
             ci.cancel();
         }
     }
@@ -103,6 +103,18 @@ public abstract class NoiseBasedChunkGeneratorMixin {
     @Inject(method = "applyCarvers", at = @At("RETURN"))
     private void ga2$afterCarvers(WorldGenRegion region, long seed, RandomState randomState, BiomeManager biomeManager, StructureManager structureManager,
                                   ChunkAccess chunk, GenerationStep.Carving step, CallbackInfo ci) {
+        ga2$carved(chunk, step);
+    }
+
+    /**
+     * Lets go of what only the fill, the surface and the carvers read. Another mod may run the carvers earlier, and the chunk has those
+     * steps before it then. Simply Improved Terrain collects its caves this way before it fills the terrain. Such a chunk keeps everything.
+     */
+    @Unique
+    private static void ga2$carved(ChunkAccess chunk, GenerationStep.Carving step) {
+        if (!chunk.getPersistedStatus().isOrAfter(ChunkStatus.SURFACE)) {
+            return;
+        }
         ga2$releaseFill(chunk);
         // a reference copy carved to check GA2's carving keeps its mask for the comparison
         if (!CarverRunner.carvingReference()) {

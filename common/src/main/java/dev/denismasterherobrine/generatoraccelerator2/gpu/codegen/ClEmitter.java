@@ -263,6 +263,9 @@ public final class ClEmitter {
         this.hoist = hoist;
         this.specs = specs;
         this.blendedSpecs = blendedSpecs;
+        if (specs.stream().anyMatch(s -> s.foreign) || !blendedSpecs.isEmpty() && BlendedSpec.foreign()) {
+            throw new Unsupported("another mod changes the game's noise");
+        }
         // the octaves a world leaves out are decided before the code and the tables are made from them (TerrainDetail)
         for (BlendedSpec b : blendedSpecs) {
             b.resolve();

@@ -164,7 +164,8 @@ public final class IrBuilder implements DensityFunctionLowering.Context {
                 case QUARTER_NEGATIVE -> Node.MappedType.QUARTER_NEGATIVE;
                 case SQUEEZE -> Node.MappedType.SQUEEZE;
             };
-            return new Node.Mapped(type, child(m.type().getSerializedName(), m.input()), min, max);
+            Node input = child(m.type().getSerializedName(), m.input());
+            return MappedSteps.vanilla(m, type) ? new Node.Mapped(type, input, min, max) : MappedSteps.call(m, input);
         }
         if (fn instanceof DensityFunctions.Clamp c) {
             return new Node.Clamp(child("clamp", c.input()), c.minValue(), c.maxValue());
@@ -225,7 +226,7 @@ public final class IrBuilder implements DensityFunctionLowering.Context {
             return new Node.Beardifier(fn, min, max);
         }
         if (fn instanceof DensityFunctions.EndIslandDensityFunction e) {
-            return new Node.EndIslands(new EndIslandsSpec(e));
+            return new Node.EndIslands(EndIslandsSpec.of(e));
         }
         if (fn instanceof BlendedNoise b) {
             return new Node.Blended(blendedSpec(b), max);
